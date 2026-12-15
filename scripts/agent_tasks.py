@@ -30,6 +30,14 @@ is docs/git-delivery.md, "Concurrent agents". GitHub is the only shared state:
   needs the owner's ``integration-authorized`` label after its latest commit. An
   ambiguous merge answer is checked against GitHub before anything is retried.
   ``ready`` marks a task's own verified PR ready for review.
+- ``merge --targeted`` (``make agent-merge-targeted``, Issue #1252) is the second
+  pathway. Every gate above stays except the evidence: it needs signed targeted
+  evidence (``make local-ci-targeted``) for the exact merge, which the trusted
+  classifier allowed (a selection it cannot narrow is ineligible) and in which every
+  planned check passed; nothing pre-existing is excused. It never runs CI itself and
+  records that full CI was not run. Mother PRs merge only through full CI. Both
+  pathways land the same way, record the merge in the registration's ``merged`` field
+  and run the same post-merge cleanup; a rerun after an interruption repeats both.
 
 Standard library and the GitHub CLI only; no service, database or worker.
 """
@@ -66,7 +74,9 @@ FIELDS = (
     "integration_branch",
     "mother_pr",
     "nonce",
+    "merged",  # the PR, head and pathway (FULL_CI or TARGETED_CI) of the latest merge
 )
+FULL_CI, TARGETED_CI = "FULL_CI", "TARGETED_CI"
 PRIMARY, INTEGRATION = "PRIMARY", "INTEGRATION"
 STARTING = "STARTING"  # registered or expanding; a programme election has not settled
 SINGLE, MULTI, UNKNOWN = "SINGLE", "MULTI", "UNKNOWN"
@@ -74,7 +84,9 @@ SCOPES = (SINGLE, MULTI, UNKNOWN)
 STALE = timedelta(hours=6)
 CACHE = Path(".local/agent-task.json")
 PASSED = ("success", "neutral", "skipped")
-VERDICTS = ("success", "reused", "failure")  # local CI jobs that ran (or were reused)
+# Local CI jobs that ran, were reused, or that the plan did not need ("not_applicable":
+# environment setup for a documentation-only change). "not_run" is never a verdict.
+VERDICTS = ("success", "reused", "failure", "not_applicable")
 ATTEMPTS, BACKOFF, BACKOFF_CAP = 5, 1.0, 16.0  # at most about 15 s of waiting per call
 TRANSIENT = re.compile(
     r"HTTP (?:5\d\d|429)|rate limit|abuse detection|timed? ?out|connection (?:refused|reset)"
@@ -841,28 +853,65 @@ class Agent:
             raise Blocked(f"Integrate the current {base} into PR #{number} first.")
         return base_sha
 
-    def merge(self, number: int) -> list[str]:
+    def merge(self, number: int, targeted: bool = False) -> list[str]:
+        """Merge through full CI evidence or, with ``targeted``, targeted CI evidence.
+
+        Both pathways share every other gate, the landing, the registration record
+        and the post-merge cleanup, so the release agent and worktree cleanup see the
+        same merge either way.
+        """
+        pathway = TARGETED_CI if targeted else FULL_CI
         pull = self.github.pull(number)
+        base, head_ref, head = pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"]
         if pull.get("merged"):
-            return [f"PR #{number} is already merged."]
+            # A rerun after an interruption: finish what the merge left (both idempotent).
+            recorded = self.record_merge(number, head, pathway)
+            return [f"PR #{number} is already merged.", *recorded, *self.clean(head_ref, number)]
         if pull["state"] != "open":
             raise Blocked(f"PR #{number} is {pull['state']}.")
-        base, head_ref, head = pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"]
         names = {label["name"] for label in pull.get("labels", [])}
         mother = base == MAIN and (head_ref.startswith(INTEGRATION_PREFIX) or MOTHER_LABEL in names)
         registration = None
         if mother:
+            if targeted:
+                raise Blocked(f"PR #{number} is a mother PR; it merges only through full CI.")
             self.authorized(number, pull, head)
         else:
             registration = self.current()
             self.route(registration, number, base)
         base_sha = self.integrated(number, base, head)
-        verification = self.verified(number, head, base_sha) if base == MAIN else ""
+        verification = ""
+        if base == MAIN:
+            check = self.verified_targeted if targeted else self.verified
+            verification = check(number, head, base_sha)
         if registration is not None and base == MAIN:
             self.revalidate(registration)
         self.land(number, head, ready=bool(pull.get("draft")))
-        report = [f"Merged PR #{number} ({head_ref} at {head[:12]}) into {base}."]
-        return [*report, *([verification] if verification else []), *self.clean(head_ref)]
+        report = [f"Merged PR #{number} ({head_ref} at {head[:12]}) into {base} ({pathway})."]
+        if verification:
+            report.append(verification)
+        return [*report, *self.record_merge(number, head, pathway), *self.clean(head_ref, number)]
+
+    def record_merge(self, number: int, head: str, pathway: str) -> list[str]:
+        """Record the merge on this task's registration; setting a field is idempotent.
+
+        The merge has landed whatever happens here: a failure is reported, never raised,
+        and the next rerun of the merge command records it.
+        """
+        value = f"#{number} {head[:12]} {pathway}" + (
+            " full_ci=NOT_RUN" if pathway == TARGETED_CI else ""
+        )
+        try:
+            registration = self.confirmed()
+            if registration.fields.get("merged") == value:
+                return []
+            registration.fields["merged"] = value
+            self.save(registration)
+        except NotRegistered:
+            return []  # a mother PR merged from a checkout without a task
+        except (Blocked, Unavailable) as error:
+            return [f"The merge is not recorded on the task yet ({error}); rerun the merge."]
+        return [f"Recorded on task #{registration.number}: merged {value}."]
 
     def route(self, registration: Registration, number: int, base: str) -> None:
         """A task merges into its own base. Into main, a PR another task registered is
@@ -939,14 +988,14 @@ class Agent:
         state = Path(os.environ.get("CI_WINDOW_STATE") or common.parent / ".local" / "ci-window")
         return common, state
 
-    def local_ci(self, base_sha: str, head: str) -> dict[str, Any] | None:
+    def local_ci(self, base_sha: str, head: str, targeted: bool = False) -> dict[str, Any] | None:
         """Signed local CI evidence for the exact merge of ``head`` into ``base_sha``."""
         from scripts import pr_local_ci  # Python 3.11+; only the delivery commands need it
 
         common, state = self.local_ci_paths()
         try:
             tree = pr_local_ci.merge_tree(common, base_sha, head)
-            return pr_local_ci.read_evidence(state, base_sha, tree)
+            return pr_local_ci.read_evidence(state, base_sha, tree, targeted)
         except (OSError, ValueError) as error:
             raise Blocked(f"Local CI evidence for {head[:12]} is unusable: {error}") from error
 
@@ -965,6 +1014,44 @@ class Agent:
             )
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             raise Blocked(f"Targeted baseline of {base_sha[:12]} failed: {error}") from error
+
+    def verified_targeted(self, number: int, head: str, base_sha: str) -> str:
+        """The targeted pathway: no hosted check failing or pending, and signed targeted
+        evidence for this exact merge in which every planned check ran and passed.
+
+        Only reads evidence; it never starts a run, targeted or full. Evidence from an
+        earlier head or base names another merge tree and is never found.
+        """
+        checks = self.github.checks(head)
+        unfinished = [f"{name}={state}" for name, state in checks if state not in PASSED]
+        if unfinished:
+            raise Blocked(f"PR #{number} at {head[:12]} is not verified: {', '.join(unfinished)}.")
+        evidence = self.local_ci(base_sha, head, targeted=True)
+        if evidence is None:
+            raise Blocked(
+                f"PR #{number} at {head[:12]} has no signed targeted CI evidence on "
+                f"{base_sha[:12]}; run make local-ci-targeted BASE={base_sha} HEAD={head}."
+            )
+        if evidence.get("mode") != "targeted" or evidence.get("full_ci") != "NOT_RUN":
+            raise Blocked(f"Evidence for PR #{number} is not a targeted run.")
+        if evidence.get("status") == "ineligible":
+            raise Blocked(
+                f"PR #{number} needs full CI: "
+                f"{'; '.join(evidence.get('targeted_blockers') or ['selection not narrow'])}. "
+                f"Run make local-ci and make agent-merge PR={number}."
+            )
+        jobs = evidence.get("jobs", [])
+        unverified = unverified_jobs(evidence)
+        if evidence.get("status") == "error" or unverified or not jobs:
+            raise Blocked(
+                f"Targeted CI for PR #{number} did not verify every planned check "
+                f"({', '.join(unverified) or evidence.get('detail') or 'no jobs'}); rerun it."
+            )
+        failed = [j["name"] for j in jobs if j["status"] == "failure"]
+        if failed:
+            raise Blocked(f"Targeted CI failed for PR #{number}: {', '.join(failed)}.")
+        ran = [j["name"] for j in jobs if j["status"] == "success"]
+        return f"Targeted CI passed on {head[:12]} ({', '.join(ran)}); full CI was not run."
 
     def verified(self, number: int, head: str, base_sha: str) -> str:
         """The exact integrated revision is verified: no hosted check on the head is
@@ -1046,34 +1133,16 @@ class Agent:
             f"({', '.join(j['name'] for j in failed)})."
         )
 
-    def clean(self, branch: str) -> list[str]:
-        """Post-merge cleanup of a merged child branch's clean worktree and branches."""
+    def clean(self, branch: str, number: int) -> list[str]:
+        """Post-merge cleanup: retire the merged branch's worktrees with their databases
+        (scripts/worktree_cleanup.py), then delete the branch where nothing uses it. What
+        cannot finish now, such as the worktree this runs in, stays recorded and the
+        release agent supervisor completes it."""
         if branch.startswith(INTEGRATION_PREFIX):
             return []
-        report = []
         common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.cwd))
         primary = common.parent
-        current = Path(git("rev-parse", "--show-toplevel", cwd=self.cwd)).resolve()
-        for block in git("worktree", "list", "--porcelain", cwd=primary).split("\n\n"):
-            fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
-            path = Path(fields.get("worktree", "."))
-            if fields.get("branch") != f"refs/heads/{branch}" or path.resolve() in (
-                current,
-                primary.resolve(),
-            ):
-                continue
-            if git("status", "--porcelain", cwd=path):
-                report.append(f"Kept {path}: uncommitted work.")
-                continue
-            # Its Compose project is named after the path, so nothing could reuse its
-            # volumes once the worktree is gone (compose.sh refuses the operating project).
-            if (path / "scripts" / "compose.sh").exists():
-                subprocess.run(
-                    ["./scripts/compose.sh", "down", "--volumes", "--remove-orphans"],
-                    cwd=path, capture_output=True, timeout=300, check=False,
-                )  # fmt: skip
-            git("worktree", "remove", str(path), cwd=primary)
-            report.append(f"Removed worktree {path} and its Compose stack.")
+        report = retire_worktrees(primary, self.github.pull(number))
         listed = git("worktree", "list", "--porcelain", cwd=primary)
         if f"refs/heads/{branch}\n" not in listed + "\n" and git(
             "branch", "--list", branch, cwd=primary
@@ -1087,7 +1156,8 @@ class Agent:
 
     def status(self) -> str:
         primary = self.primary()
-        lines = nightly_regression(self.local_ci_paths()[1])
+        common, state = self.local_ci_paths()
+        lines = nightly_regression(state) + cleanup_problems(common.parent)
         lines.append(f"Primary programme: #{primary}" if primary else "Primary programme: none")
         for issue, fields in self.registrations():
             lines.append(
@@ -1097,6 +1167,38 @@ class Agent:
                 f"mother={fields['mother_pr'] or '-'} active={issue['updated_at']}"
             )
         return "\n".join(lines)
+
+
+def retire_worktrees(primary: Path, pull: dict[str, Any]) -> list[str]:
+    """Retire the merged pull request's worktrees now. Never fails the merge."""
+    from scripts import worktree_cleanup as cleanup
+
+    head = pull["head"]
+    merged = cleanup.Pull(
+        pull["number"], head["ref"], head["sha"],
+        pull.get("merge_commit_sha") or "", pull.get("merged_at") or "",
+    )  # fmt: skip
+    if not merged.merged_at:
+        return ["Worktree cleanup is queued until GitHub reports the merge."]
+    try:
+        cleaner = cleanup.Cleaner(primary, pulls=lambda cursor: ([merged], cursor))
+        found = cleaner.reconcile(only=merged.number, wait=60)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return [f"Worktree cleanup did not run and will be retried automatically: {error}"]
+    if not found:
+        # Retirement waits for the release agent to verify the deployment (#1247).
+        return [f"Worktree cleanup of PR #{merged.number} waits for its verified deployment."]
+    return [f"Worktree {c.path}: {c.state}" + (f", {c.detail}" if c.detail else "") for c in found]
+
+
+def cleanup_problems(primary: Path) -> list[str]:
+    """Merged worktrees whose cleanup is held or keeps failing."""
+    from scripts.worktree_cleanup import Cleaner
+
+    try:
+        return Cleaner(primary).problems()
+    except (RuntimeError, OSError, ValueError, TypeError) as error:
+        return [f"WORKTREE CLEANUP state is unreadable: {error}"]
 
 
 def nightly_regression(state: Path) -> list[str]:
@@ -1163,14 +1265,16 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
             '`make agent-status` and `make agent-start TASK="<task>"`; follow the mode it '
             "prints: single-PR tasks are PRIMARY and deliver one PR to main; only a "
             "competing multi-PR programme gets INTEGRATION and a mother PR. Merge verified "
-            "PRs with `make agent-merge PR=<n>` and mark them ready with "
+            "PRs with `make agent-merge PR=<n>` (or `make agent-merge-targeted PR=<n>` "
+            "on `make local-ci-targeted` evidence) and mark them ready with "
             "`make agent-ready PR=<n>`. Mother PRs still need the owner's label."
         )
         try:
             cwd = Path(str(payload.get("cwd") or "."))
             common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
             state = os.environ.get("CI_WINDOW_STATE") or Path(common).parent / ".local/ci-window"
-            text = "\n".join([*nightly_regression(Path(state)), text])
+            problems = nightly_regression(Path(state)) + cleanup_problems(Path(common).parent)
+            text = "\n".join([*problems, text])
         except (Blocked, OSError, subprocess.SubprocessError):
             pass  # The reminder never depends on local CI state.
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
@@ -1180,6 +1284,24 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
             decision = {"permissionDecision": "deny", "permissionDecisionReason": reason}
             return {"hookSpecificOutput": {"hookEventName": event, **decision}}
     return None
+
+
+def provision(worktree: Path) -> str:
+    """Give a task worktree its development database (scripts/dev_services.py). A failure
+    never blocks registration: every target that needs the database runs make up again."""
+    if not (worktree / ".git").is_file() or not (worktree / "scripts/dev_services.py").exists():
+        return ""
+    try:
+        done = subprocess.run(
+            ["make", "--no-print-directory", "up"],
+            cwd=worktree, capture_output=True, text=True, timeout=600, check=False,
+        )  # fmt: skip
+        detail = (done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()
+        if done.returncode == 0:
+            return "\n" + detail[-1] if detail else ""
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = [str(error)]
+    return f"\nNo development database yet ({detail[0] if detail else 'failed'}); run make up."
 
 
 def run(agent: Agent, args: argparse.Namespace) -> str:
@@ -1205,7 +1327,7 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
             )
         else:
             text += "\nPrimary multi-PR programme: its PRs go to main."
-        return text
+        return text + provision(agent.cwd)
     direct: dict[str, Callable[[], str]] = {
         "status": agent.status,
         "scope": lambda: agent.set_scope(args.scope),
@@ -1225,7 +1347,7 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
     if args.action == "checkpoint":
         agent.checkpoint(args.note, args.status, args.branch, args.pr)
         return "Checkpoint recorded."
-    return "\n".join(agent.merge(args.number))
+    return "\n".join(agent.merge(args.number, targeted=args.targeted))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1246,6 +1368,9 @@ def main(argv: list[str] | None = None) -> int:
     checked.add_argument("--pr", default="")
     merged = commands.add_parser("merge")
     merged.add_argument("number", type=int)
+    merged.add_argument(
+        "--targeted", action="store_true", help="merge on targeted CI evidence (full CI not run)"
+    )
     commands.add_parser("ready").add_argument("number", type=int)
     args = parser.parse_args(argv)
     if args.action == "hook":

@@ -39,6 +39,7 @@ import psycopg
 from psycopg import Connection
 
 from football.product.integrity_audit import UNRESOLVED, incremental_findings
+from football.product.provider_admission import require_provider_permission
 from football.product.sync import ProductSync
 from football.product.sync_support import PROVIDER_CODE
 
@@ -287,6 +288,9 @@ def run(
             checkpoint.write_text(json.dumps(state, sort_keys=True, indent=1))
 
     with psycopg.connect(database_url) as connection:
+        # Retained responses are replayed into canonical data, so check before the first one.
+        require_provider_permission(connection, PROVIDER_CODE, "CANONICAL")
+        _end(connection, not dry_run)
         sync = ProductSync(connection, cast(Any, None), data_root, data_root / "unused-artifact")
         state["complete"] = False
         # A real run commits per fixture and snapshot. A dry run rolls each one

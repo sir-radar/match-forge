@@ -7,6 +7,7 @@ GitHub's Issue/PR API is simulated; its merges are real Git merges.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from scripts import agent_tasks as at
+from scripts.worktree_cleanup import Cleaner
 
 
 def git(path: Path, *args: str) -> str:
@@ -144,7 +146,9 @@ class FakeGitHub:
         git(work, "switch", "-q", pull["base"]["ref"])
         git(work, "merge", "-q", "--no-ff", "-m", f"Merge pull request #{number}", head)
         git(work, "push", "-q", "origin", pull["base"]["ref"])
-        self.items[number].update(state="closed", merged=True)
+        self.items[number].update(
+            state="closed", merged=True, merged_at=datetime.now(UTC).isoformat()
+        )
 
 
 @pytest.fixture
@@ -191,7 +195,10 @@ def agent(world: dict[str, Any], n: int, github: Any = None) -> at.Agent:
     worker = at.Agent(gh, world["clones"][n], world["clock"], settle=0.05, pause=lambda _: None)
     ci = world.setdefault("ci", {})
 
-    def evidence(base: str, head: str) -> dict[str, Any] | None:
+    def evidence(base: str, head: str, targeted: bool = False) -> dict[str, Any] | None:
+        ci.setdefault("reads", []).append(("targeted" if targeted else "full", base, head))
+        if targeted:  # never passes by default: only a recorded targeted run counts
+            return ci.get(("targeted", base, head))
         found: dict[str, Any] | None = ci.get((base, head))
         return found if found or ci.get("strict") else PASSED_CI
 
@@ -705,6 +712,8 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
         {"status": "success", "plan": ["python", "storage"], "jobs": [passed]},
         {"status": "success", "jobs": [passed]},
         {"status": "success", "plan": ["python"], "only": ["python"], "jobs": [passed]},
+        # "not_run" (an interrupted or stopped job) never passes, even for setup.
+        {"status": "success", "plan": [], "jobs": [{"name": "dependencies", "status": "not_run"}]},
     ):
         ci[(main, head)] = record
         with pytest.raises(at.Blocked, match="did not verify every applicable job"):
@@ -773,7 +782,9 @@ def test_ambiguous_merge_answers_are_checked_against_github(world: dict[str, Any
     gh.merge = dropped
     report = worker.merge(pull)
     assert report[0].startswith("Merged PR") and "api.txt" in main_files(world)
-    assert worker.merge(pull) == [f"PR #{pull} is already merged."]  # a rerun is safe
+    rerun = worker.merge(pull)  # a rerun is safe: it reports and resumes cleanup
+    assert rerun[0] == f"PR #{pull} is already merged."
+    assert not any(line.startswith("Merged PR") for line in rerun)
     gh.merge = real
     second = open_draft(world, worker, 0, "ft/api-2", "api2.txt")
 
@@ -882,18 +893,184 @@ def test_git_reads_give_up_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
     assert len(calls) == at.ATTEMPTS
 
 
-def test_post_merge_cleanup_removes_the_worktree_with_its_compose_stack(
-    world: dict[str, Any], tmp_path: Path
+def test_post_merge_cleanup_retires_the_worktree_and_its_branches(
+    world: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clone, calls = world["clones"][1], tmp_path / "compose-calls"
+    monkeypatch.setattr(Cleaner, "drop_dedicated_stack", lambda *_: None)
+    clone = world["clones"][1]
     tree = tmp_path / "merged-tree"
     git(clone, "worktree", "add", "-q", "-b", "fix/merged", str(tree))
-    script = tree / "scripts" / "compose.sh"
-    script.parent.mkdir()
-    script.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
-    script.chmod(0o755)
-    git(tree, "add", "scripts")
-    git(tree, "commit", "-q", "-m", "compose")
-    report = agent(world, 1).clean("fix/merged")
-    assert calls.read_text() == "down --volumes --remove-orphans\n"
-    assert not tree.exists() and any("Compose stack" in line for line in report)
+    git(tree, "commit", "-q", "--allow-empty", "-m", "work")
+    git(tree, "push", "-q", "origin", "fix/merged")
+    worker = agent(world, 1)
+    number = world["github"].create_pull("fix/merged", "main", "t", "b", False)
+    head = git(tree, "rev-parse", "HEAD")
+    world["github"].items[number].update(
+        merged_at=datetime.now(UTC).isoformat(), merge_commit_sha=head, state="closed"
+    )
+    report = worker.clean("fix/merged", number)
+    # The worktree, and so its branch, waits for the verified deployment (#1247).
+    assert tree.is_dir() and any("verified deployment" in line for line in report)
+    assert git(clone, "branch", "--list", "fix/merged")
+    state = clone / ".local/release-agent"
+    state.mkdir(parents=True)
+    (state / "released-pulls.json").write_text(json.dumps([{"number": number, "merge_sha": head}]))
+    (state / "state.json").write_text(json.dumps({"running": {"sha": head}}))
+    report = worker.clean("fix/merged", number)
+    assert not tree.exists() and any("COMPLETED" in line for line in report)
+    assert not git(clone, "branch", "--list", "fix/merged")
+
+
+def test_a_new_task_gets_its_database_and_a_failure_never_blocks_it(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    clone, tree = world["clones"][1], tmp_path / "task"
+    git(clone, "worktree", "add", "-q", "--detach", str(tree))
+    assert at.provision(tree) == ""  # a base without shared development servers
+    (tree / "scripts").mkdir(exist_ok=True)
+    (tree / "scripts/dev_services.py").touch()
+    (tree / "Makefile").write_text("up:\n\t@echo starting; echo database mf_dev_task\n")
+    assert at.provision(tree) == "\ndatabase mf_dev_task"
+    (tree / "Makefile").write_text("up:\n\t@echo Docker is stopped >&2; exit 1\n")
+    assert "Docker is stopped" in at.provision(tree) and "run make up" in at.provision(tree)
+    (clone / "scripts").mkdir(exist_ok=True)
+    (clone / "scripts/dev_services.py").touch()
+    assert at.provision(clone) == ""  # never the primary checkout
+
+
+# -- targeted-CI merge pathway (#1252) ---------------------------------------------
+
+TARGETED_CI: dict[str, Any] = {
+    "status": "success",
+    "mode": "targeted",
+    "full_ci": "NOT_RUN",
+    "plan": ["python"],
+    "jobs": [
+        {"name": "release-safety", "status": "success"},
+        {"name": "python", "status": "success"},
+    ],
+}
+
+
+def targeted_setup(world: dict[str, Any], branch: str, name: str) -> tuple[at.Agent, int, str, str]:
+    worker = agent(world, 0)
+    worker.start(name)
+    pull = open_draft(world, worker, 0, branch, f"{name}.txt")
+    head = world["github"].pull(pull)["head"]["sha"]
+    return worker, pull, git(world["origin"], "rev-parse", "main"), head
+
+
+def test_targeted_merge_needs_its_own_passing_evidence_and_never_runs_ci(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ci = world.setdefault("ci", {})
+    worker, pull, main, head = targeted_setup(world, "ft/t1", "targeted")
+    cleaned: list[tuple[str, int]] = []
+    monkeypatch.setattr(worker, "clean", lambda ref, n: cleaned.append((ref, n)) or ["cleaned"])
+    monkeypatch.setattr(worker, "reproduce", lambda *_: pytest.fail("a baseline was started"))
+    # Full CI passing (the default here) does not qualify the targeted pathway.
+    with pytest.raises(at.Blocked, match="make local-ci-targeted"):
+        worker.merge(pull, targeted=True)
+    blocked: list[tuple[dict[str, Any], str]] = [
+        ({**TARGETED_CI, "status": "failure", "jobs": [
+            {"name": "python", "status": "failure", "failures": ["tests/a.py::t"]}]},
+         "Targeted CI failed"),
+        ({**TARGETED_CI, "plan": ["python", "storage"]}, "did not verify every planned check"),
+        ({**TARGETED_CI, "status": "running"}, "did not verify every planned check"),
+        ({**TARGETED_CI, "status": "ineligible", "jobs": [],
+          "targeted_blockers": ["python: every unit test is selected"]}, "needs full CI"),
+        ({**TARGETED_CI, "full_ci": "PASS"}, "not a targeted run"),
+    ]  # fmt: skip
+    for record, reason in blocked:
+        ci[("targeted", main, head)] = record
+        with pytest.raises(at.Blocked, match=reason):
+            worker.merge(pull, targeted=True)
+    assert world["github"].items[pull]["state"] == "open" and cleaned == []
+    world["github"].runs[head] = [("hosted", "failure")]
+    ci[("targeted", main, head)] = TARGETED_CI
+    with pytest.raises(at.Blocked, match="hosted=failure"):
+        worker.merge(pull, targeted=True)  # the hosted-check gate still applies
+    world["github"].runs[head] = []
+    report = worker.merge(pull, targeted=True)
+    assert report[0].endswith("(TARGETED_CI).") and "full CI was not run" in report[1]
+    assert "targeted.txt" in main_files(world)
+    # Only targeted evidence was read; no full-CI evidence was consulted or produced.
+    assert {kind for kind, *_ in ci["reads"]} == {"targeted"}
+    registration = worker.confirmed()
+    assert registration.fields["merged"] == f"#{pull} {head[:12]} TARGETED_CI full_ci=NOT_RUN"
+    # The same post-merge cleanup as the full-CI pathway ran once.
+    assert cleaned == [("ft/t1", pull)]
+    # Interrupted after the merge: a rerun records nothing twice and resumes cleanup.
+    rerun = worker.merge(pull, targeted=True)
+    assert rerun == [f"PR #{pull} is already merged.", "cleaned"]
+    assert worker.confirmed().fields["merged"] == registration.fields["merged"]
+    assert cleaned == [("ft/t1", pull), ("ft/t1", pull)]
+
+
+def test_stale_targeted_evidence_blocks_and_full_ci_still_merges(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ci = world.setdefault("ci", {})
+    worker, pull, main, head = targeted_setup(world, "ft/t2", "stale")
+    ci[("targeted", main, head)] = TARGETED_CI
+    push_change(world["clones"][0], "ft/t2", "main", "later.txt")  # a new commit
+    with pytest.raises(at.Blocked, match="no signed targeted CI evidence"):
+        worker.merge(pull, targeted=True)  # evidence is bound to the exact head
+    # The full-CI pathway is unchanged and records its own pathway.
+    report = worker.merge(pull)
+    assert report[0].endswith("(FULL_CI).") and report[1].startswith("Local CI passed")
+    assert worker.confirmed().fields["merged"].endswith(" FULL_CI")
+    assert {kind for kind, *_ in ci["reads"]} == {"targeted", "full"}
+
+
+def test_a_merge_that_fails_records_nothing_and_a_record_failure_keeps_the_merge(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ci = world.setdefault("ci", {})
+    worker, pull, main, head = targeted_setup(world, "ft/t3", "fails")
+    ci[("targeted", main, head)] = TARGETED_CI
+    monkeypatch.setattr(worker, "clean", lambda *_: [])
+
+    def refused(number: int, head: str, ready: bool) -> None:
+        raise at.Blocked("GitHub refused the merge")
+
+    real = world["github"].merge
+    world["github"].merge = refused
+    with pytest.raises(at.Blocked):
+        worker.merge(pull, targeted=True)
+    assert worker.confirmed().fields["merged"] == ""  # never marked merged
+    world["github"].merge = real
+    saving = worker.save
+
+    def down(registration: Any) -> None:
+        raise at.Unavailable("GitHub is unreachable")
+
+    monkeypatch.setattr(worker, "save", down)
+    report = worker.merge(pull, targeted=True)
+    assert "fails.txt" in main_files(world)
+    assert any("not recorded on the task yet" in line for line in report)
+    monkeypatch.setattr(worker, "save", saving)
+    assert any(line.startswith("Recorded on task") for line in worker.merge(pull, targeted=True))
+
+
+def test_a_mother_pr_merges_only_through_full_ci(world: dict[str, Any]) -> None:
+    gh = world["github"]
+    worker = agent(world, 0)
+    worker.start("programme")
+    push_change(world["clones"][0], "integration/prog", "main", "prog.txt")
+    number = gh.create_pull("integration/prog", "main", "mother", "", True)
+    with pytest.raises(at.Blocked, match="mother PR; it merges only through full CI"):
+        worker.merge(number, targeted=True)
+
+
+def test_documentation_only_evidence_is_verified() -> None:
+    """A documentation-only change plans no environment, so local CI records its setup job
+    as not applicable; that verdict passes, while an interrupted job's not_run blocks."""
+    jobs = [
+        {"name": "release-safety", "status": "success"},
+        {"name": "dependencies", "status": "not_applicable"},
+        {"name": "baseline", "status": "success"},
+    ]
+    assert at.unverified_jobs({"status": "success", "plan": [], "jobs": jobs}) == []
+    jobs[1]["status"] = "not_run"
+    assert at.unverified_jobs({"status": "success", "plan": [], "jobs": jobs}) == ["dependencies"]

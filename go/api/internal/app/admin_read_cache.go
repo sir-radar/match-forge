@@ -31,6 +31,8 @@ import (
 // computation again. Redis still shares values across processes and restarts.
 type readCache struct {
 	client *redis.Client
+	// prefix is this environment's namespace on a Redis it shares (REDIS_KEY_PREFIX).
+	prefix string
 	logger *slog.Logger
 	flight singleflight.Group
 	stats  readCacheStats
@@ -83,11 +85,12 @@ const (
 
 var errCacheValueInvalid = errors.New("cached value is not valid JSON")
 
-func newReadCache(address string, logger *slog.Logger) *readCache {
-	cache := &readCache{logger: logger, local: map[string]cacheEntry{}}
-	if address != "" {
+func newReadCache(config Config, logger *slog.Logger) *readCache {
+	cache := &readCache{prefix: config.RedisKeyPrefix, logger: logger, local: map[string]cacheEntry{}}
+	if config.RedisAddress != "" {
 		cache.client = redis.NewClient(&redis.Options{
-			Addr: address, DialTimeout: redisCommandBudget, ReadTimeout: redisWriteBudget,
+			Addr: config.RedisAddress, Username: config.RedisUsername, Password: config.RedisPassword,
+			DialTimeout: redisCommandBudget, ReadTimeout: redisWriteBudget,
 			WriteTimeout: redisWriteBudget, PoolSize: 4, MaxRetries: -1,
 		})
 	}
@@ -110,7 +113,7 @@ func (policy cachePolicy) key(parts ...string) string {
 func (cache *readCache) Read(ctx context.Context, policy cachePolicy, revision string, parts []string,
 	compute func(context.Context) (json.RawMessage, error),
 ) (cacheResult, error) {
-	key := policy.key(parts...)
+	key := cache.prefix + policy.key(parts...)
 	if entry, ok := cache.newest(ctx, key); ok {
 		age := time.Since(entry.ComputedAt)
 		if age >= 0 && age < policy.MaxAge {
@@ -299,7 +302,7 @@ func (cache *readCache) addRedisFigures(ctx context.Context, report *readCacheRe
 		report.MaxMemoryPolicy = &policy
 	}
 	var count int64
-	iterator := cache.client.Scan(ctx, 0, cacheKeyPrefix+"*", 100).Iterator()
+	iterator := cache.client.Scan(ctx, 0, cache.prefix+cacheKeyPrefix+"*", 100).Iterator()
 	for iterator.Next(ctx) {
 		count++
 	}

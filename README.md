@@ -245,22 +245,50 @@ Copy `.env.example` to `.env`. It is git-ignored; never commit real values. The 
 
 ### Compose projects
 
-`compose.yaml` takes its project name from `scripts/compose.sh`, and plain
-`docker compose` refuses to load it. The name `football-forecasting` is reserved
-for the operating stack: the primary checkout and the release copies. Each
-linked worktree gets its own project, `mf-wt-<folder>-<hash of its path>`, with
-its own volumes and its own ports derived from the same hash. In a worktree,
-`make` targets and the integration scripts rewrite `DATABASE_URL`,
-`POSTGRES_ADDR` and `REDIS_ADDR` to those ports, so they use that worktree's
-database, not the operating one. A worktree whose `.env` already sets its own
-ports declares `MATCHFORGE_DEV_ISOLATED=true` and keeps them. A worktree can
-never claim the reserved name, a name written in `.env` is ignored, and
-`make clean` (or any `down --volumes`) is refused for the operating project.
-Worktree stacks also load `compose.worktree.yaml` (slower idle healthchecks).
-A stack idle for five hours is stopped automatically
+`scripts/compose.sh` picks the Docker Compose project for the checkout it runs in;
+plain `docker compose` refuses to load `compose.yaml`.
+
+| Checkout | Project | Database and Redis |
+| --- | --- | --- |
+| Primary checkout, release copies | `football-forecasting` (reserved) | The operating servers. No other checkout can claim the name, and `down --volumes` is refused. |
+| Linked worktree | `mf-dev`, ports 15432 and 16380 | One permanent development PostgreSQL and Redis shared by all worktrees. Each worktree has its own database and Redis namespace. |
+| Local CI checkout, or a project the caller names | `mf-wt-<folder>-<hash of its path>`, or that name | A dedicated disposable stack with ports from the same hash. |
+
+`make up` in a worktree starts the shared servers if needed (`compose.dev.yaml`,
+`scripts/dev_services.py`) and creates what the worktree owns. `make agent-start`
+runs it too.
+
+- **Database** `mf_dev_<folder>_<id>`, owned by a role that is not a superuser. The
+  server refuses that role on every other worktree's database. A worktree whose
+  migrations match a template is cloned from it; any other set is migrated from
+  empty. An existing database is never changed: run `make migrate` after adding a
+  migration.
+- **Redis** user limited by the server to keys and channels starting with
+  `mf:<id>:`. `REDIS_USERNAME`, `REDIS_PASSWORD` and `REDIS_KEY_PREFIX` carry it to
+  the API. Today only the Admin read cache uses Redis; a queue, lock, stream or
+  channel added later must use the same prefix or the server rejects it.
+- **Settings** in `matchforge-dev.env` in the worktree's Git directory. They replace
+  the connection settings of a copied `.env`, so no target or script in a worktree
+  reaches the operating database.
+- **Integration runs** use the development superuser, because the tests create roles
+  and databases. The harness guard, not the server, confines them: it refuses any
+  database another worktree or run owns. `make up` drops the databases of killed runs.
+- **Removal** is automatic: once the branch's pull request is merged and its deployment
+  verified, or the worktree is abandoned, the worktree and its database go together ([deployed and abandoned worktrees](docs/operations/storage-lifecycle.md#deployed-and-abandoned-worktrees)).
+
+| Task | Command |
+| --- | --- |
+| Show the servers, databases and problems | `make dev-services-status` |
+| Restart them, or apply a changed `compose.dev.yaml`; databases are kept | `make dev-services-restart` |
+| Recreate this worktree's database and clear its Redis namespace | `make dev-reset` |
+| Drop them | `make clean` |
+
+`make down` in a worktree leaves the shared servers running. The record of which
+worktree owns which database is in `.local/dev-services/` of the primary checkout. A
+worktree whose `.env` sets its own ports declares `MATCHFORGE_DEV_ISOLATED=true` and
+keeps them; the operating port is refused. Worktrees created before the shared servers
+keep their own stack until they merge `main`; a stack idle for five hours is stopped
 ([idle worktree services](docs/operations/storage-lifecycle.md#idle-worktree-services)).
-Worktrees created before this change still carry the old `compose.yaml`; merge
-`main` into them before running Docker Compose there.
 
 ## Command reference
 
@@ -271,7 +299,7 @@ Every workflow goes through `make`. Run `make -n <target>` to see what a target 
 | Install toolchains and dependencies | `make bootstrap` |
 | Check the local environment | `make doctor` |
 | Start / stop PostgreSQL and Redis | `make up` / `make down` |
-| Remove containers and volumes (refused for the operating stack) | `make clean` |
+| Drop this worktree's database and Redis namespace (refused for the operating stack) | `make clean` |
 | Any other Docker Compose command | `./scripts/compose.sh <command>` |
 | Apply / inspect migrations (apply needs authorization for the operating database) | `make migrate` / `make migration-status` |
 | Fail if migrations are pending (run by dev and sync targets) | `make migrations-current` |

@@ -108,6 +108,8 @@ uv run python -m tests.integration.database_isolation verify
 # Full runs keep the Go storage tests; a focused run adds them when the plan sets
 # GO_DATABASE_TESTS=1 (Go, migration or storage changes).
 if { [ "$focused" -eq 0 ] || [ "${GO_DATABASE_TESTS:-0}" = 1 ]; } && { [ "$shard" = all ] || [ "$shard" = storage ] || [ "$shard" = core ]; }; then
+	# The Go tests seed fixtures directly (tests/integration/provider_control.py).
+	uv run python -m tests.integration.provider_control "$TEST_DATABASE_URL"
 	(cd go/api && TEST_REDIS_ADDR="${REDIS_ADDR:-}" go test ./internal/storage ./internal/app -run "TestDatabase|TestStorageDatabase|TestStorageAdmin|TestReadCacheRedis")
 fi
 

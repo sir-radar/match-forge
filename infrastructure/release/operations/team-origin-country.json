@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-team-origin-country",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that product_teams.origin_country is installed and filled from every team's country, so identity admission keeps its origin anchors when a displayed country is corrected.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261214124406"],
+      "depends_on": []
+    }
+  ]
+}

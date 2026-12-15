@@ -249,6 +249,7 @@ def test_maintenance_order_and_discovery_schedule(
         ("import_registry", "import", Summary()),
         ("refresh_bindings", "bind", Summary()),
         ("link_by_meetings", "link", Summary()),
+        ("link_same_identities", "identity", Summary()),
         ("run_if_due", "study", {}),
         ("fetch_wikidata", "fetch", b"{}"),
         ("auto_verify", "verify", ["x"]),
@@ -263,7 +264,7 @@ def test_maintenance_order_and_discovery_schedule(
     connection = FakeConnection([("subject_type='DISCOVERY' AND action='COMPLETED'", lambda: last)])
     request = maintenance.MaintenanceRequest(tmp_path / "r.json", tmp_path)
     result = maintenance.run_maintenance(connection.typed(), request, now)
-    assert calls == ["load", "import", "fetch", "verify", "bind", "link", "study"]
+    assert calls == ["load", "import", "fetch", "verify", "bind", "link", "identity", "study"]
     assert result["status"] == "COMPLETED" and result["discovery"]["verified"] == ["x"]
     last[0] = (now - timedelta(days=1),)
     calls.clear()
@@ -286,7 +287,7 @@ def test_binding_refresh_links_retires_and_respects_decisions() -> None:
                 lambda: [(ARSENAL, "Arsenal"), (ARSENAL_W, "Arsenal W")],
             ),
             ("FROM football.product_team_aliases", lambda: [(ARSENAL_W, "arsenal", "England")]),
-            ("unnest(%s::uuid[])", lambda: [(ARSENAL, "England"), (ARSENAL_W, "England")]),
+            ("t.team_id = ANY(%(teams)s)", lambda: [(ARSENAL, "England"), (ARSENAL_W, "England")]),
             (
                 "SELECT club_key,team_id,status,method",
                 lambda: [("arsenal", STALE, "ACTIVE", "NAME_COUNTRY")],

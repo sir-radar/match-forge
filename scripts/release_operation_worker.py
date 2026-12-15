@@ -7,12 +7,14 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,9 @@ from football.product import (
     competition_redirects,
     competition_rehoming,
     competition_standardization,
+    pair_failures,
+    provider_admission,
+    provider_assessed_admission,
     provider_integrity_holds,
     provider_kickoff_corrections,
     result_review,
@@ -40,6 +45,7 @@ from football.product.external_prediction_recovery import (
 )
 from football.product.fixture_date_audit import fixture_date_census
 from football.product.prediction_integrity import prediction_integrity_census
+from football.product.provider_admission import ProviderDecisionError
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
 from football.product.resolution_errors import ResolutionError
@@ -78,6 +84,12 @@ BACKUP_LOCK_BUSY = 75
 REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
+# A result published wrong at full time is usually corrected by the provider's next recheck.
+REASSESS_AFTER = timedelta(hours=6)
+# One planning transaction loads every candidate fixture for a batch's prediction
+# days; on a busy host that takes up to a minute. SET LOCAL ends with the transaction.
+PLANNING_STATEMENT_TIMEOUT = "SET LOCAL statement_timeout = '5min'"
+TIMEOUT_SETTING = re.compile(r"[1-9][0-9]*(ms|s|min)")
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 # The R08 cycle's stages as Admin shows them, and how often a long step saves progress.
 TEAM_STAGES = ("prepare", "plan", "backup", "batch")
@@ -104,11 +116,38 @@ DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 DUPLICATE_DAY_ATTEMPTS = 3
 # The whole history is swept again after this long (nightly reassessment).
 DUPLICATE_RESWEEP_AFTER = timedelta(hours=24)
+# Between sweeps the operation checks this often for days R08 requested.
+DUPLICATE_IDLE_CHECK = timedelta(minutes=15)
+DUPLICATE_SWEEP_ID = "duplicate-history-sweep"
+# A member once hidden by a duplicate decision that is no longer active, served again
+# at the same kickoff and pairing as that decision's representative (a recreation).
+RECREATED_DUPLICATES = """
+WITH superseded AS MATERIALIZED (
+    SELECT DISTINCT r.member_fixture_id AS member,r.representative_fixture_id AS rep
+    FROM football.fixture_identity_resolutions r
+    WHERE NOT r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+      AND r.member_fixture_id<>r.representative_fixture_id
+), slots AS MATERIALIZED (
+    SELECT s.member,s.rep FROM superseded s
+    JOIN football.product_fixtures m ON m.fixture_id=s.member
+    JOIN football.product_fixtures k ON k.fixture_id=s.rep
+    WHERE m.kickoff_at=k.kickoff_at AND m.home_team_id=k.home_team_id
+      AND m.away_team_id=k.away_team_id
+)
+SELECT count(DISTINCT member) FROM slots
+WHERE EXISTS (SELECT 1 FROM football.product_serving_fixtures v WHERE v.fixture_id=slots.member)
+  AND EXISTS (SELECT 1 FROM football.product_serving_fixtures v WHERE v.fixture_id=slots.rep)
+"""
+R08_OPERATION_ID = "v3-r08-id-team-reconciliation"
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 # lock_not_available: waited for as resources (backoff up to 30 min) before retries count.
 LOCK_NOT_AVAILABLE = "55P03"
 LOCK_WAIT_SECONDS = 120
 LOCK_WAIT_LIMIT = 24
+# Worker connections wait this long for the database to accept them. A verified
+# backup and its restore rehearsal load the host, and 5 seconds was exceeded
+# (R08_ID backup stage, 13 December 2026).
+CONNECT_TIMEOUT_SECONDS = 20
 # A standing operation that failed is restarted once by each later serving release, at
 # most this many times in a row without progress; then it waits for the owner.
 AUTO_RECOVERY_LIMIT = 3
@@ -235,6 +274,12 @@ def retryable(error: psycopg.Error) -> bool:
         or code.startswith("08")
         or (not code and isinstance(error, psycopg.OperationalError))
     )
+
+
+def connection_failure(error: psycopg.Error) -> bool:
+    """The connection could not be opened or dropped; no statement was refused."""
+    code = error.sqlstate or ""
+    return code.startswith("08") or (not code and isinstance(error, psycopg.OperationalError))
 
 
 def declaration_digest(operation: dict[str, Any], activation: dict[str, Any]) -> str:
@@ -590,11 +635,12 @@ class Worker:
             return spent > self.timeout - PLAN_TIME_RESERVE.total_seconds()
 
         with contextlib.ExitStack() as stack:
-            db = stack.enter_context(self.connect())
-            lanes = [stack.enter_context(self.connect()) for _ in range(max(PLAN_LANES, 1))]
+            db = stack.enter_context(self.connect(statement_timeout="45min"))
+            lanes = [
+                stack.enter_context(self.connect(statement_timeout="45min"))
+                for _ in range(max(PLAN_LANES, 1))
+            ]
             cancelled = stack.enter_context(self.cancel_on_cutover(db, cancellable, lanes))
-            for connection in (db, *lanes):
-                connection.execute("SET statement_timeout = '45min'")
             checkpoint.stop = lambda: cancelled.is_set() or out_of_time()
             checkpoint.lanes = team_identity.PlanLanes(
                 lanes, lambda: self.plan_lanes_allowed(key, db, lanes)
@@ -814,6 +860,7 @@ class Worker:
             changed = progress.pop("failure", None) is not None
             # A successful step ends the run of automatic restarts after failures.
             changed = progress.pop("auto_recoveries", None) is not None or changed
+        changed = progress.pop("connection_waits", None) is not None or changed
         if "lock_waits" in progress and progress["status"] not in WAITING_AGAIN:
             progress.pop("lock_waits")
             changed = True
@@ -1129,6 +1176,28 @@ class Worker:
         reason = str(error) if isinstance(error, (Block, Retry)) else type(error).__name__
         if isinstance(error, psycopg.Error) and error.sqlstate:
             reason += f" ({error.sqlstate})"
+        waiting_job = (
+            self.live_detached_job(key)
+            if isinstance(error, psycopg.Error) and connection_failure(error)
+            else None
+        )
+        if waiting_job is not None:
+            # A detached job (the verified backup and its restore rehearsal) loads the
+            # host for an hour; a step only checks on it, so a connection that times
+            # out meanwhile is waited for, not counted. Every step during the job ends
+            # as a prerequisite and never clears attempts, so such timeouts added up to
+            # FAILED (R08_ID backup stage, 13 December 2026). The job's own time limit
+            # bounds the wait; once it ends, connection failures count again.
+            waits = progress.get("connection_waits", 0) + 1
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason=f"The database did not accept a connection while job "
+                f"{waiting_job['job_id']} runs ({reason}, {waits} in a row); "
+                "checking again on the next run.",
+                connection_waits=waits,
+            )
+            self.save(key, progress)
+            return
         if isinstance(error, Prerequisite):
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, ReviewRequired):
@@ -1283,12 +1352,29 @@ class Worker:
                 status="RETRY_SCHEDULED", next_attempt_at=iso(self.now() + timedelta(seconds=delay))
             )
 
-    def connect(self, *, read_only: bool = True) -> psycopg.Connection[Any]:
+    def connect(
+        self,
+        *,
+        read_only: bool = True,
+        statement_timeout: str = "15s",
+        lock_timeout: str = "1s",
+    ) -> psycopg.Connection[Any]:
+        """Open a worker connection whose limits hold for the whole session.
+
+        Limits are connection options, never a ``SET`` inside the first transaction:
+        a rollback (a lock wait retried, a refused day) reverted such a ``SET`` to the
+        15 s / 1 s defaults, and R08's 45-minute batch then failed on a 15 s
+        statement timeout (QueryCanceled, 13 December 2026).
+        """
+        if not TIMEOUT_SETTING.fullmatch(statement_timeout) or not TIMEOUT_SETTING.fullmatch(
+            lock_timeout
+        ):
+            raise ValueError("Timeouts are a number with an ms, s or min unit.")
         return psycopg.connect(
             self.environment["DATABASE_URL"],
-            connect_timeout=5,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
             options=(
-                "-c statement_timeout=15000 -c lock_timeout=1000 "
+                f"-c statement_timeout={statement_timeout} -c lock_timeout={lock_timeout} "
                 f"-c default_transaction_read_only={'on' if read_only else 'off'}"
             ),
             application_name="matchforge-release-operations",
@@ -1413,7 +1499,9 @@ class Worker:
             operations.DECLARED_PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
             operations.PROVIDER_KICKOFF_HANDLER: self.correct_provider_kickoffs,
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
+            operations.PROVIDER_ADMISSION_HANDLER: self.admit_assessed_provider,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
+            operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1467,8 +1555,7 @@ class Worker:
         before_path = audit / "before.json"
         discovered_path = audit / "discovered.json"
         cutoff = parse_time(activation["cutoff"])
-        with self.connect() as db:
-            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.planning() as db:
             identity = operating_identity(db)
             check_v4_protections(db)
             if before_path.exists():
@@ -1545,6 +1632,18 @@ class Worker:
         )
         self.save(key, progress)
         return True
+
+    @contextlib.contextmanager
+    def planning(self) -> Iterator[psycopg.Connection[Any]]:
+        """The external recheck's read-only snapshot, with a limit for its slow reads.
+
+        Only this transaction gets the longer limit: the write connection keeps the
+        default 15 s statement and 1 s lock limits.
+        """
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            db.execute(PLANNING_STATEMENT_TIMEOUT)
+            yield db
 
     def verify_external_fixtures(
         self,
@@ -1875,8 +1974,11 @@ class Worker:
         # backup job and abandoned its verified snapshot).
         has_backup = bool(progress.get("backup_job") or progress.get("backup_evidence"))
         replanning = (stale and not starved and not has_backup) or not cycle.get("eligible")
-        if replanning and self.reassess_duplicates(key, directory, progress):
-            return False
+        if progress.get("duplicate_days"):
+            # Days queued before the history sweep was its own operation go to it.
+            self.request_duplicate_days(progress.pop("duplicate_days"))
+            progress.pop("duplicate_sweep", None)
+            self.save(key, progress)
         if replanning:
             return self.plan_team_identities(key, directory, progress, running)
         progress.pop("plan_yields", None)
@@ -1920,9 +2022,7 @@ class Worker:
                 remaining=len(eligible) - count,
             )
 
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '45min'")
-            db.execute("SET lock_timeout = '30s'")
+        with self.connect(read_only=False, statement_timeout="45min", lock_timeout="30s") as db:
             if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
             result = team_identity.run_batch(
@@ -2035,16 +2135,12 @@ class Worker:
         teams = progress.get("duplicate_teams")
         if not teams:
             return
-        with self.connect() as db:
-            # The lookup scans every fixture of the merged teams; under host load it
-            # outlived the 15-second default (8 December 2026).
-            db.execute("SET statement_timeout = '10min'")
+        # The lookup scans every fixture of the merged teams; under host load it
+        # outlived the 15-second default (8 December 2026).
+        with self.connect(statement_timeout="10min") as db:
             found = matchday_duplicates.days_for_teams(db, [UUID(team) for team in teams])
-        queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
-        progress["duplicate_days"] = [
-            day.isoformat()
-            for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
-        ]
+        # The history sweep operation reassesses them at its next step.
+        self.request_duplicate_days(day.isoformat() for day in found)
         progress.pop("duplicate_teams", None)
         self.save(key, progress)
 
@@ -2074,73 +2170,160 @@ class Worker:
         except psycopg.Error as error:
             return {"error": str(error)[:300]}
 
-    def reassess_duplicates(self, key: str, directory: Path, progress: dict[str, Any]) -> bool:
-        """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
+    def duplicate_directory(self) -> Path:
+        """The history sweep's evidence: its register, requested days and last report."""
+        directory = self.directory / "operation-evidence" / DUPLICATE_SWEEP_ID
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return directory
 
-        Resolve Duplicates (``fixture_matchday_duplicates``) runs, without its own team
-        merges, on every candidate day of the whole history every
-        ``DUPLICATE_RESWEEP_AFTER`` (new provider evidence, schedule corrections and
-        days a failed attempt left are picked up there), and after each batch on the
-        candidate days of the teams it merged, so copies a team identity held apart are
-        consolidated as soon as the identity is settled. Days are checkpointed one by
-        one and a rerun of a day is a no-op for what it settled; returns True while
-        days remain for later steps. The clusters each day leaves are kept, with their
-        blockers, in ``duplicate-unresolved.json``.
+    def request_duplicate_days(self, days: Iterable[str]) -> None:
+        """Hand days to the history sweep: R08 queues the days of the teams it merged."""
+        handed = set(days)
+        if not handed:
+            return
+        path = self.duplicate_directory() / "duplicate-days-requested.json"
+        requested = set(json.loads(path.read_text())) if path.exists() else set()
+        write_private(path, sorted(requested | handed))
+
+    def sweep_duplicate_history(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 history sweep, its own standing operation.
+
+        Resolve Duplicates (``fixture_matchday_duplicates``), without its own team merges,
+        runs on every candidate day of the whole history every ``DUPLICATE_RESWEEP_AFTER``,
+        and on the days R08 requests after each team merge batch, whatever R08's own
+        state (13 December 2026: R08's failing backup step held the sweep for a day).
+        Days are checkpointed one by one, so a stopped step resumes at the next day.
+
+        A failed pair is never dropped unseen. ``duplicate-unresolved.json`` keeps each
+        one as ``FAILED`` with its classified failure, first and last failure and
+        attempts, and its day is reassessed on every sweep until it settles. An entry
+        leaves the register only when a complete reassessment of its day lists it no
+        more; a ``FAILED`` pair whose copies are still both served stays even then, as
+        ``unconfirmed_since``. A day whose resolution or one stage failed keeps its
+        previous entries and is listed in ``failed_days`` (never truncated) until a
+        later run completes it.
         """
+        key = operation["id"]
+        directory = self.duplicate_directory()
+        register = directory / "duplicate-unresolved.json"
+        self.adopt_r08_register(register)
         sweep = progress.setdefault("duplicate_sweep", {})
-        started = sweep.get("history_started_at")
-        if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
-            self.team_stage(
-                key, progress, "prepare", "Preparing: discovering duplicate fixture days."
-            )
-            sweep["name_refold"] = self.refold_names()
-            sweep["season_identity"] = self.reconcile_seasons()
-            with self.connect() as db:
-                # Full-history candidate discovery scans every fixture; under host load
-                # it outlived the 15-second default (9 December 2026).
-                db.execute("SET statement_timeout = '10min'")
-                found = matchday_duplicates.history_candidate_days(db)
-            queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
-            progress["duplicate_days"] = [
-                day.isoformat()
-                for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
-            ]
-            sweep.update(history_started_at=iso(self.now()), discovered=len(found))
-        queue: list[str] = progress.get("duplicate_days") or []
-        if not queue:
-            return False
-        self.team_stage(
-            key,
-            progress,
-            "prepare",
-            f"Preparing: reassessing {len(queue)} duplicate fixture days.",
+        queue: list[str] = list(progress.get("duplicate_days") or [])
+        unresolved: dict[str, Any] = json.loads(register.read_text()) if register.exists() else {}
+        failed_days: dict[str, Any] = dict(sweep.get("failed_days") or {})
+        requested_path = directory / "duplicate-days-requested.json"
+        requested = (
+            set(json.loads(requested_path.read_text())) if requested_path.exists() else set()
         )
+        started = sweep.get("history_started_at")
+        try:
+            requested |= self.requeue_restored_permissions(register, unresolved, sweep)
+            if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
+                progress.update(status="RUNNING", reason="Discovering duplicate fixture days.")
+                self.save(key, progress)
+                sweep["name_refold"] = self.refold_names()
+                sweep["season_identity"] = self.reconcile_seasons()
+                # Full-history candidate discovery scans every fixture; under host
+                # load it outlived the 15-second default (9 December 2026).
+                with self.connect(statement_timeout="10min") as db:
+                    found = matchday_duplicates.history_candidate_days(db)
+                    recreated = self.recreated_duplicates(db)
+                # Days with an unresolved or failed pair are swept again even when the
+                # discovery no longer names them (their other pairs settled), so no
+                # held pair waits on discovery to be seen again.
+                days = (
+                    {day.isoformat() for day in found} | set(queue) | requested
+                    | set(unresolved) | set(failed_days)
+                )  # fmt: skip
+                sweep.update(
+                    history_started_at=iso(self.now()), discovered=len(found), days=len(days),
+                    days_done=0, totals={}, attempts={}, completed_at=None,
+                    recreated_pairs=recreated,
+                )  # fmt: skip
+                queue = self.ordered_days(days)
+            elif requested:
+                queue = self.ordered_days(set(queue) | requested)
+            progress["duplicate_days"] = queue
+            if requested:
+                requested_path.unlink(missing_ok=True)
+            self.save(key, progress)
+            if queue:
+                self.sweep_duplicate_days(key, progress, sweep, queue, unresolved, failed_days)
+                write_private(register, unresolved)
+        except psycopg.OperationalError as error:
+            if error.sqlstate and not error.sqlstate.startswith("08"):
+                raise
+            # Every day is saved as it settles, so an unreachable database only delays
+            # the sweep; it never spends the operation's retries (no owner Retry needed).
+            raise Prerequisite("Waiting for the database to accept the duplicate sweep.") from None
+        sweep["failed_days"] = failed_days
+        # Kept for readers of the earlier list; every failed day, not the last 50.
+        sweep["failed"] = [{"date": day, **item} for day, item in sorted(failed_days.items())]
+        sweep.update(self.register_counts(unresolved))
+        finished = not queue and not sweep.get("completed_at")
+        if finished:
+            sweep["completed_at"] = iso(self.now())
+        sweep["summary"] = self.sweep_report(sweep, unresolved, queue)
+        if finished:
+            write_private(directory / "duplicate-reassessment.json", sweep)
+        if not queue:
+            due = parse_time(sweep["history_started_at"]) + DUPLICATE_RESWEEP_AFTER
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason=f"{self.sweep_summary(sweep)} Next full sweep {iso(due)}.",
+                next_attempt_at=iso(min(due, self.now() + DUPLICATE_IDLE_CHECK)),
+            )
+        else:
+            progress.update(
+                status="RUNNING",
+                reason=f"{self.sweep_summary(sweep)} {len(queue)} days left in this sweep.",
+            )
+        self.save(key, progress)
+        return False
+
+    def ordered_days(self, days: Iterable[str]) -> list[str]:
+        return [
+            day.isoformat()
+            for day in matchday_duplicates.sweep_order(
+                {date.fromisoformat(day) for day in days}, self.now().date()
+            )
+        ]
+
+    def sweep_duplicate_days(
+        self,
+        key: str,
+        progress: dict[str, Any],
+        sweep: dict[str, Any],
+        queue: list[str],
+        unresolved: dict[str, Any],
+        failed_days: dict[str, Any],
+    ) -> None:
+        """Reassess queued days until the step's budget; each day is saved on its own."""
         left = self.timeout - (time.monotonic() - self.started) - 600
         deadline = time.monotonic() + min(DUPLICATE_SWEEP_BUDGET.total_seconds(), max(left, 60))
+        register = self.duplicate_directory() / "duplicate-unresolved.json"
         totals: dict[str, int] = dict(sweep.get("totals") or {})
-        failed: list[dict[str, str]] = list(sweep.get("failed") or [])
-        register = directory / "duplicate-unresolved.json"
-        unresolved: dict[str, Any] = json.loads(register.read_text()) if register.exists() else {}
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '15min'")
-            db.execute("SET lock_timeout = '30s'")
+        attempts: dict[str, int] = dict(sweep.get("attempts") or {})
+        with self.connect(read_only=False, statement_timeout="15min", lock_timeout="30s") as db:
             # A waiting release cutover ends the sweep after a committed, saved day.
             while (
                 queue
                 and time.monotonic() < deadline
                 and not (sweep.get("days_done") and self.cutover_waiting())
             ):
-                day = queue[0]
+                day = queue.pop(0)
+                now = iso(self.now())
                 try:
                     result = matchday_duplicates.resolve_matchday(
                         db, date.fromisoformat(day), "UTC", prerequisites=False
                     )
                 except (psycopg.Error, ValueError, ResolutionError) as error:
+                    if pair_failures.fatal(db, error):
+                        raise
                     db.rollback()
-                    queue.pop(0)
-                    attempts = dict(sweep.get("attempts") or {})
                     attempts[day] = attempts.get(day, 0) + 1
-                    sweep["attempts"] = attempts
                     # A lock wait, deadlock or cancel is retried after the other days.
                     if (
                         getattr(error, "sqlstate", None) in TRANSIENT_SQLSTATES
@@ -2148,41 +2331,307 @@ class Worker:
                     ):
                         queue.append(day)
                     else:
-                        failed = (failed + [{"date": day, "error": str(error)[:300]}])[-50:]
+                        # Its register entries stay as they were; the next sweep retries it.
+                        self.fail_day(failed_days, day, str(error), now)
                 else:
-                    queue.pop(0)
                     for name, count in result["dispositions"].items():
                         totals[name] = totals.get(name, 0) + int(count)
-                    left_over = [
-                        {field: cluster.get(field) for field in (
-                            "fixture_ids", "disposition", "refusal", "blockers")}
-                        for cluster in result.get("remaining", [])
-                    ]  # fmt: skip
-                    if left_over:
-                        unresolved[day] = left_over
+                    failures = result.get("failures") or []
+                    stages = [item for item in failures if not item["fixture_ids"]]
+                    self.record_duplicate_day(
+                        db, unresolved, day, result, now, partial=bool(stages)
+                    )
+                    if stages:
+                        reason = "; ".join(
+                            f"{item['stage']}: {item['class']}: {item['reason']}" for item in stages
+                        )
+                        self.fail_day(failed_days, day, reason, now)
                     else:
-                        unresolved.pop(day, None)
+                        failed_days.pop(day, None)
+                    # A pair held by a lock, deadlock or timeout is retried after the
+                    # other days, like a day that failed for that reason.
+                    attempts[day] = attempts.get(day, 0) + 1
+                    if attempts[day] < DUPLICATE_DAY_ATTEMPTS and any(
+                        item["class"] == pair_failures.DATABASE_REJECTED and item["retryable"]
+                        for item in failures
+                    ):
+                        queue.append(day)
                 sweep.update(
-                    days_done=int(sweep.get("days_done", 0)) + 1, totals=totals, failed=failed
-                )
+                    days_done=int(sweep.get("days_done", 0)) + 1, totals=totals,
+                    attempts=attempts, failed_days=failed_days,
+                )  # fmt: skip
                 progress["duplicate_days"] = queue
                 # The register is written with each checkpoint, so an interrupted step
                 # loses neither.
                 write_private(register, unresolved)
-                sweep["unresolved_days"] = len(unresolved)
                 self.save(key, progress)
-        write_private(register, unresolved)
-        sweep["unresolved_days"] = len(unresolved)
-        if not queue:
-            sweep.pop("attempts", None)
-            sweep["completed_at"] = iso(self.now())
-            write_private(directory / "duplicate-reassessment.json", sweep)
-        progress.update(
-            status="RUNNING",
-            reason=f"Reassessed {sweep.get('days_done', 0)} duplicate days; {len(queue)} left.",
+
+    @staticmethod
+    def fail_day(failed_days: dict[str, Any], day: str, error: str, now: str) -> None:
+        prior = failed_days.get(day) or {}
+        failed_days[day] = {
+            "error": error[:300],
+            "attempts": int(prior.get("attempts", 0)) + 1,
+            "first_failed_at": prior.get("first_failed_at") or now,
+            "last_failed_at": now,
+        }
+
+    def record_duplicate_day(
+        self,
+        db: psycopg.Connection[Any],
+        unresolved: dict[str, Any],
+        day: str,
+        result: dict[str, Any],
+        now: str,
+        *,
+        partial: bool,
+    ) -> None:
+        """Replace the day's register entries with this reassessment, never losing one
+        that was not settled: see ``sweep_duplicate_history``."""
+        previous = {frozenset(item["fixture_ids"]): item for item in unresolved.get(day, [])}
+        entries: dict[frozenset[str], dict[str, Any]] = {}
+        for cluster in result.get("remaining", []):
+            entry = {name: cluster.get(name) for name in (
+                "fixture_ids", "disposition", "refusal", "blockers")}  # fmt: skip
+            ids = frozenset(entry["fixture_ids"])
+            entry["first_seen_at"] = (previous.get(ids) or {}).get("first_seen_at") or now
+            entries[ids] = entry
+        for failure in result.get("failures") or []:
+            if not failure["fixture_ids"]:
+                continue
+            ids = frozenset(failure["fixture_ids"])
+            prior = previous.get(ids) or {}
+            failed_before = prior.get("disposition") == "FAILED"
+            entries[ids] = {
+                "fixture_ids": failure["fixture_ids"],
+                "disposition": "FAILED",
+                "refusal": failure["class"],
+                "blockers": [],
+                "failure": failure,
+                "attempts": int(prior.get("attempts", 0)) + 1 if failed_before else 1,
+                "first_failed_at": prior.get("first_failed_at") if failed_before else now,
+                "last_failed_at": now,
+                "first_seen_at": prior.get("first_seen_at") or now,
+            }
+            if failed_before and "retried_at_seq" in prior:
+                # Retried after a permission decision that failed again: the next retry
+                # waits for another decision, not the next check.
+                entries[ids]["retried_at_seq"] = prior["retried_at_seq"]
+        covered = {fixture for ids in entries for fixture in ids}
+        for ids, prior in previous.items():
+            if ids in entries:
+                continue
+            if partial:
+                # A stage did not run: what it would have reassessed is kept as it was.
+                entries[ids] = prior
+            elif (
+                prior.get("disposition") == "FAILED"
+                and not ids <= covered
+                and self.served_count(db, ids) >= 2
+            ):
+                # Not listed again, yet still two served copies: it stays visible.
+                entries[ids] = {**prior, "unconfirmed_since": prior.get("unconfirmed_since") or now}
+        if entries:
+            unresolved[day] = sorted(entries.values(), key=lambda item: sorted(item["fixture_ids"]))
+        else:
+            unresolved.pop(day, None)
+
+    @staticmethod
+    def served_count(db: psycopg.Connection[Any], ids: Iterable[str]) -> int:
+        row = db.execute(
+            "SELECT count(*) FROM football.product_serving_fixtures"
+            " WHERE fixture_id=ANY(%s::uuid[])",
+            (sorted(ids),),
+        ).fetchone()
+        db.commit()
+        return int(row[0]) if row else 0
+
+    @staticmethod
+    def register_counts(unresolved: dict[str, Any]) -> dict[str, int]:
+        entries = [entry for day in unresolved.values() for entry in day]
+        failed = [entry for entry in entries if entry.get("disposition") == "FAILED"]
+        return {
+            "unresolved_days": len(unresolved),
+            "unresolved_pairs": len(entries),
+            "failed_pairs": len(failed),
+            "permission_refused_pairs": sum(
+                entry.get("refusal") == pair_failures.PERMISSION_REFUSED for entry in failed
+            ),
+            "unconfirmed_failed_pairs": sum("unconfirmed_since" in entry for entry in failed),
+        }
+
+    def requeue_restored_permissions(
+        self, register: Path, unresolved: dict[str, Any], sweep: dict[str, Any]
+    ) -> set[str]:
+        restored = self.restored_permission_days(unresolved, sweep)
+        if restored:
+            write_private(register, unresolved)
+        return restored
+
+    def restored_permission_days(
+        self, unresolved: dict[str, Any], sweep: dict[str, Any]
+    ) -> set[str]:
+        """Days of permission-refused pairs whose provider may write again (PR D, #1201).
+
+        A refusal records the provider, operation (CANONICAL when the suspension
+        check raised it) and the level the guard refused; access has returned when the
+        provider's effective permission for that operation is now above that level.
+
+        Checked at every step, so a pair refused during a suspension is retried within
+        ``DUPLICATE_IDLE_CHECK`` of the decision that restores access, not at the next
+        daily sweep. A pair is retried once per provider decision (``control_seq``): one
+        refused again waits for the next decision. Nothing is forced; the retry is an
+        ordinary Resolve Duplicates run under the database guards.
+        """
+        refused = [
+            (day, entry)
+            for day, entries in unresolved.items()
+            for entry in entries
+            if entry.get("disposition") == "FAILED"
+            and entry.get("refusal") == pair_failures.PERMISSION_REFUSED
+            and (entry.get("failure") or {}).get("provider")
+        ]
+        if not refused:
+            return set()
+        permissions: dict[tuple[str, str], Any] = {}
+        with self.connect() as db:
+            for _, entry in refused:
+                failure = entry["failure"]
+                key = (str(failure["provider"]), str(failure.get("operation") or "CANONICAL"))
+                if key not in permissions and key[1] in provider_admission.OPERATIONS:
+                    permissions[key] = provider_admission.provider_permission(db, *key)
+        now = iso(self.now())
+        days: set[str] = set()
+        providers: Counter[str] = Counter()
+        for day, entry in refused:
+            failure = entry["failure"]
+            key = (str(failure["provider"]), str(failure.get("operation") or "CANONICAL"))
+            permission = permissions.get(key)
+            refused = str(failure.get("level") or "NONE")
+            if (
+                permission is None
+                or refused not in provider_admission.LEVEL_RANK
+                or permission.level == refused
+                or not permission.allows(refused)
+            ):
+                # Still at (or below) the refused level: the guard would refuse again.
+                continue
+            seq = permission.control_seq or 0
+            if entry.get("retried_at_seq") == seq:
+                continue
+            entry.update(retried_at_seq=seq, permission_restored_at=now)
+            days.add(day)
+            providers[key[0]] += 1
+        if days:
+            sweep["permission_retry"] = {
+                "at": now, "days": len(days), "pairs": dict(sorted(providers.items())),
+            }  # fmt: skip
+        return days
+
+    @staticmethod
+    def recreated_duplicates(db: psycopg.Connection[Any]) -> int | None:
+        """Pairs a duplicate decision once hid, now both served again after that decision
+        was reversed or superseded: a duplicate that came back. None when not measured."""
+        try:
+            row = db.execute(RECREATED_DUPLICATES).fetchone()
+        except psycopg.Error:
+            db.rollback()
+            return None
+        return int(row[0]) if row else 0
+
+    def sweep_report(
+        self, sweep: dict[str, Any], unresolved: dict[str, Any], queue: list[str]
+    ) -> dict[str, Any]:
+        """The latest sweep's own numbers for Admin, never added up across sweeps.
+
+        Resolved and dismissed are what this sweep did; held, failed and recurring
+        are the register now. Recurring pairs were already held before this sweep
+        began; recreated pairs are duplicates a decision once hid that are served again.
+        """
+        totals = sweep.get("totals") or {}
+        started = sweep.get("history_started_at") or ""
+        entries = [entry for day in unresolved.values() for entry in day]
+        failed = [entry for entry in entries if entry.get("disposition") == "FAILED"]
+        reasons: Counter[str] = Counter()
+        for entry in entries:
+            if entry.get("disposition") == "FAILED":
+                reasons[str(entry.get("refusal"))] += 1
+                continue
+            codes = {str(item).split(":")[0] for item in entry.get("blockers") or []}
+            refusal = str(entry.get("refusal") or "").removeprefix("NEEDS_OWNER:").split(":")[0]
+            for code in codes or {refusal or "UNSPECIFIED"}:
+                reasons[code] += 1
+        providers = Counter(
+            str((entry.get("failure") or {}).get("provider") or "unknown")
+            for entry in failed
+            if entry.get("refusal") == pair_failures.PERMISSION_REFUSED
         )
-        self.save(key, progress)
-        return True
+        due = parse_time(started) + DUPLICATE_RESWEEP_AFTER if started else None
+        return {
+            "started_at": started or None,
+            "completed_at": sweep.get("completed_at"),
+            "next_sweep_at": iso(due) if due else None,
+            "days": {
+                "discovered": int(sweep.get("discovered", 0)),
+                "scheduled": int(sweep.get("days", 0)),
+                "done": int(sweep.get("days_done", 0)),
+                "left": len(queue),
+                "failed": len(sweep.get("failed_days") or {}),
+            },
+            "pairs": {
+                "resolved": int(totals.get("RESOLVED", 0)),
+                "dismissed": int(totals.get("DISMISSED", 0)),
+                "awaiting_evidence": sum(
+                    e.get("disposition") == "AWAITING_EVIDENCE" for e in entries
+                ),
+                "owner_decision": sum(e.get("disposition") == "OWNER_DECISION" for e in entries),
+                "failed": len(failed),
+                "permission_refused": sum(providers.values()),
+                "unconfirmed": sum("unconfirmed_since" in entry for entry in failed),
+                "recurring": sum(
+                    bool(started) and str(entry.get("first_seen_at") or "") < started
+                    for entry in entries
+                ),
+                "recreated": sweep.get("recreated_pairs"),
+            },
+            "reasons": dict(reasons.most_common(12)),
+            "permission_refusals": dict(sorted(providers.items())),
+            "failure_classes": dict(sorted(Counter(str(e.get("refusal")) for e in failed).items())),
+        }
+
+    @staticmethod
+    def sweep_summary(sweep: dict[str, Any]) -> str:
+        return (
+            f"Swept {sweep.get('days_done', 0)} of {sweep.get('days', 0)} duplicate days; "
+            f"{sweep.get('unresolved_pairs', 0)} pairs unresolved, "
+            f"{sweep.get('failed_pairs', 0)} failed "
+            f"({sweep.get('permission_refused_pairs', 0)} refused by provider permission), "
+            f"{len(sweep.get('failed_days') or {})} days failed."
+            + (
+                f" Last permission retry {retry['at']}: {retry['days']} days for "
+                + ", ".join(f"{code} ({n})" for code, n in retry["pairs"].items())
+                + "."
+                if (retry := sweep.get("permission_retry"))
+                else ""
+            )
+        )
+
+    def adopt_r08_register(self, register: Path) -> None:
+        """Carry R08's register and queued days over once, when this operation starts."""
+        if register.exists():
+            return
+        legacy = self.directory / "operation-evidence" / R08_OPERATION_ID
+        source = legacy / "duplicate-unresolved.json"
+        if source.exists():
+            # R08 kept no first sighting: its register's last write is the latest it can be.
+            seen = iso(datetime.fromtimestamp(source.stat().st_mtime, UTC))
+            adopted = {
+                day: [{"first_seen_at": seen, **entry} for entry in entries]
+                for day, entries in json.loads(source.read_text()).items()
+            }
+            write_private(register, adopted)
+        r08 = operations.read_status(self.directory, R08_OPERATION_ID)
+        self.request_duplicate_days(r08.get("duplicate_days") or [])
 
     def plan_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
@@ -2203,13 +2652,11 @@ class Worker:
     def prepare_team_identities(self, key: str, progress: dict[str, Any]) -> None:
         """Phase 1a: redirects, fixture moves and admission, each committed and saved."""
         self.team_stage(key, progress, "prepare", "Preparing: recording competition redirects.")
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '45min'")
+        # Identity writers share the admission fence; wait for it rather than
+        # failing on the worker's default one-second lock timeout.
+        with self.connect(read_only=False, statement_timeout="45min", lock_timeout="60s") as db:
             # Duplicate competition IDs first (COMP-01): the team gates compare
             # competitions by root.
-            # Identity writers share the admission fence; wait for it rather than
-            # failing on the worker's default one-second lock timeout.
-            db.execute("SET lock_timeout = '60s'")
             progress["competition_standardization"] = (
                 competition_standardization.standardize_metadata(db, dry_run=False)
                 | {"at": iso(self.now())}
@@ -2612,7 +3059,7 @@ class Worker:
             data_root = self.agent.config.workspace / data_root
         with psycopg.connect(
             self.environment["DATABASE_URL"],
-            connect_timeout=5,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
             options="-c statement_timeout=1800000 -c lock_timeout=1000",
             application_name="matchforge-release-operations",
         ) as db:
@@ -2660,6 +3107,62 @@ class Worker:
             f" VERIFICATION {runs['VERIFICATION']} completed.",
         )
 
+    def admit_assessed_provider(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Assess a new provider and record the owner's decision when it is clean.
+
+        Writes assessment rows and one append-only decision, so no backup is taken. An open
+        finding admits nothing; the provider is assessed again after REASSESS_AFTER.
+        """
+        key = operation["id"]
+        manifest = provider_assessed_admission.load_manifest(
+            self.reviewed_input(operation, running, operations.provider_hold_manifest(operation))
+        )
+        policy = integrity_policies.load_policy(
+            self.reviewed_input(operation, running, integrity_policies.POLICY_V1)
+        )
+        provider = manifest["provider"]
+        with self.connect(read_only=False, statement_timeout="10min") as db:
+            operating_identity(db)
+            state = provider_assessed_admission.state(db, provider, key)
+            db.commit()
+            if state == "DECIDED":
+                raise Block(f"{provider} already has a later provider decision; it stands.")
+            if state == "NEW":
+                held = progress.get("held_at")
+                if held and self.now() - datetime.fromisoformat(held) < REASSESS_AFTER:
+                    raise Prerequisite(progress["held_reason"])
+                self.require_reviewed_target(running, operation)
+                with db.transaction():
+                    integrity_policies.register(db, policy)
+                try:
+                    result = provider_assessed_admission.admit(db, manifest, policy, key)
+                except ProviderDecisionError as error:
+                    # Too few verified records, or a decision made during the assessment.
+                    raise (Prerequisite if error.stale else Block)(
+                        f"{provider} not admitted: {error}"
+                    ) from error
+                progress["admission"] = result
+                if result["findings"]:
+                    progress["held_at"] = self.now().isoformat()
+                    progress["held_reason"] = (
+                        f"{provider} not admitted: {result['findings']} open findings in"
+                        f" assessment {result['assessment_id']} (records"
+                        f" {', '.join(result['records'])}). It is assessed again after"
+                        f" {REASSESS_AFTER.total_seconds() / 3600:.0f} hours."
+                    )
+                    self.save(key, progress)
+                    raise Prerequisite(progress["held_reason"])
+                self.save(key, progress)
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"{provider} admitted CONDITIONAL, canonical {manifest['canonical_level']}, model"
+            f" input {manifest['model_input_level']}, on its clean FULL assessment.",
+        )
+
     @staticmethod
     def completed_assessment(db: psycopg.Connection[Any], assessment_id: str | None) -> bool:
         if assessment_id is None:
@@ -2676,6 +3179,15 @@ class Worker:
 
     def job_directory(self, key: str) -> Path:
         return self.directory / "operation-jobs" / key
+
+    def live_detached_job(self, key: str) -> dict[str, Any] | None:
+        """This operation's detached job, or its backup job, if one is running."""
+        for name in (key, f"{key}.backup"):
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                job = self.current_job(name)
+                if job is not None and self.job_alive(job):
+                    return job
+        return None
 
     def current_job(self, key: str) -> dict[str, Any] | None:
         try:
@@ -3045,6 +3557,11 @@ class Worker:
         try:
             job = dict(json.loads(owner_only(job_file).read_text()))
         except FileNotFoundError:
+            archive = self.agent.archive_gate()
+            if archive.enabled:
+                progress["pitr"] = archive.describe()
+            if archive.hold:
+                raise Prerequisite(archive.hold) from None
             job = self.launch_backup_job(key, identity, self.last_batch_at(progress))
             progress["backup_job"] = job
             self.save(key, progress)
@@ -3076,6 +3593,8 @@ class Worker:
         a time: an existing one, running or ended, is adopted first.
         """
         if self.config_path is None or self.current_job(f"{key}.backup") is not None:
+            return
+        if self.agent.archive_gate().hold:
             return
         self.launch_backup_job(key, identity, self.last_batch_at(progress), early=True)
 

@@ -58,7 +58,7 @@ func NewWithSyncRunner(
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
-		cache:           newReadCache(config.RedisAddress, logger),
+		cache:           newReadCache(config, logger),
 		shutdown:        make(chan struct{}),
 		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 		backupHub:       newEventHub(nil),
@@ -262,9 +262,10 @@ func (application *App) Run(ctx context.Context) error {
 }
 
 // startSyncSchedules starts the schedules the configuration turns on. Bulk acquisition
-// has one schedule, the daily Full Sync; a single provider's fixtures, history,
-// predictions and official sources are otherwise read only when an operator asks.
-// Live scores, result recovery and maintenance of stored data keep their own schedules.
+// has one schedule, the daily Full Sync; a single provider's fixtures, history and
+// predictions are otherwise read only when an operator asks. Live scores, result
+// recovery (including SoccerVital's post-match cycle), the daily official-source cycle
+// and maintenance of stored data keep their own schedules.
 func (application *App) startSyncSchedules(ctx context.Context, liveWake, resultWake <-chan struct{}) {
 	if application.config.OperationalSyncInterval > 0 {
 		go application.runOperationalSyncSchedule(ctx, liveWake)
@@ -283,6 +284,11 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 		go application.runStatisticsRecoverySchedule(ctx)
 	}
 	application.startSoccerwaySchedule(ctx)
+	// SoccerVital's daily post-match results are result recovery, not bulk acquisition,
+	// so they keep their own 03:30 Lagos cycle beside the daily Full Sync.
+	if application.config.SoccerVitalLiveEnabled {
+		go application.runSoccerVitalPostMatchSchedule(ctx)
+	}
 }
 
 func (application *App) serve(ctx context.Context, server *http.Server, listener net.Listener) error {
@@ -361,7 +367,8 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context, wake <-c
 			application.enqueueOperationalProvider(ctx, syncType)
 		}
 		if regular {
-			application.reconcileOfficialCatalog(ctx)
+			// Official sources keep their own daily cycle from 07:00 Lagos (#1209).
+			application.enqueueOfficialSourceSchedule(ctx)
 		}
 		select {
 		case <-ctx.Done():

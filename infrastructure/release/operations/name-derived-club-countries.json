@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-name-derived-club-countries",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that the name-derived club records filed under World now show their country while keeping World as the origin country their IDs derive from.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261214133838"],
+      "depends_on": []
+    }
+  ]
+}

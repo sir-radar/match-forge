@@ -10,7 +10,8 @@ from uuid import UUID
 import psycopg
 from psycopg import Connection
 
-from football.product.domain import fold, stable_id
+from football.identity.names import fold
+from football.product.domain import stable_id
 from football.product.enrichment_materialization import (
     _provider_id,
     materialize_lineup_payload,

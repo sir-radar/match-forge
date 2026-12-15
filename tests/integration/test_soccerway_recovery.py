@@ -35,6 +35,7 @@ from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetai
 from psycopg.conninfo import make_conninfo
 
 from tests.integration.historical_source_fixture import test_snapshot as _test_snapshot
+from tests.integration.provider_control import fixture_attributions, last_effect
 from tests.integration.test_team_identity_correction import head_database
 
 TEAMS = ("Alpha Town", "Bravo City", "Charlie United", "Delta Rovers", "Echo Athletic")
@@ -227,6 +228,7 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
         connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
     )
 
+    seeded = last_effect(connection)
     first = recover_soccerway_results(sync, client, limit=8)
 
     assert client.competition_requests == [ROUTE]
@@ -248,6 +250,7 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
         (fixtures[2],),
     ).fetchone() == ("FINISHED", schedule[2][3], schedule[2][4], schedule[2][2])
     assert first["corroboration"]["TstLg001"]["rescheduled"] == 1
+    assert "UNATTRIBUTED" not in fixture_attributions(connection, fixtures[2], seeded)
     assert connection.execute(
         """SELECT count(*) FROM football.product_provider_mapping_decisions
            WHERE candidate_fixture_id=%s AND reason='trusted native fixture schedule revised'""",
@@ -1732,6 +1735,8 @@ def test_soccerway_schedule_moves_only_a_stale_scheduled_fixture(
     assert status == "SCHEDULED"
     assert kickoff == (placeholder if fresh_source else confirmed)
     assert outcome["rescheduled"] == (0 if fresh_source else 1)
+    if not fresh_source:
+        assert fixture_attributions(connection, fixtures[-1])[-1] != "UNATTRIBUTED"
     bound = connection.execute(
         """SELECT m.match_id FROM football.match_provider_mappings m
            JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'

@@ -612,12 +612,6 @@ def _postpone_impossible_schedule(
     fixture_id: UUID = row["fixture_id"]
     _idle(connection)
     with connection.transaction():
-        connection.execute(
-            """UPDATE football.product_fixtures
-               SET status = 'POSTPONED', updated_at = clock_timestamp()
-               WHERE fixture_id = %s AND status = 'SCHEDULED'""",
-            (fixture_id,),
-        )
         kickoff_authority.record_unresolved(
             connection,
             {
@@ -634,6 +628,7 @@ def _postpone_impossible_schedule(
             POLICY,
             ACTOR,
         )
+        kickoff_authority.postpone_unresolved(connection, fixture_id, row["kickoff_at"])
 
 
 def _consolidate_impossible_twin(

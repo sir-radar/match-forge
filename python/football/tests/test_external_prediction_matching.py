@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 import pytest
+from football.identity.names import normalize_team_name
 from football.product.competition_identity import competition_markers
 from football.product.external_match_context import (
     competition_context,
@@ -15,10 +16,12 @@ from football.product.external_match_context import (
 from football.product.external_prediction_matching import (
     POLICY_VERSION,
     CandidateFixture,
+    CompetitionAliasEntry,
     Decision,
     ScheduleChange,
     SourcePrediction,
     TeamAliasEntry,
+    TeamIndex,
     date_relation,
     decide,
 )
@@ -607,37 +610,6 @@ def test_adjacent_day_does_not_override_explicit_kickoff() -> None:
     assert decide(prediction, [target], COUNTRIES).reason == "KICKOFF_MISMATCH"
 
 
-def test_discover_unmatched_external_fixtures_reports_missing_dates_without_fabricating(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from unittest.mock import MagicMock
-    from uuid import uuid4
-
-    from football.product import external_prediction_recovery, provider_admission
-
-    connection = MagicMock()
-    connection.execute.return_value.fetchall.side_effect = [
-        [(uuid4(), date(2026, 12, 9), "Gornik Zabrze", "Avia Swidnik")],
-        [],
-    ]
-    monkeypatch.setattr(
-        provider_admission,
-        "provider_permission",
-        lambda _conn, code, _channel: type(
-            "Perm", (), {"allows": lambda self, _lvl: code == "soccerway"}
-        )(),
-    )
-    summary = external_prediction_recovery.discover_unmatched_external_fixtures(
-        connection, tmp_path, limit=10
-    )
-    assert summary == {
-        "checked": 1,
-        "admitted_from_retained": 0,
-        "matched": 0,
-        "missing_dates": ["2026-12-09"],
-    }
-
-
 @pytest.mark.parametrize(
     ("competition", "country"),
     [
@@ -906,12 +878,16 @@ def test_canonical_alias_entries_respect_provider_scope_and_validity_dates() -> 
                 provenance="club_rename_2024",
                 valid_from=date(2020, 1, 1),
                 valid_to=date(2026, 12, 31),
+                scope="COMPETITION",
+                competition_id=uuid5(UUID(int=1), "UEFA Europa Conference League"),
             ),
             TeamAliasEntry(
                 name="ProviderOnlyLabel",
                 provider_code="other_source",
                 alias_kind="PROVIDER_LABEL",
                 provenance="scoped",
+                scope="COMPETITION",
+                competition_id=uuid5(UUID(int=1), "UEFA Europa Conference League"),
             ),
         ),
     )
@@ -923,7 +899,9 @@ def test_canonical_alias_entries_respect_provider_scope_and_validity_dates() -> 
     )
     decision = decide(prediction, [target], COUNTRIES)
     assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
-    assert decision.candidates[0].home_alias_provenance == "CLUB_RENAME:club_rename_2024"
+    assert decision.candidates[0].home_alias_provenance == (
+        "COMPETITION:CLUB_RENAME:club_rename_2024"
+    )
 
     # Provider-scoped alias does not apply to a different source.
     wrong_provider = source(
@@ -943,6 +921,8 @@ def test_canonical_alias_entries_respect_provider_scope_and_validity_dates() -> 
                 alias_kind="CLUB_RENAME",
                 provenance="expired",
                 valid_to=date(2025, 12, 31),
+                scope="COMPETITION",
+                competition_id=uuid5(UUID(int=1), "UEFA Europa Conference League"),
             ),
         ),
     )
@@ -986,7 +966,13 @@ def test_cross_country_named_competition_does_not_block_compatible_league() -> N
     azerbaijan_with_alias = replace(
         azerbaijan,
         home_aliases=(
-            TeamAliasEntry(name="Gabala", alias_kind="TRANSLITERATION", provenance="az"),
+            TeamAliasEntry(
+                name="Gabala",
+                alias_kind="TRANSLITERATION",
+                provenance="az",
+                scope="COMPETITION",
+                competition_id=azerbaijan.competition_id,
+            ),
         ),
     )
     decision = decide(prediction, [azerbaijan_with_alias, england], countries)
@@ -1063,7 +1049,7 @@ def test_distinct_club_conflict_diagnosis_blocks_auto_merge_and_validates_schema
     import json
 
     import jsonschema
-    from football.product.domain import normalize_team_name
+    from football.identity.names import normalize_team_name
 
     countries = COUNTRIES | {"azerbaijan"}
     cand = fixture(
@@ -1102,3 +1088,238 @@ def test_distinct_club_conflict_diagnosis_blocks_auto_merge_and_validates_schema
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     jsonschema.validate(decision.evidence(prediction), schema)
+
+
+def alias(target: CandidateFixture, name: str, scope: str, **changes: object) -> TeamAliasEntry:
+    """A reviewed alias of the fixture's home club, scoped to that fixture's context."""
+    values: dict[str, object] = {
+        "name": name,
+        "scope": scope,
+        "provenance": "reviewed",
+        "club": frozenset({target.home_team_id}),
+        "competition_id": target.competition_id if scope == "COMPETITION" else None,
+        "country": target.competition_country if scope == "COUNTRY" else None,
+    }
+    return TeamAliasEntry(**(values | changes))
+
+
+def index(
+    *claims: TeamAliasEntry,
+    names: dict[str, tuple[UUID, ...]] | None = None,
+    countries: dict[UUID, frozenset[str]] | None = None,
+) -> TeamIndex:
+    grouped: dict[str, tuple[TeamAliasEntry, ...]] = {}
+    for claim in claims:
+        label = normalize_team_name(claim.name)
+        grouped[label] = (*grouped.get(label, ()), claim)
+    return TeamIndex(names, catalogued=names, countries=countries, claims=grouped)
+
+
+AGF = fixture("AGF", "Brondby", competition="Superliga", country="Denmark")
+DANISH = COUNTRIES | {"denmark", "norway", "scotland"}
+
+
+def aarhus(
+    source_code: str = "matchoutlook", competition: str = "Denmark Superliga"
+) -> SourcePrediction:
+    return source("Aarhus", "Brondby", competition=competition, source_code=source_code)
+
+
+def resolve(
+    prediction: SourcePrediction,
+    target: CandidateFixture,
+    *entries: TeamAliasEntry,
+    known: TeamIndex | None = None,
+) -> Decision:
+    target = replace(target, home_aliases=entries)
+    claims = index(*entries) if known is None else known
+    return decide(prediction, [target], DANISH, known_teams=claims)
+
+
+@pytest.mark.parametrize("scope", ["COMPETITION", "COUNTRY", "GLOBAL"])
+def test_alias_resolves_in_its_scope_and_for_its_source_only(scope: str) -> None:
+    entry = alias(AGF, "Aarhus", scope, provider_code="matchoutlook")
+    matched = resolve(aarhus(), AGF, entry)
+    assert (matched.classification, matched.fixture_id) == ("CONTEXTUAL_MATCH", AGF.fixture_id)
+    assert (matched.candidates[0].home_alias_provenance or "").startswith(scope)
+    for other in ("slybet", "predictz", "tips1960"):
+        held = resolve(aarhus(other), AGF, entry)
+        assert (held.classification, held.reason) == ("NEEDS_REVIEW", "OPPONENT_UNCONFIRMED")
+
+
+@pytest.mark.parametrize(
+    ("scope", "competition", "country"),
+    [
+        ("COMPETITION", "DBU Pokalen", "Denmark"),  # another competition of the country
+        ("COUNTRY", "Superliga", "Norway"),  # the same name in another country
+        ("COUNTRY", "UEFA Conference League", "Europe"),  # no association to agree with
+        ("COUNTRY", "Superliga", ""),  # the fixture's own context is missing
+        ("UNSCOPED", "Superliga", "Denmark"),
+    ],
+)
+def test_alias_never_applies_outside_its_verified_context(
+    scope: str, competition: str, country: str
+) -> None:
+    entry = alias(AGF, "Aarhus", scope)
+    target = fixture("AGF", "Brondby", competition=competition, country=country)
+    decision = resolve(aarhus(competition=""), target, entry)
+    assert decision.classification != "CONTEXTUAL_MATCH"
+    named = resolve(aarhus(competition=f"{country} {competition}".strip()), target, entry)
+    assert named.classification != "CONTEXTUAL_MATCH"
+
+
+def test_a_pick_without_context_uses_only_a_competition_alias() -> None:
+    unnamed = aarhus(competition="")
+    assert resolve(unnamed, AGF, alias(AGF, "Aarhus", "COMPETITION")).fixture_id == AGF.fixture_id
+    for scope in ("COUNTRY", "GLOBAL"):
+        assert resolve(unnamed, AGF, alias(AGF, "Aarhus", scope)).fixture_id is None
+
+
+def test_a_competition_exception_overrides_the_country_alias() -> None:
+    fremad = UUID(int=41)
+    broad = alias(AGF, "Aarhus", "COUNTRY")
+    exception = alias(AGF, "Aarhus", "COMPETITION", club=frozenset({fremad}))
+    assert resolve(aarhus(), AGF, broad, known=index(broad, exception)).fixture_id is None
+    elsewhere = replace(exception, competition_id=UUID(int=42))
+    assert resolve(aarhus(), AGF, broad, known=index(broad, elsewhere)).fixture_id == AGF.fixture_id
+    other_source = replace(exception, provider_code="predictz")
+    assert (
+        resolve(aarhus(), AGF, broad, known=index(broad, other_source)).fixture_id == AGF.fixture_id
+    )
+
+
+@pytest.mark.parametrize(
+    ("scope", "namesake_country", "resolves"),
+    [
+        ("COUNTRY", "denmark", False),
+        ("COUNTRY", "norway", True),
+        ("COUNTRY", "world", False),  # an unknown country cannot rule the namesake out
+        ("GLOBAL", "norway", False),
+        ("COMPETITION", "denmark", True),
+    ],
+)
+def test_an_unreviewed_namesake_blocks_a_broader_alias(
+    scope: str, namesake_country: str, resolves: bool
+) -> None:
+    entry = alias(AGF, "Aarhus", scope)
+    namesake = UUID(int=43)
+    known = index(
+        entry, names={"aarhus": (namesake,)}, countries={namesake: frozenset({namesake_country})}
+    )
+    assert (resolve(aarhus(), AGF, entry, known=known).fixture_id is not None) is resolves
+    # A record reviewed as the same club is not a rival.
+    reviewed = replace(entry, club=entry.club | {namesake})
+    assert resolve(aarhus(), AGF, reviewed, known=known).fixture_id == AGF.fixture_id
+
+
+def test_an_alias_shared_by_two_clubs_of_one_scope_stays_in_review() -> None:
+    for scope in ("COMPETITION", "COUNTRY", "GLOBAL"):
+        entry = alias(AGF, "Aarhus", scope)
+        rival = replace(entry, club=frozenset({UUID(int=44)}))
+        decision = resolve(aarhus(), AGF, entry, known=index(entry, rival))
+        assert (decision.classification, decision.fixture_id) == ("NEEDS_REVIEW", None)
+
+
+def test_an_alias_matches_its_full_name_only() -> None:
+    entry = alias(AGF, "Aarhus", "COUNTRY")
+    for printed in ("Aarhus Fremad", "Aarhus W", "Aarhus U19", "Aarhus II"):
+        pick = source(
+            printed, "Brondby", competition="Denmark Superliga", source_code="matchoutlook"
+        )
+        assert resolve(pick, AGF, entry).fixture_id is None
+
+
+def test_an_alias_that_hides_the_team_category_must_record_it() -> None:
+    reserve = fixture("AGF II", "Brondby", competition="Superliga", country="Denmark")
+    entry = alias(reserve, "Aarhus", "COUNTRY")
+    assert resolve(aarhus(), reserve, entry).fixture_id is None
+    recorded = replace(entry, team_category="RESERVE")
+    assert resolve(aarhus(), reserve, recorded).fixture_id == reserve.fixture_id
+
+
+def test_rizespor_and_basaksehir_resolve_without_reaching_another_istanbul_club() -> None:
+    countries = COUNTRIES | {"turkey"}
+    target = fixture("Rizespor", "Başakşehir", competition="Süper Lig", country="Turkey")
+    home = alias(target, "Caykur Rizespor", "COUNTRY")
+    away = alias(target, "Istanbul Basaksehir", "COUNTRY", club=frozenset({target.away_team_id}))
+    target = replace(target, home_aliases=(home,), away_aliases=(away,))
+    pick = source(
+        "Caykur Rizespor",
+        "Istanbul Basaksehir",
+        competition="Turkey Super Lig",
+        source_code="predictz",
+    )
+    known = index(home, away)
+    assert decide(pick, [target], countries, known_teams=known).fixture_id == target.fixture_id
+    for other in ("Istanbulspor", "Istanbul", "Rizespor II"):
+        for swapped in (replace(pick, home_team=other), replace(pick, away_team=other)):
+            assert decide(swapped, [target], countries, known_teams=known).fixture_id is None
+
+
+GERMAN = CompetitionAliasEntry("regional league north", None, "MULTILINGUAL:test")
+NORD = {"competition": "Regionalliga Nord", "country": "Germany", "division": 4}
+
+
+def test_a_verified_alias_names_the_competition() -> None:
+    aliased = replace(fixture(**NORD), competition_aliases=(GERMAN,))  # type: ignore[arg-type]
+    printed = source(competition="Germany Regional League North")
+    decision = decide(printed, [aliased], COUNTRIES)
+    (candidate,) = decision.evidence(printed)["candidates"]
+    assert decision.fixture_id == aliased.fixture_id
+    assert candidate["competition_relation"] == "MATCH"
+    assert candidate["competition_alias_provenance"] == "MULTILINGUAL:test"
+    assert "COMPETITION_CANONICAL_ALIAS" in candidate["supporting_evidence"]
+
+    # Another source's private label, another country and another category say nothing.
+    for entry, competition in (
+        (replace(GERMAN, provider_code="predictz"), "Germany Regional League North"),
+        (GERMAN, "Spain Regional League North"),
+        (GERMAN, "Germany Regional League North Women"),
+    ):
+        refused = decide(
+            source(competition=competition),
+            [replace(aliased, competition_aliases=(entry,))],
+            COUNTRIES,
+        )
+        assert all(item.competition_alias_provenance is None for item in refused.candidates)
+
+
+def test_a_translated_name_is_tagged_but_is_not_a_match() -> None:
+    target = fixture(**NORD)  # type: ignore[arg-type]
+    decision = decide(source(competition="Germany Regional League North"), [target], COUNTRIES)
+    (item,) = decision.candidates
+    assert item.competition_translated and item.competition != "MATCH"
+    assert "COMPETITION_TRANSLATED" in item.supporting_evidence()
+
+
+def test_an_opponent_is_read_from_its_exact_team_day_and_competition() -> None:
+    target = fixture("Ferencvarosi TC", "Chelsea")
+    printed = source("Ferencvaros", "Chelsea")
+    assert decide(printed, [target], COUNTRIES).fixture_id is None  # no team index, no reading
+    decision = decide(printed, [target], COUNTRIES, known_teams={})
+    (item,) = decision.candidates
+    assert decision.fixture_id == target.fixture_id
+    assert (item.home, item.home_alias_provenance) == ("VARIANT", "COMPETITION_DAY_OPPONENT")
+
+
+@pytest.mark.parametrize(
+    "case", ["known_club", "category", "dissimilar", "competition", "day", "provisional"]
+)
+def test_an_opponent_is_not_read_when_any_fact_is_missing(case: str) -> None:
+    target = fixture("Ferencvarosi TC", "Chelsea")
+    printed = source("Ferencvaros", "Chelsea")
+    known: dict[str, tuple[UUID, ...]] = {}
+    if case == "known_club":
+        known = {"ferencvaros": (UUID(int=77),)}
+    elif case == "category":
+        printed = replace(printed, home_team="Ferencvaros U19")
+    elif case == "dissimilar":
+        printed = replace(printed, home_team="Honved")
+    elif case == "competition":
+        printed = replace(printed, competition="England FA Cup")
+    elif case == "day":
+        target = replace(target, kickoff_at=target.kickoff_at + timedelta(days=2))
+    else:
+        target = replace(target, identity_status="PROVISIONAL")
+    decision = decide(printed, [target], COUNTRIES, known_teams=known)
+    assert decision.classification != "CONTEXTUAL_MATCH"

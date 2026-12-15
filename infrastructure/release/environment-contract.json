@@ -109,6 +109,14 @@
       ],
       "secret": true
     },
+    "MATCHFORGE_AGENT_OPERATIONS_TOKEN": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "secret": true
+    },
     "MATCHFORGE_API_DB_MAX_CONNS": {
       "scope": "runtime",
       "requirement": "optional",
@@ -316,6 +324,13 @@
       ]
     },
     "MATCHFORGE_SOCCERWAY_LIVE_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ]
+    },
+    "MATCHFORGE_SOCCERVITAL_LIVE_ENABLED": {
       "scope": "runtime",
       "requirement": "optional",
       "services": [
@@ -768,11 +783,34 @@
       ],
       "format": "host_port"
     },
+    "REDIS_KEY_PREFIX": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "description": "Key namespace on a Redis server shared with other environments."
+    },
+    "REDIS_PASSWORD": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "secret": true
+    },
     "REDIS_PORT": {
       "scope": "development",
       "requirement": "optional",
       "services": [
         "local-compose"
+      ]
+    },
+    "REDIS_USERNAME": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
       ]
     },
     "SPORTMONKS_API_TOKEN": {

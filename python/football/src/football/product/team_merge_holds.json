@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "description": "Team pairs the owner has held: R08 never merges them into one club, by that pair or by any route through other teams, until the hold is removed here. See docs/data-model.md, Owner-held team pairs.",
+  "holds": [
+    {
+      "teams": ["e06e311d-646c-5445-a3bf-2c1c72bcc0a3", "1d1d4020-3069-57f9-8d1e-ca75a6285005"],
+      "names": ["Inter Santa Tecla", "Inter"],
+      "reason": "Thin evidence: one paired copy and no settled duplicate fixture in the PR 5 dry run.",
+      "reference": "Owner instruction 2026-12-14 on the PR 5 reconciliation dry run",
+      "held_at": "2026-12-14"
+    },
+    {
+      "teams": ["358f6332-0798-53dd-b142-c89877926064", "3db90750-7473-5fab-bb6b-6c1c06758676"],
+      "names": ["Siello", "Villanueva Pardillo"],
+      "reason": "Thin evidence: native continuity on one day of fixtures in the PR 5 dry run.",
+      "reference": "Owner instruction 2026-12-14 on the PR 5 reconciliation dry run",
+      "held_at": "2026-12-14"
+    },
+    {
+      "teams": ["9376878c-c8b8-512f-9d8a-49f5df66f1c1", "8f4ff490-9671-51ec-b77b-0af83223dcbe"],
+      "names": ["15 de Agosto (FotMob 2137060)", "15 de Agosto (API-Football 19116)"],
+      "reason": "API-Football team 19116 covers two clubs: a Paraguayan club (Copa Paraguay 2022) and the Equatorial Guinean club in CAF competitions. Merging would put the Paraguayan match in the African club's history; the records are split first.",
+      "reference": "Owner instruction 2026-12-14 to unmerge 15 de Agosto",
+      "held_at": "2026-12-14"
+    }
+  ]
+}

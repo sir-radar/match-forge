@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, PostMatchCycle, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
@@ -171,6 +171,7 @@ function ProviderCard({ provider, enabled: on, livePolling, configuration }: { p
         <Metric term="Manual historical backfill" value={configuration.soccerway_manual_backfill_enabled === false ? "Disabled" : "Enabled"} />
         <Metric term="Live sessions" value={liveSessions(provider)} />
       </>}
+      {provider.post_match && <PostMatch cycle={provider.post_match} />}
       {provider.live_reliability && <SoccerwayReliability metrics={provider.live_reliability} />}
       {provider.discrepancies && <Metric term="Live states held for review" value={discrepancies(provider)} />}
     </dl>
@@ -224,6 +225,23 @@ function liveSessions(provider: LiveProvider): string {
     `${live.canonical_updates.toLocaleString("en-GB")} score updates`,
     live.listing_rereads > 0 ? `${countLabel(live.listing_rereads)} listing ${live.listing_rereads === 1 ? "refresh" : "refreshes"}` : "",
   ].filter(Boolean).join(" · ");
+}
+
+function PostMatch({ cycle }: { cycle: PostMatchCycle }) {
+  const run = cycle.last_run;
+  return <>
+    <Metric term="Last successful post-match retrieval" value={cycle.last_succeeded_at ? formatTime(cycle.last_succeeded_at) : "Never"} />
+    <Metric term="Last completed matchday" value={cycle.last_matchday ?? "None"} />
+    {run && <>
+      <Metric term="Latest post-match run" value={[plainLabel(run.status), run.stopped ? plainLabel(run.stopped) : ""].filter(Boolean).join(" · ")} />
+      <Metric term="Competitions examined" value={countLabel(run.competitions_examined)} />
+      <Metric term="Finished matches found · processed" value={`${countLabel(run.matches_discovered)} · ${countLabel(run.matches_processed)}`} />
+      <Metric term="Not finished · failed" value={`${countLabel(run.matches_incomplete)} · ${countLabel(run.matches_failed)}`} />
+      <Metric term="Events retrieved" value={countLabel(run.events_stored)} />
+      <Metric term="Statistics retrieved" value={`${countLabel(run.statistics_stored)} (the site publishes none)`} />
+      <Metric term="Matches waiting · expired" value={`${countLabel(run.backlog)} · ${countLabel(run.expired_matches)}`} />
+    </>}
+  </>;
 }
 
 function SoccerwayReliability({ metrics }: { metrics: NonNullable<LiveProvider["live_reliability"]> }) {

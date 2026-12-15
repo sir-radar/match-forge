@@ -1620,10 +1620,21 @@ export type LiveProvider = {
   live_snapshots: LiveSnapshotMetrics | null;
   // Soccerway live sessions (#505); null for other providers or with no session in the window.
   live_sessions: LiveSessionMetrics | null;
+  post_match?: PostMatchCycle | null;
   live_reliability?: { handoffs: number; handoff_p50_seconds: number | null; handoff_p95_seconds: number | null; handoff_max_seconds: number | null; ends: Record<string, number> } | null;
   fixture_discovery?: Record<string, number> | null;
   // Live states the cross-provider resolver held from this provider (#505); null when it observes nothing.
   discrepancies: { open: number; score_conflicts: number; contradicted_finals: number; last_detected_at: string | null } | null;
+};
+// SoccerVital's daily retrieval of finished matches; null for other providers.
+export type PostMatchCycle = {
+  last_succeeded_at: string | null; last_matchday: string | null;
+  last_run: {
+    status: string; finished_at: string | null; error_message: string | null; stopped: string | null;
+    competitions_examined: number | null; matches_discovered: number | null; matches_processed: number | null;
+    matches_incomplete: number | null; matches_failed: number | null; events_stored: number | null;
+    statistics_stored: number | null; backlog: number | null; expired_matches: number | null;
+  } | null;
 };
 export type LiveSessionMetrics = {
   max_discovery_candidates: number | null; newly_mapped: number | null;
@@ -1698,6 +1709,23 @@ function parseLiveProvider(value: unknown): LiveProvider {
       change_lag_p50_seconds: optionalCount(live.change_lag_p50_seconds, "sessions.change_lag_p50_seconds"),
       change_lag_p95_seconds: optionalCount(live.change_lag_p95_seconds, "sessions.change_lag_p95_seconds"),
     }), "live_sessions"),
+    post_match: nullableObject(item.post_match, (cycle) => ({
+      last_succeeded_at: nullableText(cycle.last_succeeded_at, "post_match.last_succeeded_at"),
+      last_matchday: nullableText(cycle.last_matchday, "post_match.last_matchday"),
+      last_run: nullableObject(cycle.last_run, (run) => ({
+        status: text(run.status, "post_match.status"), finished_at: nullableText(run.finished_at, "post_match.finished_at"),
+        error_message: nullableText(run.error_message, "post_match.error_message"), stopped: nullableText(run.stopped, "post_match.stopped"),
+        competitions_examined: optionalCount(run.competitions_examined, "post_match.competitions_examined"),
+        matches_discovered: optionalCount(run.matches_discovered, "post_match.matches_discovered"),
+        matches_processed: optionalCount(run.matches_processed, "post_match.matches_processed"),
+        matches_incomplete: optionalCount(run.matches_incomplete, "post_match.matches_incomplete"),
+        matches_failed: optionalCount(run.matches_failed, "post_match.matches_failed"),
+        events_stored: optionalCount(run.events_stored, "post_match.events_stored"),
+        statistics_stored: optionalCount(run.statistics_stored, "post_match.statistics_stored"),
+        backlog: optionalCount(run.backlog, "post_match.backlog"),
+        expired_matches: optionalCount(run.expired_matches, "post_match.expired_matches"),
+      }), "post_match.last_run"),
+    }), "post_match"),
     live_reliability: nullableObject(item.live_reliability, (live) => ({
       handoffs: integer(live.handoffs, "reliability.handoffs", 0),
       handoff_p50_seconds: nullableSeconds(live.handoff_p50_seconds, "reliability.handoff_p50_seconds"),

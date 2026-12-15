@@ -1221,7 +1221,7 @@ def test_sync_dates_isolates_single_day_fetch_failure(monkeypatch: pytest.Monkey
     monkeypatch.setattr(operational_details, "settle_fixture_identity", lambda *_a, **_kw: None)
     monkeypatch.setattr(operational_details, "supersede_provider_finals", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        operational_details, "discover_unmatched_external_fixtures", lambda *_a, **_kw: {}
+        operational_details.external_match_recovery, "recover", lambda *_a, **_kw: {}
     )
     monkeypatch.setattr(operational_details, "settle_external_predictions", lambda *_a, **_kw: {})
     monkeypatch.setattr(
@@ -1518,6 +1518,9 @@ def test_replay_held_observations_isolates_oserror_and_is_idempotent(
         def fetchall(self) -> list[tuple[object, ...]]:
             return self._rows
 
+        def fetchone(self) -> tuple[object, ...]:
+            return (0,)
+
     def fake_exec(_sql: str, params: Any = None, **_kw: object) -> _Res:
         if isinstance(params, dict):
             return _Res([("10", 1, 2), ("20", 1, 2)])
@@ -1575,9 +1578,27 @@ def test_remediate_fotmob_backlog_uses_bucketed_kickoff_order_and_isolates_error
         seen_sql.append(sql)
         if len(seen_sql) == 1:
             row = (
-                "m1", "c1", "h1", "a1", "H", "A", now, "FINISHED", "FT", 1, 0,
-                None, None, None, now, now, "L1", "s1", "REG90",
-                "REVIEW_REQUIRED", "provider season label unavailable",
+                "m1",
+                "c1",
+                "h1",
+                "a1",
+                "H",
+                "A",
+                now,
+                "FINISHED",
+                "FT",
+                1,
+                0,
+                None,
+                None,
+                None,
+                now,
+                now,
+                "L1",
+                "s1",
+                "REG90",
+                "REVIEW_REQUIRED",
+                "provider season label unavailable",
             )
             return _Res([row])
         return _Res([])
@@ -1686,9 +1707,27 @@ def test_remediate_fotmob_backlog_concurrent_lock_and_recovery_clears_cooldown(
     cleared: list[str] = []
     now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
     row = (
-        "m2", "c1", "h1", "a1", "H", "A", now, "FINISHED", "FT", 1, 0,
-        None, None, None, now, now, "L1", "s1", "REG90",
-        "REVIEW_REQUIRED", "provider season label unavailable",
+        "m2",
+        "c1",
+        "h1",
+        "a1",
+        "H",
+        "A",
+        now,
+        "FINISHED",
+        "FT",
+        1,
+        0,
+        None,
+        None,
+        None,
+        now,
+        now,
+        "L1",
+        "s1",
+        "REG90",
+        "REVIEW_REQUIRED",
+        "provider season label unavailable",
     )
     calls = [0]
 

@@ -24,9 +24,11 @@ from football.rivalries.discovery import (
     store_candidates,
     venue_candidates,
 )
+from football.rivalries.identity import link_same_identities
 from football.rivalries.linking import link_by_meetings
 from football.rivalries.registry import DEFAULT_REGISTRY_PATH, import_registry, load_registry
 from football.rivalries.study import run_if_due
+from psycopg.types.json import Jsonb
 
 ACTOR = "test:rivalries"
 LEAGUE = UUID(int=9100)
@@ -55,7 +57,20 @@ TEAMS: dict[str, tuple[UUID, str, str | None]] = {
     "buducnost": (UUID(int=9215), "Buducnost Podgorica", "Montenegro"),
     "podgorica": (UUID(int=9216), "FK Podgorica", "Montenegro"),
     "sutjeska": (UUID(int=9217), "Sutjeska", "Montenegro"),
+    # One club under several provider identities (the served Roma-Lazio fixtures).
+    "as_roma": (UUID(int=9220), "AS Roma", "Italy"),
+    "roma": (UUID(int=9221), "Roma", "Italy"),
+    "ss_lazio": (UUID(int=9222), "SS Lazio", "Italy"),
+    "lazio": (UUID(int=9223), "Lazio", "World"),
+    "roma_city": (UUID(int=9224), "Roma City", "Italy"),
+    "roma_w": (UUID(int=9225), "Roma W", "Italy"),
+    # Labels no registry alias or name rule covers.
+    "lazio_label": (UUID(int=9226), "Biancocelesti", None),
+    "roma_label": (UUID(int=9227), "Giallorossi", None),
+    "lazio_spain": (UUID(int=9228), "Lazio Madrid", "Spain"),
+    "lazio_youth": (UUID(int=9229), "Lazio U20", "Italy"),
 }
+SERIE_A = UUID(int=9106)
 CZECH = UUID(int=9104)
 MONTENEGRO = UUID(int=9105)
 
@@ -78,6 +93,7 @@ def _seed(conn: psycopg.Connection[Any]) -> None:
         (NPFL, "NPFL", "Nigeria", "LEAGUE"),
         (CZECH, "Czech Liga", "Czech-Republic", "LEAGUE"),
         (MONTENEGRO, "Prva Liga", "Montenegro", "LEAGUE"),
+        (SERIE_A, "Serie A", "Italy", "LEAGUE"),
     ]
     for competition, name, country, kind in competitions:
         conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (competition,))
@@ -477,3 +493,202 @@ def test_study_reruns_only_after_meaningful_growth(
     _prepare(connection)
     assert run_if_due(connection, ACTOR)["status"] == "RECORDED"
     assert run_if_due(connection, ACTOR)["status"] == "SKIPPED"
+
+
+DERBY = "Derby della Capitale"
+
+
+def _served(conn: psycopg.Connection[Any], number: int, home: str, away: str, **at: Any) -> UUID:
+    """A fixture in the given state (Serie A by default); detection must not depend on it."""
+    kickoff = at.get("kickoff", datetime(2030, 1, 6, tzinfo=UTC))
+    fixture = _fixture(conn, number, at.get("competition", SERIE_A), home, away, kickoff)
+    status = at.get("status", "SCHEDULED")
+    if status != "SCHEDULED":
+        conn.execute(
+            "UPDATE football.product_fixtures SET status=%s,home_score=1,away_score=0 "
+            "WHERE fixture_id=%s",
+            (status, fixture),
+        )
+    return fixture
+
+
+def _same_match(conn: psycopg.Connection[Any], member: UUID, representative: UUID) -> None:
+    conn.execute(
+        """INSERT INTO football.fixture_identity_resolutions
+               (canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                resolution_status,resolution_reason,evidence_json,evidence_sha256,
+                resolution_version,active,created_at)
+           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED','TEST','{}',%s,'test',true,clock_timestamp())""",
+        (representative, member, representative, "a" * 64),
+    )
+
+
+def _merge(
+    conn: psycopg.Connection[Any], survivor: str, absorbed: str, reverses: UUID | None = None
+) -> UUID:
+    row = conn.execute(
+        """INSERT INTO football.product_team_merge_decisions
+               (disposition,survivor_team_id,absorbed_team_id,evidence,evidence_sha256,
+                approval_reference,reverses_decision_id)
+           VALUES (%s,%s,%s,%s,%s,'test',%s) RETURNING decision_id""",
+        (
+            "REVERSED" if reverses else "MERGED",
+            TEAMS[survivor][0],
+            TEAMS[absorbed][0],
+            Jsonb(
+                {"contract": "ProductTeamMergeV1", "gate": {"passed": True}, "thresholds": {"x": 1}}
+            ),
+            "b" * 64,
+            reverses,
+        ),
+    ).fetchone()
+    assert row is not None
+    return UUID(str(row[0]))
+
+
+def test_short_names_match_the_rivalry_in_every_order_and_state(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """The registry says SS Lazio and AS Roma; fixtures say Lazio and Roma."""
+    # "Lazio" has no usable country of its own ("World"); its league supplies Italy.
+    _served(connection, 80, "lazio", "roma_city", kickoff=datetime(2029, 8, 1, tzinfo=UTC))
+    _prepare(connection)
+    cases = [
+        ("lazio", "roma", "SCHEDULED"),
+        ("roma", "lazio", "LIVE"),
+        ("lazio", "as_roma", "FINISHED"),
+        ("roma", "ss_lazio", "SCHEDULED"),
+        ("ss_lazio", "as_roma", "FINISHED"),
+    ]
+    for number, (home, away, status) in enumerate(cases, start=81):
+        fixture = _served(connection, number, home, away, status=status)
+        assert _rivalry(connection, fixture) == DERBY, (home, away, status)
+    for number, (home, away) in enumerate([("lazio", "roma_city"), ("lazio", "roma_w")], start=90):
+        assert _rivalry(connection, _served(connection, number, home, away)) is None
+    # Two identities of one club are not their own rivals.
+    assert _rivalry(connection, _served(connection, 92, "roma", "as_roma")) is None
+
+
+def test_settled_duplicates_link_a_label_no_alias_covers(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    before = connection.execute("SELECT * FROM football.rivalry_definitions ORDER BY 1").fetchall()
+    assert link_same_identities(connection, ACTOR).linked == 0
+    for number in (100, 102):
+        kickoff = datetime(2029, 1, number - 90, tzinfo=UTC)
+        served = _served(connection, number, "ss_lazio", "as_roma", kickoff=kickoff)
+        copy = _served(connection, number + 1, "lazio_label", "roma_label", kickoff=kickoff)
+        _same_match(connection, copy, served)
+    upcoming = _served(connection, 104, "roma_label", "lazio_label")
+    assert _rivalry(connection, upcoming) is None
+    first = link_same_identities(connection, ACTOR)
+    assert (first.linked, first.unlinked, first.conflicts, first.held) == (2, 0, [], [])
+    assert _rivalry(connection, upcoming) == DERBY
+    assert _linked(connection, "lazio_label") == "SAME_IDENTITY"
+    # A retry after an interruption changes nothing, and no rivalry row was touched.
+    again = link_same_identities(connection, ACTOR)
+    assert (again.linked, again.unlinked) == (0, 0)
+    assert (
+        connection.execute("SELECT * FROM football.rivalry_definitions ORDER BY 1").fetchall()
+        == before
+    )
+
+
+def test_weak_or_contradicting_duplicates_link_nothing(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    number = 110
+    cases = {
+        "roma_label": 1,  # one settled match and no name in common
+        "lazio_spain": 2,  # known country contradicts the club's
+        "lazio_youth": 2,  # youth side of the club
+    }
+    for team, copies in cases.items():
+        for _ in range(copies):
+            kickoff = datetime(2029, 2, number - 109, tzinfo=UTC)
+            league = LEAGUE if team == "lazio_spain" else SERIE_A  # no Italian evidence
+            served = _served(connection, number, "ss_lazio", "chelsea", kickoff=kickoff)
+            copy = _served(
+                connection, number + 1, team, "chelsea", kickoff=kickoff, competition=league
+            )
+            _same_match(connection, copy, served)
+            number += 2
+    # Settled as Lazio twice and as Roma twice: ambiguous, so reported and left alone.
+    for club in ("ss_lazio", "ss_lazio", "as_roma", "as_roma"):
+        kickoff = datetime(2029, 3, number - 109, tzinfo=UTC)
+        served = _served(connection, number, club, "chelsea", kickoff=kickoff)
+        _same_match(
+            connection,
+            _served(connection, number + 1, "lazio_label", "chelsea", kickoff=kickoff),
+            served,
+        )
+        number += 2
+    summary = link_same_identities(connection, ACTOR)
+    assert summary.linked == 0
+    assert [item["team_id"] for item in summary.conflicts] == [str(TEAMS["lazio_label"][0])]
+    names = {str(TEAMS[team][0]): team for team in cases}
+    assert {names[item["team_id"]]: item["reason"] for item in summary.held} == {
+        "roma_label": "ONE_MATCH_AND_NAME_DIFFERS",
+        "lazio_spain": "COUNTRY_DIFFERS",
+        "lazio_youth": "SQUAD_SIDE",
+    }
+    for team in (*cases, "lazio_label"):
+        assert _linked(connection, team) is None, team
+
+
+def test_a_team_that_played_the_club_is_not_the_club(connection: psycopg.Connection[Any]) -> None:
+    _prepare(connection)
+    for number in (140, 142):
+        kickoff = datetime(2029, 4, number - 139, tzinfo=UTC)
+        served = _served(connection, number, "ss_lazio", "chelsea", kickoff=kickoff)
+        copy = _served(connection, number + 1, "lazio_label", "chelsea", kickoff=kickoff)
+        _same_match(connection, copy, served)
+    _served(connection, 144, "ss_lazio", "lazio_label")
+    summary = link_same_identities(connection, ACTOR)
+    assert summary.linked == 0
+    assert [item["reason"] for item in summary.held] == ["PLAYED_EACH_OTHER"]
+
+
+def test_merges_extend_a_rivalry_and_reversals_withdraw_it(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _prepare(connection)
+    fixture = _served(connection, 150, "as_roma", "lazio_label")
+    assert _rivalry(connection, fixture) is None
+    decision = _merge(connection, "lazio_label", "ss_lazio")  # the linked team is absorbed
+    assert link_same_identities(connection, ACTOR).linked == 1
+    assert _rivalry(connection, fixture) == DERBY
+    # Fixtures keep the absorbed team, and its own link survives the merge.
+    assert _rivalry(connection, _served(connection, 151, "as_roma", "ss_lazio")) == DERBY
+    _merge(connection, "lazio_label", "ss_lazio", reverses=decision)
+    summary = link_same_identities(connection, ACTOR)
+    assert (summary.linked, summary.unlinked) == (0, 1)
+    assert _rivalry(connection, fixture) is None
+    assert _linked(connection, "ss_lazio") == "NAME_COUNTRY"
+
+
+def test_an_admin_rejection_outranks_a_merge(connection: psycopg.Connection[Any]) -> None:
+    _prepare(connection)
+    connection.execute(
+        "INSERT INTO football.rivalry_team_bindings "
+        "(club_key,team_id,status,method,evidence,decided_by) "
+        "SELECT club_key,%s,'REJECTED','ADMIN','{}','owner' "
+        "FROM football.rivalry_team_bindings WHERE team_id=%s",
+        (TEAMS["lazio_label"][0], TEAMS["ss_lazio"][0]),
+    )
+    _merge(connection, "ss_lazio", "lazio_label")
+    assert link_same_identities(connection, ACTOR).linked == 0
+
+
+def test_a_canonical_alias_links_its_team(connection: psycopg.Connection[Any]) -> None:
+    connection.execute(
+        """INSERT INTO football.canonical_team_aliases
+               (team_id,alias_name,normalized_name,alias_kind,country,confidence,provenance,
+                recorded_by)
+           VALUES (%s,'SS Lazio','ss lazio','NICKNAME','Italy','CONFIRMED','test','test')""",
+        (TEAMS["lazio_label"][0],),
+    )
+    _prepare(connection)
+    assert _linked(connection, "lazio_label") == "NAME_COUNTRY"

@@ -1,0 +1,17 @@
+{
+  "primary_container": "football-forecasting-postgres-1",
+  "standby_container": "football-forecasting-postgres-standby",
+  "standby_volume": "football-forecasting_postgres-standby-data",
+  "state_dir": "/ABSOLUTE/WORKSPACE/.local/replica",
+  "restic_repository": "/ABSOLUTE/HOME/Library/Application Support/MatchForge/physical-points/restic",
+  "restic_password_file": "/ABSOLUTE/OWNER-ONLY/physical-point-password",
+  "restic_binary": "/ABSOLUTE/WORKSPACE/.tools/bin/restic",
+  "database": "football",
+  "user": "OPERATING_SUPERUSER",
+  "slot": "matchforge_standby",
+  "max_lag_bytes": 268435456,
+  "replay_wait_seconds": 600,
+  "checkpoint_primary": true,
+  "keep_local": 2,
+  "verify_tables": []
+}

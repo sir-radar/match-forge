@@ -50,8 +50,10 @@ import json
 import os
 import re
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from itertools import combinations
 from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -62,9 +64,13 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from football.identity.names import normalize_team_name, similar_names
+from football.identity.resolver import IdentityResolver
 from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product import pair_failures
 from football.product.competition_identity import competition_markers
-from football.product.domain import normalize_team_name, sha256_json, similar_names
+from football.product.domain import sha256_json
+from football.product.fixture_attribution import fixture_attribution, undo_attribution
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
 from football.product.fixture_reschedule import assess as reschedule_assess
@@ -98,6 +104,7 @@ from football.product.fixture_same_event import (
     survivor_core_rank,
     survivor_rank,
 )
+from football.product.history_corrections import admit_survivor_history
 from football.product.resolution_cases import append_event
 from football.product.resolution_dispositions import fixture_reconstruction, record_disposition
 from football.product.resolution_errors import ResolutionError, invalid_request
@@ -316,16 +323,7 @@ SELECT f.fixture_id,
        football.product_season_root(m.season_id) AS season_id,
        football.product_team_merge_at(f.home_team_id,statement_timestamp()) AS canonical_home,
        football.product_team_merge_at(f.away_team_id,statement_timestamp()) AS canonical_away,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id IN (
-                     f.home_team_id,
-                     football.product_team_merge_at(f.home_team_id, statement_timestamp())
-                 )), '{}') AS home_aliases,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id IN (
-                     f.away_team_id,
-                     football.product_team_merge_at(f.away_team_id, statement_timestamp())
-                 )), '{}') AS away_aliases,
+       f.home_team_id AS stored_home,f.away_team_id AS stored_away,
        r.canonical_real_fixture_id,r.resolution_version
 FROM football.product_fixtures f
 JOIN football.matches m ON m.id=f.fixture_id
@@ -417,14 +415,8 @@ SELECT other.fixture_id,
        oh.name AS other_home, oa.name AS other_away,
        fh.name AS sel_home, fa.name AS sel_away,
        f.home_team_id = other.home_team_id AS same_home,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id = other.home_team_id),'{{}}') AS other_home_aliases,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id = other.away_team_id),'{{}}') AS other_away_aliases,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id = f.home_team_id),'{{}}') AS sel_home_aliases,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id = f.away_team_id),'{{}}') AS sel_away_aliases
+       other.home_team_id AS other_home_id, other.away_team_id AS other_away_id,
+       f.home_team_id AS sel_home_id, f.away_team_id AS sel_away_id
 FROM football.product_fixtures f
 JOIN football.product_teams fh ON fh.team_id=f.home_team_id
 JOIN football.product_teams fa ON fa.team_id=f.away_team_id
@@ -460,7 +452,14 @@ def load_members(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID,
 
 def _support(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, dict[str, Any]]:
     with connection.cursor(row_factory=dict_row) as cursor:
-        return {row["fixture_id"]: row for row in cursor.execute(_SUPPORT, (list(ids),))}
+        rows = list(cursor.execute(_SUPPORT, (list(ids),)))
+    names = IdentityResolver(connection).team_names(
+        {team for row in rows for team in (row["stored_home"], row["stored_away"])}
+    )
+    for row in rows:
+        row["home_aliases"] = names[row["stored_home"]]
+        row["away_aliases"] = names[row["stored_away"]]
+    return {row["fixture_id"]: row for row in rows}
 
 
 def _candidates(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, str]:
@@ -475,23 +474,15 @@ def _candidates(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, 
             for fixture in group:
                 found.setdefault(fixture, "SAME_EVENT_CLUSTER")
     with connection.cursor(row_factory=dict_row) as cursor:
-        for row in cursor.execute(_SHARED_TEAM_SLOT, {"ids": list(ids)}):
-            side = "away" if row["same_home"] else "home"
-            left_names = {
-                n
-                for n in (normalize_team_name(row[f"sel_{side}"]), *row[f"sel_{side}_aliases"])
-                if n
-            }
-            right_names = {
-                n
-                for n in (
-                    normalize_team_name(row[f"other_{side}"]),
-                    *row[f"other_{side}_aliases"],
-                )
-                if n
-            }
-            if similar_names(left_names, right_names):
-                found.setdefault(row["fixture_id"], "SHARED_TEAM_SAME_SLOT")
+        slots = list(cursor.execute(_SHARED_TEAM_SLOT, {"ids": list(ids)}))
+    names = IdentityResolver(connection).team_names(
+        {row[f"{who}_{side}_id"] for row in slots for who in ("sel", "other")
+         for side in ("home", "away")}
+    )  # fmt: skip
+    for row in slots:
+        side = "away" if row["same_home"] else "home"
+        if similar_names(names[row[f"sel_{side}_id"]], names[row[f"other_{side}_id"]]):
+            found.setdefault(row["fixture_id"], "SHARED_TEAM_SAME_SLOT")
     return {fixture: reason for fixture, reason in found.items() if fixture not in set(ids)}
 
 
@@ -948,9 +939,34 @@ def _eligible(members: Sequence[Member]) -> list[Member]:
     ]
 
 
+def _prediction_blockers(chosen: Member, members: Sequence[Member]) -> list[str]:
+    """Predictions the database routes only to a verified survivor (``enforce_fixture_dependents``):
+    any copy's external predictions, and a verified copy's forecasts."""
+    if chosen.identity_status == "VERIFIED":
+        return []
+    others = [member for member in members if member is not chosen]
+    reasons = []
+    if any(m.external_prediction_ids for m in others):
+        reasons.append("EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR")
+    if any(m.has_forecasts and m.identity_status == "VERIFIED" for m in others):
+        reasons.append("FORECASTS_NEED_VERIFIED_SURVIVOR")
+    return reasons
+
+
 def _recommend(members: Sequence[Member]) -> Member:
-    """The final, history-holding, Soccerway-aware copy among the members allowed to survive."""
-    eligible = _eligible(members)
+    """The final, history-holding, Soccerway-aware copy among the members allowed to survive.
+
+    An unverified copy's history is never a model input, so it cannot outweigh the
+    verified copy when the predictions follow only a verified one.
+    """
+    best = _best(members, _eligible(members))
+    verified = [member for member in members if member.identity_status == "VERIFIED"]
+    if verified and _prediction_blockers(best, members):
+        return _best(members, verified)
+    return best
+
+
+def _best(members: Sequence[Member], eligible: Sequence[Member]) -> Member:
     single_owned = sum(1 for member in eligible if member.holds_predictions) == 1
     best = min(eligible, key=lambda member: survivor_rank(member, single_owned))
     eligible_by_id = {member.fixture_id: member for member in eligible}
@@ -998,10 +1014,7 @@ def _survivor_blockers(
         reasons.append("SURVIVOR_LACKS_HISTORY")
     if chosen not in _eligible(members):
         reasons.append("SURVIVOR_NOT_VERIFIED")
-    if chosen.identity_status != "VERIFIED" and any(m.external_prediction_ids for m in others):
-        # External predictions follow only a verified successor.
-        reasons.append("EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR")
-    return reasons
+    return reasons + _prediction_blockers(chosen, members)
 
 
 def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, Any]]]:
@@ -1482,6 +1495,7 @@ def _consolidate(
     before = _result(connection, survivor)
     correction = kickoff_authority.apply(connection, kickoff, survivor, request_id, version, actor)
     finals = _consolidate_finals(connection, survivor)
+    history = admit_survivor_history(connection, survivor, [UUID(item) for item in hidden])
     verification = verify(connection, survivor, [UUID(item) for item in hidden])
     if verification["status"] != "VERIFIED":
         raise ValueError("consolidation did not verify: " + ", ".join(verification["failures"]))
@@ -1509,6 +1523,7 @@ def _consolidate(
         "superseded_resolutions": superseded,
         "aliases": aliases,
         "finals": finals,
+        "history_admitted": bool(history),
         "preserved": preserved,
         "verification": verification,
         "blockers": [],
@@ -1926,14 +1941,46 @@ def _restore_result(
     ).fetchone()
     if own is not None:
         return None
-    connection.execute(
-        """UPDATE football.product_fixtures
-              SET status=%s,home_score=%s,away_score=%s,result_score_basis=%s,
-                  updated_at=clock_timestamp()
-            WHERE fixture_id=%s""",
-        (*before, survivor),
-    )
+    with _restored_source(connection, survivor, current, before):
+        connection.execute(
+            """UPDATE football.product_fixtures
+                  SET status=%s,home_score=%s,away_score=%s,result_score_basis=%s,
+                      updated_at=clock_timestamp()
+                WHERE fixture_id=%s""",
+            (*before, survivor),
+        )
     return list(before)
+
+
+def _restored_source(
+    connection: Connection[Any], survivor: UUID, current: Sequence[Any], before: Sequence[Any]
+) -> AbstractContextManager[None]:
+    """The journaled change being undone or, from before the journal, the survivor's own report."""
+    effect = connection.execute(
+        """SELECT effect_id FROM football.product_fixture_effects
+           WHERE fixture_id=%s AND old_status IS NOT NULL
+             AND (new_status,new_home_score,new_away_score,new_score_basis)
+                 IS NOT DISTINCT FROM (%s::text,%s::int,%s::int,%s::text)
+             AND (old_status,old_home_score,old_away_score,old_score_basis)
+                 IS NOT DISTINCT FROM (%s::text,%s::int,%s::int,%s::text)
+           ORDER BY effect_id DESC LIMIT 1""",
+        (survivor, *current[:4], *before),
+    ).fetchone()
+    if effect is not None:
+        return undo_attribution(connection, effect[0])
+    source = connection.execute(
+        """SELECT o.source_snapshot_id
+           FROM football.product_provider_fixture_observations o
+           WHERE o.canonical_fixture_id=%s AND o.canonical_status=%s
+             AND o.home_score IS NOT DISTINCT FROM %s AND o.away_score IS NOT DISTINCT FROM %s
+             AND football.provider_may_write_fixture(
+                     o.provider_code,o.canonical_fixture_id,o.source_snapshot_id)
+           ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1""",
+        (survivor, before[0], before[1], before[2]),
+    ).fetchone()
+    if source is None:
+        raise ValueError("no journaled change or retained report supplies the restored result")
+    return fixture_attribution(connection, source[0])
 
 
 def _verify_reversal(connection: Connection[Any], detail: dict[str, Any]) -> dict[str, Any]:
@@ -2211,6 +2258,7 @@ def resolve_cross_kickoff(
     end: datetime | None = None,
     competition_root: UUID | None = None,
     apply: bool = True,
+    failures: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Consolidate served copies of one match listed at different kickoffs.
 
@@ -2219,6 +2267,9 @@ def resolve_cross_kickoff(
     no alias candidate and no reversed decision is consolidated and its kickoff
     corrected (or recorded as unresolved). Returns one report per cluster. Inside a
     caller's transaction each cluster is a savepoint of it.
+    With ``failures``, any other containable failure of one cluster (a database guard
+    such as a provider permission or the dependents backstop) is classified there
+    (``pair_failures``) and the cluster gets no report; the others still resolve.
     """
     owned = connection.info.transaction_status == TransactionStatus.IDLE
     rows = connection.execute(
@@ -2238,11 +2289,26 @@ def resolve_cross_kickoff(
         if len(ids) > MAX_FIXTURES:
             reports.append({"fixture_ids": [str(i) for i in ids], "refusal": "TOO_MANY_COPIES"})
             continue
-        try:
-            reports.append(_automatic(connection, ids, apply))
-        except (ValueError, ResolutionError) as error:
-            reports.append({"fixture_ids": [str(i) for i in ids], "refusal": f"ERROR:{error}"})
+        if failures is None:
+            reports.append(_cross_kickoff_cluster(connection, ids, apply))
+            continue
+        done, report = pair_failures.contain(
+            connection, failures, "cross_kickoff", ids,
+            partial(_cross_kickoff_cluster, connection, ids, apply),
+        )  # fmt: skip
+        if done and report is not None:
+            reports.append(report)
     return reports
+
+
+def _cross_kickoff_cluster(
+    connection: Connection[Any], ids: list[UUID], apply: bool
+) -> dict[str, Any]:
+    """A refused assessment is reported and passed on to the matchday candidates."""
+    try:
+        return _automatic(connection, ids, apply)
+    except (ValueError, ResolutionError) as error:
+        return {"fixture_ids": [str(i) for i in ids], "refusal": f"ERROR:{error}"}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

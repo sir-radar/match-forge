@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import threading
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +21,7 @@ from football.product import provider_integrity_holds as provider_holds
 from football.product import provider_kickoff_corrections as provider_kickoffs
 
 from scripts import release_operations as operations
+from scripts.pitr_archive import Gate
 from scripts.release_agent import Block, ResticBackups, Retry, write_private
 from scripts.release_operation_worker import Prerequisite, Worker, declaration_digest, retryable
 
@@ -261,6 +264,21 @@ def test_operation_backup_runs_detached_and_survives_worker_runs(
     assert worker.backup("op", identity, progress)["snapshot_id"] == "a" and len(launched) == 2
 
 
+def test_a_new_operation_backup_waits_while_recovery_storage_is_critical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = stub_worker(tmp_path, {})
+    worker.config_path = tmp_path / "agent.json"
+    worker.agent.backups = ResticBackups.__new__(ResticBackups)  # type: ignore[attr-defined]
+    worker.agent.archive_gate = lambda: Gate(True, False, hold="Recovery storage is critical.")  # type: ignore[method-assign]
+    monkeypatch.setattr(worker, "launch_backup_job", lambda *_, **__: pytest.fail("started"))
+    progress: dict[str, Any] = {}
+    with pytest.raises(Prerequisite, match="storage is critical"):
+        worker.backup("op", {"name": "football"}, progress)
+    worker.start_early_backup("op", {"name": "football"}, progress)
+    assert progress["pitr"]["relied_on"] is False and "backup_job" not in progress
+
+
 @pytest.mark.parametrize(
     ("captured", "migrations", "adopted"),
     [
@@ -404,6 +422,9 @@ class StubAgent:
 
     def probe_running(self, running: dict[str, Any]) -> dict[str, Any]:
         return {"api": {}, "web": {}}
+
+    def archive_gate(self) -> Gate:
+        return Gate(False, False)
 
 
 def stub_worker(tmp_path: Path, state: dict[str, Any]) -> Worker:
@@ -676,6 +697,40 @@ def test_lock_contention_waits_without_spending_retries_and_stays_bounded(
     assert "lock_waits" not in progress and "retry_attempts" not in progress
 
 
+def test_connection_timeouts_during_a_detached_backup_wait_without_spending_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """13 December 2026: R08 backup-stage ConnectionTimeouts reached 2 of 3 retries."""
+    from scripts.release_agent import Config
+
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    directory = worker.job_directory("r08.backup")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private(directory / "job.json", {"job_id": "j1", "pid": 1})
+    alive = {"value": True}
+    monkeypatch.setattr(worker, "job_alive", lambda job: alive["value"])
+    progress: dict[str, Any] = {"status": "WAITING_FOR_PREREQUISITES", "retry_attempts": 1}
+    timeout = psycopg.errors.ConnectionTimeout("connection timeout expired")
+    for wait in range(1, Config.max_attempts + 2):
+        worker.record_failure("r08", progress, timeout, standing=True)
+        assert progress["status"] == "WAITING_FOR_PREREQUISITES"
+        assert progress["connection_waits"] == wait and progress["retry_attempts"] == 1
+        assert "failure" not in progress and "j1" in progress["reason"]
+    # A refused statement is not a connection failure and still counts.
+    worker.record_failure("r08", progress, psycopg.errors.QueryCanceled(), standing=True)
+    assert progress["retry_attempts"] == 2
+    # Once the job has ended, connection failures count again.
+    alive["value"] = False
+    worker.record_failure("r08", progress, timeout, standing=True)
+    assert progress["status"] == "FAILED" and progress["retry_attempts"] == 3
+    # A step that succeeds clears the wait count.
+    progress["status"] = "RUNNING"
+    worker.clear_recovered("r08", progress)
+    assert "connection_waits" not in progress
+
+
 def test_r08_stages_show_the_running_step_and_survive_lock_waits(tmp_path: Path) -> None:
     """Admin showed R08 as PENDING for hours while it prepared and planned (#900)."""
     worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
@@ -841,7 +896,7 @@ def test_provider_holds_read_the_manifest_their_handler_names(
     monkeypatch.setattr(
         worker,
         "connect",
-        lambda *, read_only=True: FakeConnection() if read_only else HoldConnection(),
+        lambda *, read_only=True, **_: FakeConnection() if read_only else HoldConnection(),
     )
     monkeypatch.setattr(worker, "backup", lambda key, identity, progress: {})
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
@@ -853,6 +908,67 @@ def test_provider_holds_read_the_manifest_their_handler_names(
     assert read == [relative]
     assert applied == ["holds-v2"]
     assert progress["status"] == "COMPLETED"
+
+
+def test_assessed_admission_waits_on_a_finding_then_admits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    admission = module.provider_assessed_admission
+    operation = ledger_operation(
+        id="admit-provider",
+        handler=operations.PROVIDER_ADMISSION_HANDLER,
+        migrations=["20261213114007"],
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    reviewed = tmp_path / "admit-provider.json"
+    decided = {"provider": "soccervital", "owner_decision": "Admit, full model use"}
+    decided |= {"reason": "test", "canonical_level": "FULL", "model_input_level": "FULL"}
+    reviewed.write_text(json.dumps(decided | {"version": 1}))
+    policy = Path(module.integrity_policies.POLICY_V1).resolve()
+    monkeypatch.setattr(
+        worker,
+        "reviewed_input",
+        lambda op, running, path: policy if path.endswith("policy-v1.json") else reviewed,
+    )
+
+    class Connection(FakeConnection):
+        def commit(self) -> None: ...
+
+        def transaction(self) -> Any:
+            return contextlib.nullcontext()
+
+    states = ["NEW"]
+    outcomes = [
+        {"assessment_id": "a1", "findings": 1, "records": ["8000"], "decision_id": None},
+        {"assessment_id": "a2", "findings": 0, "records": [], "decision_id": "d1"},
+    ]
+    clock = [datetime(2026, 12, 14, 3, 0, tzinfo=UTC)]
+    monkeypatch.setattr(worker, "now", lambda: clock[0])
+    monkeypatch.setattr(worker, "connect", lambda **_: Connection())
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module.integrity_policies, "register", lambda db, policy: None)
+    monkeypatch.setattr(admission, "state", lambda *_: states[0])
+    monkeypatch.setattr(admission, "admit", lambda *_: outcomes.pop(0))
+    progress: dict[str, Any] = {}
+
+    def step() -> bool:
+        return worker.admit_assessed_provider(operation, progress, state["running"])
+
+    # A finding admits nothing, names the record, and is not reassessed before its time.
+    for _ in range(2):
+        with pytest.raises(module.Prerequisite, match="1 open findings .* 8000"):
+            step()
+    assert len(outcomes) == 1
+    clock[0] += module.REASSESS_AFTER
+    assert step() and progress["status"] == "COMPLETED"
+    assert progress["admission"]["decision_id"] == "d1"
+    states[0] = "DECIDED"
+    with pytest.raises(module.Block, match="it stands"):
+        step()
 
 
 def test_provider_kickoffs_continue_until_no_row_is_pending(
@@ -886,7 +1002,7 @@ def test_provider_kickoffs_continue_until_no_row_is_pending(
         return run
 
     monkeypatch.setattr(worker, "reviewed_input", lambda op, running, path: Path(path))
-    monkeypatch.setattr(worker, "connect", lambda *, read_only=True: WriteConnection())
+    monkeypatch.setattr(worker, "connect", lambda *, read_only=True, **_: WriteConnection())
     monkeypatch.setattr(worker, "backup", lambda key, identity, progress: backups.append(key))
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
     monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
@@ -976,6 +1092,8 @@ class _FakeEmptyResult:
 
 
 class FakeWritableConnection(FakeConnection):
+    closed = broken = False
+
     def execute(self, *_: object) -> _FakeEmptyResult:
         return _FakeEmptyResult()
 
@@ -1137,10 +1255,195 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert progress["next_attempt_at"]
 
 
-def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
+def _sweep_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(
+        id=module.DUPLICATE_SWEEP_ID, handler=operations.DUPLICATE_SWEEP_HANDLER
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(worker, "now", lambda: NOW)
+    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
+    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
+    monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
+    return module, worker, operation, state
+
+
+def _register(worker: Any) -> dict[str, Any]:
+    path = worker.duplicate_directory() / "duplicate-unresolved.json"
+    return dict(json.loads(path.read_text())) if path.exists() else {}
+
+
+PERMISSION = {"stage": "cross_kickoff", "class": "PERMISSION_REFUSED", "fixture_ids": ["f3", "f4"],
+              "provider": "fotmob", "reason": "suspended", "retryable": True}  # fmt: skip
+
+
+def test_the_history_sweep_runs_as_its_own_operation_whatever_r08_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#900: the whole history once, then the days of the teams each batch merged."""
+    """13 December 2026: R08's failing backup held the sweep; now it runs on its own."""
+    module, worker, operation, state = _sweep_worker(tmp_path, monkeypatch)
+    # R08's earlier register is carried over when the operation starts.
+    legacy = worker.directory / "operation-evidence" / module.R08_OPERATION_ID
+    legacy.mkdir(parents=True)
+    held = {"fixture_ids": ["a1", "a2"], "disposition": "AWAITING_EVIDENCE",
+            "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}  # fmt: skip
+    module.write_private(legacy / "duplicate-unresolved.json", {"2026-10-01": [held]})
+    days = [date(2026, 12, 6), date(2026, 12, 7), date(2020, 1, 1)]
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: days)
+    resolved: list[date] = []
+
+    def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
+        assert prerequisites is False  # team merges stay in R08's backup-gated batches
+        resolved.append(day)
+        if day.year == 2020:
+            raise ValueError("cluster vanished")
+        if day == date(2026, 12, 7) and resolved.count(day) == 1:
+            raise psycopg.errors.LockNotAvailable("lock timeout")
+        six = day == date(2026, 12, 6)
+        remaining = [{"fixture_ids": ["f1", "f2"], "disposition": "AWAITING_EVIDENCE",
+                      "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}]  # fmt: skip
+        return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1},
+                "remaining": remaining if six else [],
+                "failures": [PERMISSION] if six else []}  # fmt: skip
+
+    monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
+    progress: dict[str, Any] = {"status": "PENDING"}
+    assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
+    # The register's day is swept although discovery no longer names it; a lock
+    # timeout is retried after the other days; another error fails only its day.
+    assert resolved == [*days[:2], date(2026, 10, 1), days[2], date(2026, 12, 7)]
+    sweep = progress["duplicate_sweep"]
+    assert sweep["totals"] == {"RESOLVED": 3, "AWAITING_EVIDENCE": 3}
+    assert list(sweep["failed_days"]) == ["2020-01-01"]
+    assert sweep["failed_days"]["2020-01-01"]["first_failed_at"] == module.iso(NOW)
+    register = _register(worker)
+    # The held pair of 1 October was reassessed and is gone (the day settled).
+    assert list(register) == ["2026-12-06"]
+    failed = [entry for entry in register["2026-12-06"] if entry["disposition"] == "FAILED"]
+    assert [(e["refusal"], e["failure"]["provider"], e["attempts"]) for e in failed] == [
+        ("PERMISSION_REFUSED", "fotmob", 1)]  # fmt: skip
+    assert (sweep["failed_pairs"], sweep["permission_refused_pairs"]) == (1, 1)
+    # Standing: it waits for R08's requests and the next sweep, it never completes.
+    assert progress["status"] == "WAITING_FOR_PREREQUISITES"
+    assert progress["next_attempt_at"] == module.iso(NOW + module.DUPLICATE_IDLE_CHECK)
+    assert "1 failed (1 refused by provider permission), 1 days failed" in progress["reason"]
+    # Admin's report counts this sweep and the register now, never a running total.
+    summary = progress["duplicate_sweep"]["summary"]
+    assert summary["days"] == {"discovered": 3, "scheduled": 4, "done": 5, "left": 0, "failed": 1}
+    assert summary["pairs"] | {} == {
+        "resolved": 3, "dismissed": 0, "awaiting_evidence": 1, "owner_decision": 0, "failed": 1,
+        "permission_refused": 1, "unconfirmed": 0, "recurring": 0, "recreated": 0,
+    }  # fmt: skip
+    assert summary["reasons"] == {"OCCURRENCE_UNPROVEN": 1, "PERMISSION_REFUSED": 1}
+    assert summary["permission_refusals"] == {"fotmob": 1}
+    assert summary["failure_classes"] == {"PERMISSION_REFUSED": 1}
+    assert summary["completed_at"] == module.iso(NOW)
+
+    # R08 hands the days its merges settle to the sweep, which reassesses only those.
+    resolved.clear()
+    worker.request_duplicate_days(["2026-12-06"])
+    assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
+    assert resolved == [date(2026, 12, 6)]
+    again = [e for e in _register(worker)["2026-12-06"] if e["disposition"] == "FAILED"]
+    assert again[0]["attempts"] == 2 and again[0]["first_failed_at"] == module.iso(NOW)
+
+    # A day later the whole history again, the failed day included; then nothing more.
+    monkeypatch.setattr(worker, "now", lambda: NOW + module.DUPLICATE_RESWEEP_AFTER * 2)
+    resolved.clear()
+    assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
+    assert set(resolved) == set(days)
+    # The next sweep starts its counts afresh; pairs held since the last one recur.
+    summary = progress["duplicate_sweep"]["summary"]
+    assert summary["pairs"]["resolved"] == 2 and summary["days"]["done"] == 4
+    assert summary["pairs"]["recurring"] == 2
+    assert progress["duplicate_sweep"]["failed_days"]["2020-01-01"]["attempts"] == 2
+    resolved.clear()
+    assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
+    assert resolved == []
+
+
+@pytest.mark.parametrize(("served", "kept"), [(2, True), (1, False)])
+def test_a_failed_pair_leaves_the_register_only_once_its_copies_are_not_both_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, served: int, kept: bool
+) -> None:
+    module, worker, operation, state = _sweep_worker(tmp_path, monkeypatch)
+    module.write_private(
+        worker.duplicate_directory() / "duplicate-unresolved.json",
+        {"2026-12-06": [{"fixture_ids": ["f3", "f4"], "disposition": "FAILED",
+                         "refusal": "PERMISSION_REFUSED", "blockers": [], "failure": PERMISSION,
+                         "attempts": 1, "first_failed_at": "2026-12-01T00:00:00+00:00"}]},
+    )  # fmt: skip
+    monkeypatch.setattr(
+        module.matchday_duplicates, "history_candidate_days", lambda db: [date(2026, 12, 6)]
+    )
+    monkeypatch.setattr(
+        module.matchday_duplicates, "resolve_matchday",
+        lambda *_, **__: {"dispositions": {}, "remaining": [], "failures": []},
+    )  # fmt: skip
+    monkeypatch.setattr(worker, "served_count", lambda db, ids: served)
+    progress: dict[str, Any] = {"status": "PENDING"}
+    worker.sweep_duplicate_history(operation, progress, state["running"])
+    register = _register(worker)
+    if kept:
+        # Not listed by the reassessment, yet both copies still served: still visible.
+        [entry] = register["2026-12-06"]
+        assert entry["unconfirmed_since"] == module.iso(NOW) and entry["attempts"] == 1
+        assert progress["duplicate_sweep"]["unconfirmed_failed_pairs"] == 1
+    else:
+        assert register == {} and progress["duplicate_sweep"]["failed_pairs"] == 0
+
+
+def test_a_failed_stage_keeps_the_days_entries_and_its_day_is_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module, worker, operation, state = _sweep_worker(tmp_path, monkeypatch)
+    earlier = [{"fixture_ids": ["f3", "f4"], "disposition": "FAILED", "refusal":
+                "PERMISSION_REFUSED", "blockers": [], "failure": PERMISSION, "attempts": 1,
+                "first_failed_at": "2026-12-01T00:00:00+00:00"},
+               {"fixture_ids": ["f5", "f6"], "disposition": "AWAITING_EVIDENCE",
+                "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}]  # fmt: skip
+    module.write_private(
+        worker.duplicate_directory() / "duplicate-unresolved.json", {"2026-12-06": earlier}
+    )
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: [])
+    stage = {"stage": "cross_kickoff", "class": "UNEXPECTED", "fixture_ids": [],
+             "reason": "broke", "retryable": True}  # fmt: skip
+    monkeypatch.setattr(
+        module.matchday_duplicates, "resolve_matchday",
+        lambda *_, **__: {"dispositions": {}, "remaining": [], "failures": [stage]},
+    )  # fmt: skip
+    monkeypatch.setattr(worker, "served_count", lambda db, ids: 0)
+    progress: dict[str, Any] = {"status": "PENDING"}
+    worker.sweep_duplicate_history(operation, progress, state["running"])
+    assert _register(worker) == {"2026-12-06": earlier}
+    failed_day = progress["duplicate_sweep"]["failed_days"]["2026-12-06"]
+    assert failed_day["error"] == "cross_kickoff: UNEXPECTED: broke"
+    assert progress["duplicate_sweep"]["failed"][0]["date"] == "2026-12-06"
+
+
+def test_an_unreachable_database_only_delays_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module, worker, operation, state = _sweep_worker(tmp_path, monkeypatch)
+
+    def unreachable(**_: Any) -> Any:
+        raise psycopg.OperationalError("connection timeout expired")
+
+    monkeypatch.setattr(worker, "connect", unreachable)
+    monkeypatch.setattr(worker, "refold_names", lambda: {})
+    monkeypatch.setattr(worker, "reconcile_seasons", lambda: {})
+    with pytest.raises(module.Prerequisite):
+        worker.sweep_duplicate_history(operation, {"status": "PENDING"}, state["running"])
+
+
+def test_r08_hands_merged_and_queued_days_to_the_history_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from football.product import team_identity_reconciliation as team_identity
 
     from scripts import release_operation_worker as module
@@ -1151,46 +1454,11 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
     monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
-    days = [date(2026, 12, 6), date(2026, 12, 7), date(2020, 1, 1)]
-    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: days)
-    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
-    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
-    monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
-    resolved: list[tuple[date, bool]] = []
-
-    def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
-        resolved.append((day, prerequisites))
-        if day.year == 2020:
-            raise ValueError("cluster vanished")
-        if day == date(2026, 12, 7) and resolved.count((day, False)) == 1:
-            raise psycopg.errors.LockNotAvailable("lock timeout")
-        remaining = [{"fixture_ids": ["f1", "f2"], "disposition": "AWAITING_EVIDENCE",
-                      "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}]  # fmt: skip
-        return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1},
-                "remaining": remaining if day.year == 2026 and day.day == 6 else []}  # fmt: skip
-
-    monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
-    progress: dict[str, Any] = {}
-    assert not worker.reconcile_team_identities(operation, progress, state["running"])
-    # Team merges stay in the backup-gated batches: the sweep never merges teams.
-    # A lock timeout is retried after the other days; another error is recorded.
-    assert resolved == [(day, False) for day in [*days, date(2026, 12, 7)]]
-    sweep = progress["duplicate_sweep"]
-    assert sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
-    assert [item["date"] for item in sweep["failed"]] == ["2020-01-01"]
-    assert sweep["completed_at"] and "attempts" not in sweep
     directory = worker.directory / "operation-evidence" / operation["id"]
-    register = json.loads((directory / "duplicate-unresolved.json").read_text())
-    assert list(register) == ["2026-12-06"] and sweep["unresolved_days"] == 1
-    assert progress["duplicate_days"] == []
-
-    # A planned batch is never interrupted by the sweep; its merges queue their days.
+    directory.mkdir(parents=True)
     merged = team_identity.PairEvaluation((UUID(int=1), UUID(int=2)))
     merged.status, merged.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
     merged.survivor, merged.absorbed = UUID(int=1), UUID(int=2)
-    progress["team_cycle"] = {"planned_at": NOW.isoformat(), "eligible": 1,
-                              "identity": {"database": "football"}}  # fmt: skip
-    progress["backup_evidence"] = {"snapshot_id": "s1"}
     (directory / "team-identity-plan.json").write_text(
         json.dumps({"evaluations": [merged.record()]})
     )
@@ -1205,20 +1473,22 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
         module.matchday_duplicates, "days_for_teams",
         lambda db, found: teams.append(set(found)) or [date(2026, 12, 6)],
     )  # fmt: skip
+    # Days R08 queued before the sweep was its own operation are handed over too.
+    progress: dict[str, Any] = {
+        "team_cycle": {"planned_at": NOW.isoformat(), "eligible": 1,
+                       "identity": {"database": "football"}},
+        "backup_evidence": {"snapshot_id": "s1"},
+        "duplicate_days": ["2026-11-30"],
+        "duplicate_sweep": {"history_started_at": NOW.isoformat()},
+    }  # fmt: skip
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    # The next step queues the merged teams' days for the sweep, then replans.
+    monkeypatch.setattr(worker, "plan_team_identities", lambda *_: False)
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert teams == [{UUID(int=1), UUID(int=2)}]
-    assert progress["duplicate_days"] == ["2026-12-06"] and "team_cycle" not in progress
-    assert not worker.reconcile_team_identities(operation, progress, state["running"])
-    assert resolved[-1] == (date(2026, 12, 6), False) and progress["duplicate_days"] == []
-
-    # A day later the whole history is reassessed again (nightly), then nothing more.
-    monkeypatch.setattr(worker, "now", lambda: NOW + module.DUPLICATE_RESWEEP_AFTER * 2)
-    resolved.clear()
-    assert not worker.reconcile_team_identities(operation, progress, state["running"])
-    assert {day for day, _ in resolved} == set(days)
-    resolved.clear()
-    assert worker.reassess_duplicates(operation["id"], directory, progress) is False
-    assert resolved == []
+    assert "duplicate_days" not in progress and "duplicate_sweep" not in progress
+    requested = worker.duplicate_directory() / "duplicate-days-requested.json"
+    assert json.loads(requested.read_text()) == ["2026-11-30", "2026-12-06"]
 
 
 @pytest.mark.parametrize("prior_counted", [False, True])
@@ -1331,7 +1601,8 @@ def test_a_batch_whose_day_lookup_failed_is_finished_from_its_receipt(
     monkeypatch.setattr(worker, "backup", lambda *args: None)
     assert not worker.reconcile_team_identities(operation, stranded, state["running"])
     assert lookups == [{survivor, absorbed}]
-    assert stranded["duplicate_days"] == [NOW.date().isoformat()]
+    requested = worker.duplicate_directory() / "duplicate-days-requested.json"
+    assert json.loads(requested.read_text()) == [NOW.date().isoformat()]
     assert "duplicate_teams" not in stranded and stranded["merged"] == 1
     assert stranded["team_cycle"]["attempted"] == [absorbed]
 
@@ -1371,11 +1642,6 @@ def test_stale_plan_does_not_preempt_backup_and_resweep_sets_timeout_and_prepare
         prog["backup_evidence"] = {"snapshot_id": "s1"}
 
     monkeypatch.setattr(worker, "backup", adopt_backup)
-    monkeypatch.setattr(
-        worker,
-        "reassess_duplicates",
-        lambda *args: (_ for _ in ()).throw(AssertionError("must not preempt backup_job")),
-    )
     progress: dict[str, Any] = {
         "status": "RUNNING",
         "team_cycle": {"planned_at": stale_at, "eligible": 2, "identity": identity},
@@ -1385,44 +1651,26 @@ def test_stale_plan_does_not_preempt_backup_and_resweep_sets_timeout_and_prepare
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert adopted == ["team-identity"]
 
-    # 2. When no backup is pending, reassess_duplicates sets prepare stage and raises
-    # statement_timeout before history_candidate_days.
-    monkeypatch.undo()
-    executed: list[str] = []
+    # 2. The history sweep (its own operation now) opens its discovery connection with
+    # a longer statement_timeout, and a timeout there is an ordinary retried failure.
+    module, sweeper, sweep_operation, sweep_state = _sweep_worker(tmp_path / "sweep", monkeypatch)
+    limits: list[str] = []
 
-    class RecordingConnection(FakeWritableConnection):
-        def execute(self, sql: str, params: Any = None) -> Any:
-            executed.append(sql)
-            return super().execute(sql, params)
+    def recording(**options: Any) -> FakeWritableConnection:
+        limits.append(options.get("statement_timeout", "15s"))
+        return FakeWritableConnection()
 
-    monkeypatch.setattr(worker, "connect", lambda **_: RecordingConnection())
-    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
-    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
-    monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
+    monkeypatch.setattr(sweeper, "connect", recording)
 
     def fail_history(db: object) -> list[date]:
-        assert any("statement_timeout" in sql for sql in executed), executed
+        assert limits[-1] == "10min", limits
         raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
 
     monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", fail_history)
-    replan_progress: dict[str, Any] = {
-        "status": "RUNNING",
-        "team_cycle": {"planned_at": stale_at, "eligible": 2, "identity": identity},
-        "duplicate_sweep": {"history_started_at": old_sweep},
-        "stages": {
-            "prepare": {"status": "COMPLETED"},
-            "plan": {"status": "COMPLETED"},
-            "backup": {"status": "RUNNING", "started_at": NOW.isoformat()},
-            "batch": {"status": "PENDING"},
-        },
-    }
-    with pytest.raises(psycopg.errors.QueryCanceled) as exc_info:
-        worker.reconcile_team_identities(operation, replan_progress, state["running"])
-    worker.agent.config.max_attempts = 3  # type: ignore[attr-defined]
-    worker.agent.config.retry_seconds = 60  # type: ignore[attr-defined]
-    worker.record_failure(operation["id"], replan_progress, exc_info.value, standing=True)
-    assert replan_progress["failure"]["stage"] == "prepare"
-    assert replan_progress["stages"]["prepare"]["status"] == "FAILED"
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        sweeper.sweep_duplicate_history(
+            sweep_operation, {"status": "PENDING"}, sweep_state["running"]
+        )
 
 
 @pytest.mark.parametrize("handler", ["team-identity-reconciliation@1", "verify-migration-ledger@1"])
@@ -1620,6 +1868,67 @@ def test_a_failed_standing_operation_recovers_once_per_release_with_bounded_retr
     assert paused["status"] == operations.PAUSED
 
 
+PLANNING = (
+    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    "SET LOCAL statement_timeout = '5min'",
+)
+
+
+def test_external_replay_planning_alone_gets_the_longer_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read-only snapshot raises its statement limit; the write connection keeps 15 s."""
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="v3-external-fixture-resolution")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    prediction = UUID(int=1)
+    audit = worker.directory / "operation-evidence" / operation["id"]
+    audit.mkdir(parents=True)
+    write_private(
+        audit / "before.json",
+        {"cases": [{"prediction_id": str(prediction)}], "database": {"database": "football"}},
+    )
+    sessions: list[tuple[bool, list[str]]] = []
+
+    class Database(FakeConnection):
+        def __init__(self, read_only: bool) -> None:
+            self.statements: list[str] = []
+            sessions.append((read_only, self.statements))
+
+        def execute(self, sql: str, params: object = None) -> None:
+            self.statements.append(sql)
+
+        def transaction(self):
+            return nullcontext()
+
+    def apply(db, at, preview):
+        assert sessions[-1][0] is False
+        return {"outcomes": {}}
+
+    monkeypatch.setattr(worker, "connect", lambda read_only=True: Database(read_only))
+    monkeypatch.setattr(worker, "backup", lambda *args: None)
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda *args: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module, "check_v4_protections", lambda db: None)
+    monkeypatch.setattr(external_fixtures, "replay_terminal_dispositions", lambda *args: {})
+    monkeypatch.setattr(
+        external_fixtures, "plan", lambda db, picks: {"cases": [], "evidence_sha256": "e" * 64}
+    )
+    monkeypatch.setattr(external_fixtures, "lock_replay_cases", lambda *args: {})
+    monkeypatch.setattr(external_fixtures, "apply_batch", apply)
+    monkeypatch.setattr(external_fixtures, "confirmed_duplicate_members", lambda *args: [])
+    progress: dict[str, Any] = {"status": "PENDING"}
+    activation = {"cutoff": NOW.isoformat()}
+    assert worker.reconcile_external_fixtures(operation, activation, progress, state["running"])
+    assert progress["next_prediction"] == 1
+    (planning, planned), (writing, written) = sessions
+    assert (planning, writing) == (True, False)
+    assert tuple(planned) == PLANNING
+    assert not any("statement_timeout" in sql for sql in written)
+
+
 def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1639,7 +1948,7 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
 
     class Database(FakeConnection):
         def execute(self, command: str, params: tuple[Any, ...] = ()) -> Any:
-            if command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+            if command in PLANNING:
                 return None
             assert "FROM football.fixture_identity_resolutions" in command
             assert params == ([duplicate], external_fixtures.RESOLUTION_VERSION, NOW)
@@ -1751,7 +2060,7 @@ def test_external_replay_skips_cases_terminalized_after_the_frozen_census(
 
     class Database(FakeConnection):
         def execute(self, sql: str) -> None:
-            assert sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            assert sql in PLANNING
 
         def transaction(self):
             return nullcontext()
@@ -1906,7 +2215,7 @@ def test_external_fixture_replay_appends_a_post_activation_case(
 
     class Database(FakeConnection):
         def execute(self, command: str) -> SimpleNamespace:
-            if command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+            if command in PLANNING:
                 return SimpleNamespace()
             assert command == "SELECT transaction_timestamp()"
             return SimpleNamespace(fetchone=lambda: (verified_through,))
@@ -2120,3 +2429,60 @@ def test_owner_releases_a_quarantined_merge_only_with_a_named_review(tmp_path: P
     kinds = [kind for kind, _ in worker.agent.events]  # type: ignore[attr-defined]
     assert kinds == ["TEAM_MERGE_QUARANTINED", "TEAM_MERGE_RELEASED"]
     assert progress["quarantine"]["held"] == 1 and progress["quarantine"]["released"] == 1
+
+
+def test_a_refused_pair_is_retried_once_each_time_its_provider_regains_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR D (#1201): no daily wait once access returns, and no retry while still refused."""
+    module, worker, operation, state = _sweep_worker(tmp_path, monkeypatch)
+    refused = {**PERMISSION, "operation": "CANONICAL", "level": "NONE"}
+    entry = {"fixture_ids": ["f3", "f4"], "disposition": "FAILED",
+             "refusal": "PERMISSION_REFUSED", "blockers": [], "failure": refused,
+             "attempts": 1, "first_seen_at": module.iso(NOW)}  # fmt: skip
+    module.write_private(
+        worker.duplicate_directory() / "duplicate-unresolved.json", {"2026-12-06": [entry]}
+    )
+    # A sweep finished an hour ago: only the retry can bring the day back before tomorrow.
+    progress: dict[str, Any] = {"status": "WAITING_FOR_PREREQUISITES", "duplicate_sweep": {
+        "history_started_at": module.iso(NOW - timedelta(hours=1)),
+        "completed_at": module.iso(NOW - timedelta(minutes=30))}}  # fmt: skip
+    access = {"level": "NONE", "seq": 7}
+    asked: list[tuple[str, str]] = []
+
+    def permission(db: object, provider: str, operation_name: str) -> Any:
+        asked.append((provider, operation_name))
+        return module.provider_admission.ProviderPermission(
+            provider, operation_name, access["level"], (), access["seq"]
+        )
+
+    monkeypatch.setattr(module.provider_admission, "provider_permission", permission)
+    resolved: list[date] = []
+    outcome: dict[str, Any] = {"failures": [refused]}
+
+    def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
+        resolved.append(day)
+        return {"dispositions": {}, "remaining": [], **outcome}
+
+    monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
+    sweep = partial(worker.sweep_duplicate_history, operation, progress, state["running"])
+
+    sweep()  # still suspended: nothing is retried
+    assert asked == [("fotmob", "CANONICAL")] and resolved == []
+
+    access.update(level="FULL", seq=8)  # the owner restores FotMob
+    sweep()
+    assert resolved == [date(2026, 12, 6)]
+    held = _register(worker)["2026-12-06"][0]
+    assert (held["disposition"], held["attempts"], held["retried_at_seq"]) == ("FAILED", 2, 8)
+    assert progress["duplicate_sweep"]["permission_retry"]["pairs"] == {"fotmob": 1}
+    assert "Last permission retry" in progress["reason"]
+
+    sweep()  # refused again under the same decision: it waits for the next one
+    assert resolved == [date(2026, 12, 6)]
+
+    access.update(seq=9)
+    outcome["failures"] = []  # the next decision lets it through
+    sweep()
+    assert resolved == [date(2026, 12, 6)] * 2
+    assert "2026-12-06" not in _register(worker)

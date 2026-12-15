@@ -67,7 +67,7 @@ Before implementing, check the registrations and open PRs for the same or overla
 - `PENDING`: ownership is unknown. Network failures, timeouts, rate limits, server errors and inconclusive answers (an incomplete response, or a task list that does not yet show the task's own registration) are retried with bounded exponential backoff and jitter; they never decide the mode. If ownership is still unknown, `agent-start` prints `PENDING` and creates no integration branch or mother PR. Work locally from `origin/main`; nothing is delivered (PR delivery and `agent-base` report the pending state). The next `agent-start`, `agent-base`, `agent-checkpoint`, `agent-merge` or PR delivery rechecks and completes the start once GitHub answers. A lost registration response is found again by its `nonce`, so retries never duplicate a registration or a mother PR.
 - A `PRIMARY` registration with no activity for six hours is closed as `ABANDONED` by the next `agent-start` or `agent-status`, which releases programme ownership. Its branches and PRs stay for anyone to resume.
 
-**Merging.** Agents merge only with `make agent-merge PR=<n>`. For every PR into `main` it checks that the PR is the task's own (a PR another registration records is that task's to merge), that the exact head contains current `main`, and that the head is verified; it rereads ownership immediately before the merge (a programme must still hold primary ownership) and pauses without merging if GitHub cannot confirm it. A child PR must target the agent's own integration branch and contain its current tip. The merge runs `gh pr merge --merge --match-head-commit`; an ambiguous answer (a timeout or lost response) is checked against GitHub before anything is retried, and rerunning on a merged PR reports it as merged. Afterwards the merged branch's clean worktree and branches are removed. A mother PR additionally needs the owner's `integration-authorized` label, added later than its latest commit.
+**Merging.** Agents merge only with `make agent-merge PR=<n>`, or with `make agent-merge-targeted PR=<n>` on targeted CI evidence ([pathways](#full-ci-and-targeted-ci-pathways)). For every PR into `main` it checks that the PR is the task's own (a PR another registration records is that task's to merge), that the exact head contains current `main`, and that the head is verified; it rereads ownership immediately before the merge (a programme must still hold primary ownership) and pauses without merging if GitHub cannot confirm it. A child PR must target the agent's own integration branch and contain its current tip. The merge runs `gh pr merge --merge --match-head-commit`; an ambiguous answer (a timeout or lost response) is checked against GitHub before anything is retried, and rerunning on a merged PR reports it as merged. Once the release agent has verified the deployment, the merged branch's worktrees, their development databases and its branches are removed ([deployed and abandoned worktrees](operations/storage-lifecycle.md#deployed-and-abandoned-worktrees)). A mother PR additionally needs the owner's `integration-authorized` label, added later than its latest commit.
 
 - Verified means: no hosted check or status on that head is failing or pending, and signed local CI evidence (`make local-ci` from the PR worktree, or `make local-ci BASE=<main> HEAD=<head>`; [PR-delta verification](ci.md#pr-delta-verification)) for that head merged into current `main` ran every applicable job. Local CI runs every applicable job after a failure and signs the normalized failures each job reports. A failed job is accepted only when `main`'s own signed baseline failed the same job with every failure the PR shows; the delivery commands reproduce just the failed jobs on `main` when it has no verdict for them (`make local-ci BASE=<main> HEAD=<main> JOBS=<job,...>`): the pre-existing-failure rule of [Pull request delivery](../AGENTS.md#pull-request-delivery), checked rather than asserted. A job that did not run, a failure without recognizable failure lines, or a failure absent from the baseline blocks. Evidence is bound to the exact base and merge tree, so when `main` moves the PR integrates it and only the changed revision is verified again (local CI reuses unaffected jobs). Competing migration versions, shared-contract changes and protected operations are caught by that re-verification (`release-safety`, `make migration-safety-check`) on the integrated head.
 - Ready for review: `make agent-ready PR=<n>` marks the task's own PR into `main` ready once its exact head contains current `main` and is verified. Mother PRs stay draft.
@@ -92,8 +92,8 @@ git switch -c <type>/<short-name>   # before the first commit
 - Create worktrees under `.local/worktrees/<task>` (or `.claude/worktrees/<task>` when Claude Code creates one). Both are worktree roots that [storage lifecycle](operations/storage-lifecycle.md) tracks; worktrees elsewhere, such as `/tmp` or a scratchpad, are not cleaned up.
 - Read-only work (analysis, review, investigation) may stay on the detached HEAD. Create the task branch before the first commit.
 - Continuing a task that already has a worktree means working in that worktree, not creating a second one.
-- The primary checkout's uncommitted files are not in the new worktree. Copy only the git-ignored local files the task needs (for example `.env`), and never commit them.
-- Leave a worktree in place until its PR is merged. Storage lifecycle removes clean, merged worktrees with `git worktree remove`, keeping the branch; do not remove one with `--force`. Once the release agent deploys the PR, the worktree goes with its ignored files and its Compose containers ([deployed pull requests](operations/storage-lifecycle.md#deployed-pull-requests)), so commit and push anything worth keeping before the merge.
+- The primary checkout's uncommitted files are not in the new worktree. Copy only the git-ignored local files the task needs (for example `.env`), and never commit them. The primary `.env` holds no operating database credential ([Operating database credentials](architecture.md#operating-database-credentials)); a worktree reads the operating database only through `make operating-sql`.
+- Leave a worktree in place until its PR is merged; do not remove one with `--force`. After its merge is deployed and verified it is removed automatically with its development database, at most an hour later when a session is still open in it; an unmerged worktree is retired 7 days after its PR closes, or after 14 idle days with no PR ([deployed and abandoned worktrees](operations/storage-lifecycle.md#deployed-and-abandoned-worktrees)). Uncommitted and unique ignored files are kept for 30 days in `.local/recovery/worktrees/`, but commit and push anything worth keeping before the merge. Start the next task in a new worktree, or at least on a new branch.
 
 ## Local main synchronization
 
@@ -409,6 +409,39 @@ GitHub controller is needed to merge. Those Make targets are retired and only
 print this policy ([Issue #463](https://github.com/sir-radar/match-forge/issues/463));
 AGENTS.md [Pull request delivery](../AGENTS.md#pull-request-delivery) is the
 canonical statement for agents.
+
+### Full-CI and targeted-CI pathways
+
+An agent merges through one of two pathways (Issue #1252). Both share every gate
+except the evidence: task ownership and route, the exact head containing current
+`main`, the revalidation of ownership, no failing or pending hosted check, the
+release declaration and migration checks the trusted runner applies, and the same
+landing (`gh pr merge --merge --match-head-commit`). Neither starts CI on the
+agent's behalf; each only reads signed evidence that its runner wrote.
+
+| | Full CI | Targeted CI |
+| --- | --- | --- |
+| Evidence | `make local-ci BASE=<main> HEAD=<head>` | `make local-ci-targeted BASE=<main> HEAD=<head>` |
+| Merge | `make agent-merge PR=<n>` | `make agent-merge-targeted PR=<n>` |
+| Checks | Every job the classifier selects, with repository-wide format, lint, type, build and suite commands | The same selected jobs and test lists, with format, lint and type checks of the changed files only, `go vet`/`go test` of the changed packages, the architecture check and the focused integration lists |
+| Failures | Accepted only when `main`'s signed baseline shows the same failure | None accepted |
+| Eligibility | Every PR | Only a change the classifier can narrow: no full-scope reason, no `all` Python or focused integration selection, and no Rust, frontend, browser or serving job; anything else is `ineligible`, runs nothing and must use full CI. Mother PRs always use full CI |
+| Recorded | `merged: #<n> <head> FULL_CI` on the task registration | `merged: #<n> <head> TARGETED_CI full_ci=NOT_RUN`, and the evidence itself says `full_ci: NOT_RUN` |
+
+Targeted evidence is signed with the same key, bound to the same base and merge
+tree, and kept in its own `evidence-targeted/` directory: it never satisfies
+`make agent-merge` or seeds a full run's reuse, and full evidence never satisfies
+`make agent-merge-targeted`. A new commit or a moved `main` changes the merge tree,
+so earlier evidence is never found.
+
+After either merge the same steps follow. The task registration records the
+merge; the PR's worktrees and branches enter the
+[worktree cleanup](operations/storage-lifecycle.md#deployed-and-abandoned-worktrees),
+which retires them once the release is verified; and the release agent finds the
+merge on `main` by itself and deploys it (there is no event to deliver). A rerun of
+the same merge command after an interruption reports the merge, records it if it
+was not recorded and resumes the cleanup; recording is idempotent and a failure to
+record is reported without undoing the merge. A refused merge records nothing.
 
 The `Protect main` ruleset keeps only native protections: no deletion, no
 force push, changes through a PR (zero approvals, merge commits). GitHub's own

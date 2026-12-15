@@ -67,6 +67,10 @@ type ReleaseBackupTimings struct {
 	RetentionSeconds        *float64            `json:"retention_seconds,omitempty"`
 	RetentionAndCopySeconds *float64            `json:"retention_and_copy_seconds,omitempty"`
 	RestorePlan             *ReleaseRestorePlan `json:"restore_plan,omitempty"`
+	// A targeted point's rehearsal: rows restored into the operating schema.
+	RehearsalSchemaSeconds  *float64 `json:"rehearsal_schema_seconds,omitempty"`
+	RehearsalRestoreSeconds *float64 `json:"rehearsal_restore_seconds,omitempty"`
+	RehearsalVerifySeconds  *float64 `json:"rehearsal_verify_seconds,omitempty"`
 }
 
 // ReleaseRestoreSample describes a completed restore of a verified backup point.
@@ -85,22 +89,26 @@ type ReleaseRestoreComparison struct {
 }
 
 type ReleaseBackupPoint struct {
-	Destination      string `json:"destination"`
-	SnapshotID       string `json:"snapshot_id"`
-	SHA256           string `json:"sha256"`
-	Bytes            int64  `json:"bytes"`
-	Scope            string `json:"scope"`
-	ScopeNote        string `json:"scope_note"`
-	CapturedAt       string `json:"captured_at"`
-	VerifiedAt       string `json:"verified_at"`
-	TOCEntries       *int   `json:"toc_entries,omitempty"`
+	Destination      string   `json:"destination"`
+	SnapshotID       string   `json:"snapshot_id"`
+	SHA256           string   `json:"sha256"`
+	Bytes            int64    `json:"bytes"`
+	Scope            string   `json:"scope"`
+	ScopeNote        string   `json:"scope_note"`
+	CapturedAt       string   `json:"captured_at"`
+	VerifiedAt       string   `json:"verified_at"`
+	TOCEntries       *int     `json:"toc_entries,omitempty"`
+	TargetTables     []string `json:"target_tables,omitempty"`
 	RestoreRehearsal *struct {
-		Status          string  `json:"status"`
-		DurationSeconds float64 `json:"duration_seconds"`
-		Mode            string  `json:"mode,omitempty"`
-		Jobs            int     `json:"jobs,omitempty"`
-		Fallback        *string `json:"fallback,omitempty"`
-		ServerSettings  string  `json:"server_settings,omitempty"`
+		Status             string  `json:"status"`
+		DurationSeconds    float64 `json:"duration_seconds"`
+		Mode               string  `json:"mode,omitempty"`
+		Jobs               int     `json:"jobs,omitempty"`
+		Fallback           *string `json:"fallback,omitempty"`
+		ServerSettings     string  `json:"server_settings,omitempty"`
+		SequencesChecked   *int    `json:"sequences_checked,omitempty"`
+		ForeignKeysChecked *int    `json:"foreign_keys_checked,omitempty"`
+		ViewsChecked       *int    `json:"views_checked,omitempty"`
 	} `json:"restore_rehearsal"`
 	Timings *ReleaseBackupTimings `json:"timings,omitempty"`
 }
@@ -423,15 +431,89 @@ type ReleaseBackupDestination struct {
 	KeepWeekly            *int     `json:"keep_weekly,omitempty"`
 	ProtectsAgainst       []string `json:"protects_against,omitempty"`
 	DoesNotProtectAgainst []string `json:"does_not_protect_against,omitempty"`
+	// Location is where the destination physically writes, as macOS reports it.
+	Location *ReleaseBackupLocation `json:"location,omitempty"`
+}
+
+// ReleaseBackupLocation names the volume a destination writes to. Storage is
+// INTERNAL or EXTERNAL only when diskutil says so, otherwise UNKNOWN.
+type ReleaseBackupLocation struct {
+	Path               *string `json:"path"`
+	Mounted            bool    `json:"mounted"`
+	Storage            string  `json:"storage"`
+	MountPoint         *string `json:"mount_point,omitempty"`
+	VolumeName         *string `json:"volume_name,omitempty"`
+	VolumeUUID         *string `json:"volume_uuid,omitempty"`
+	Filesystem         *string `json:"filesystem,omitempty"`
+	Bus                *string `json:"bus,omitempty"`
+	FreeBytes          *int64  `json:"free_bytes,omitempty"`
+	CapacityBytes      *int64  `json:"capacity_bytes,omitempty"`
+	ExpectedVolumeUUID *string `json:"expected_volume_uuid,omitempty"`
+	IdentityVerified   *bool   `json:"identity_verified,omitempty"`
+}
+
+// ReleaseBackupCopyStatus says why verified points are or are not on a copy
+// destination and what happens next; State is COMPLETED, WAITING_FOR_DESTINATION,
+// WAITING_FOR_IDLE, DUE or RETRY_SCHEDULED.
+type ReleaseBackupCopyStatus struct {
+	State               string  `json:"state"`
+	Detail              string  `json:"detail"`
+	PendingPoints       int     `json:"pending_points"`
+	PendingLogicalBytes int64   `json:"pending_logical_bytes"`
+	PendingSince        *string `json:"pending_since"`
+	NewestCopiedPoint   *string `json:"newest_copied_point"`
+	NewestPointCopied   bool    `json:"newest_point_copied"`
+	Failures            *int    `json:"failures,omitempty"`
+	Error               *string `json:"error,omitempty"`
+	FailedAt            *string `json:"failed_at,omitempty"`
+	NextAttemptAt       *string `json:"next_attempt_at,omitempty"`
+	LastAttemptAt       *string `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *string `json:"last_success_at,omitempty"`
+}
+
+// ReleaseBackupPhysicalPoint summarizes one standby physical point: State is
+// VERIFIED, FAILED or a stage name while it runs.
+type ReleaseBackupPhysicalPoint struct {
+	PointID    string  `json:"point_id"`
+	State      string  `json:"state"`
+	Reason     *string `json:"reason,omitempty"`
+	StartedAt  *string `json:"started_at,omitempty"`
+	FinishedAt *string `json:"finished_at,omitempty"`
+	StopLSN    *string `json:"stop_lsn,omitempty"`
+	Amcheck    *string `json:"amcheck,omitempty"`
+}
+
+// ReleaseBackupPhysical is the standby physical-point mechanism: its mode (OFF,
+// STANDBY or GATE), the standby's health, the newest verified point, the newest
+// point of the operating cluster that passed an isolated restore, and whether a
+// release may use a physical point now.
+type ReleaseBackupPhysical struct {
+	Mode    string `json:"mode"`
+	Standby struct {
+		State            string   `json:"state"`
+		LagBytes         *int64   `json:"lag_bytes,omitempty"`
+		ReplayAgeSeconds *float64 `json:"replay_age_seconds,omitempty"`
+		ObservedAt       *string  `json:"observed_at,omitempty"`
+	} `json:"standby"`
+	NewestVerified   *ReleaseBackupPhysicalPoint `json:"newest_verified"`
+	LastAttempt      *ReleaseBackupPhysicalPoint `json:"last_attempt"`
+	RealDataEvidence *ReleaseBackupPhysicalPoint `json:"real_data_evidence"`
+	Gate             struct {
+		Open   bool   `json:"open"`
+		Reason string `json:"reason"`
+	} `json:"gate"`
+	Error *string `json:"error,omitempty"`
 }
 
 // ReleaseBackups is the agent's latest view of its backup storage.
 type ReleaseBackups struct {
-	ObservedAt   string                     `json:"observed_at"`
-	Activity     string                     `json:"activity"`
-	Message      string                     `json:"message"`
-	Destinations []ReleaseBackupDestination `json:"destinations"`
-	Copies       map[string]string          `json:"copies,omitempty"`
+	ObservedAt   string                             `json:"observed_at"`
+	Activity     string                             `json:"activity"`
+	Message      string                             `json:"message"`
+	Destinations []ReleaseBackupDestination         `json:"destinations"`
+	Copies       map[string]string                  `json:"copies,omitempty"`
+	CopyStatus   map[string]ReleaseBackupCopyStatus `json:"copy_status,omitempty"`
+	Physical     *ReleaseBackupPhysical             `json:"physical,omitempty"`
 }
 
 type ReleaseQueue struct {

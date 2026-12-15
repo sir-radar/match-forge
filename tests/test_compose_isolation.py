@@ -35,9 +35,16 @@ def checkouts(tmp_path: Path) -> tuple[Path, Path, Path]:
     """A primary checkout with two linked worktrees, each with a copied .env."""
     primary = tmp_path / "match-forge"
     (primary / "scripts").mkdir(parents=True)
-    for name in ("compose-project.sh", "compose.sh", "load-env.sh"):
+    for name in (
+        "compose-project.sh",
+        "compose.sh",
+        "load-env.sh",
+        "operating-env.sh",
+        "dev-compose.sh",
+        "dev_services.py",
+    ):
         shutil.copy2(ROOT / "scripts" / name, primary / "scripts" / name)
-    for name in ("compose.yaml", "compose.worktree.yaml"):
+    for name in ("compose.yaml", "compose.worktree.yaml", "compose.dev.yaml"):
         shutil.copy2(ROOT / name, primary / name)
     (primary / ".gitignore").write_text(".env\n")
     git(primary, "init", "-q", "-b", "main")
@@ -66,24 +73,51 @@ def resolve(checkout: Path, **env: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
 
-def test_only_the_operating_checkout_resolves_to_the_reserved_project(checkouts) -> None:
+@pytest.fixture
+def mirror(tmp_path: Path, checkouts) -> tuple[Path, Path]:
+    """Two verification checkouts of a bare mirror, as scripts/pr_local_ci.py creates."""
+    bare = tmp_path / "mirror.git"
+    git(tmp_path, "clone", "-q", "--bare", str(checkouts[0]), str(bare))
+    trees = tmp_path / "ci" / "task-a", tmp_path / "ci" / "task-b"
+    for tree in trees:
+        git(bare, "worktree", "add", "-q", "--detach", str(tree))
+        (tree / ".env").write_text(ENV)
+    return trees
+
+
+def settings_file(worktree: Path) -> Path:
+    command = ["git", "rev-parse", "--path-format=absolute", "--git-dir"]
+    return (
+        Path(subprocess.check_output(command, cwd=worktree, text=True).strip())
+        / "matchforge-dev.env"
+    )
+
+
+def test_worktrees_share_the_development_servers_and_never_the_operating_ones(checkouts) -> None:
     primary, first, second = checkouts
-    names = [resolve(c)["MATCHFORGE_COMPOSE_PROJECT"] for c in checkouts]
-    assert names[0] == OPERATING
-    assert len(set(names)) == 3
-    for worktree, name in zip((first, second), names[1:], strict=True):
+    assert resolve(primary)["MATCHFORGE_COMPOSE_PROJECT"] == OPERATING
+    assert resolve(primary)["DATABASE_URL"].endswith("@127.0.0.1:5432/football?sslmode=disable")
+    # Before make up the copied operating settings are already gone.
+    env = resolve(first, MATCHFORGE_API_DATABASE_URL="postgresql://api@127.0.0.1:5432/football")
+    assert env["MATCHFORGE_COMPOSE_PROJECT"] == "mf-dev"
+    assert env["DATABASE_URL"].endswith("@127.0.0.1:15432/mf_dev_run_make_up_first?sslmode=disable")
+    assert env["REDIS_ADDR"] == "127.0.0.1:16380"
+    assert not [name for name, value in env.items() if ":5432" in value or ":6379" in value]
+    # Provisioned settings belong to one worktree, and win over .env.
+    settings_file(first).write_text("DATABASE_URL='postgresql://a@127.0.0.1:15432/mf_dev_a'\n")
+    assert resolve(first)["DATABASE_URL"].endswith("/mf_dev_a")
+    assert "mf_dev_a" not in resolve(second)["DATABASE_URL"]
+    # A child process that inherits the exported project resolves the same way.
+    assert resolve(first, MATCHFORGE_COMPOSE_PROJECT="mf-dev")["DATABASE_URL"].endswith("/mf_dev_a")
+
+
+def test_verification_checkouts_keep_dedicated_projects_and_ports(checkouts, mirror) -> None:
+    a, b = (resolve(tree) for tree in mirror)
+    assert len({"5432", a["POSTGRES_PORT"], b["POSTGRES_PORT"]}) == 3
+    for tree, env in zip(mirror, (a, b), strict=True):
+        name = env["MATCHFORGE_COMPOSE_PROJECT"]
         assert re.fullmatch(r"mf-wt-task-[ab]-[0-9a-f]{12}", name)
-        assert resolve(worktree)["MATCHFORGE_COMPOSE_PROJECT"] == name, "not deterministic"
-
-
-def test_worktrees_get_their_own_ports_and_database_url(checkouts) -> None:
-    primary, first, second = checkouts
-    operating, a, b = (resolve(c) for c in checkouts)
-    assert operating["POSTGRES_PORT"] == "5432"
-    assert operating["DATABASE_URL"].startswith("postgresql://football:secret@127.0.0.1:5432/")
-    ports = {operating["POSTGRES_PORT"], a["POSTGRES_PORT"], b["POSTGRES_PORT"]}
-    assert len(ports) == 3
-    for env in (a, b):
+        assert resolve(tree)["MATCHFORGE_COMPOSE_PROJECT"] == name, "not deterministic"
         assert int(env["REDIS_PORT"]) == int(env["POSTGRES_PORT"]) + 1
         assert env["DATABASE_URL"] == (
             f"postgresql://football:secret@127.0.0.1:{env['POSTGRES_PORT']}/football?sslmode=disable"
@@ -97,6 +131,10 @@ def test_a_self_isolated_worktree_keeps_its_ports_but_not_the_operating_name(che
     env = resolve(first)
     assert env["POSTGRES_PORT"] == "55999"
     assert env["MATCHFORGE_COMPOSE_PROJECT"].startswith("mf-wt-task-a-")
+    # It may not keep the operating database.
+    (first / ".env").write_text(ENV + "MATCHFORGE_DEV_ISOLATED=true\n")
+    with pytest.raises(RuntimeError, match="names the operating PostgreSQL port 5432"):
+        resolve(first)
 
 
 def test_a_worktree_cannot_claim_the_operating_project(checkouts) -> None:
@@ -118,7 +156,7 @@ def test_a_worktree_cannot_claim_the_operating_project(checkouts) -> None:
 
 def test_a_folder_that_is_not_a_git_checkout_gets_no_project(tmp_path: Path) -> None:
     (tmp_path / "scripts").mkdir()
-    for name in ("compose-project.sh", "load-env.sh"):
+    for name in ("compose-project.sh", "load-env.sh", "operating-env.sh"):
         shutil.copy2(ROOT / "scripts" / name, tmp_path / "scripts" / name)
     (tmp_path / ".env").write_text(ENV)
     with pytest.raises(RuntimeError, match="not a Git checkout"):
@@ -150,55 +188,92 @@ def run_compose(
     )
 
 
-def test_the_wrapper_passes_the_resolved_project_and_ports(checkouts, tmp_path: Path) -> None:
-    _, first, _ = checkouts
-    env = fake_docker(tmp_path)
-    assert run_compose(first, env, "up", "-d", "--wait").returncode == 0
-    argv = Path(env["DOCKER_LOG"]).read_text().splitlines()
-    project = argv[argv.index("--project-name") + 1]
-    assert project == resolve(first)["MATCHFORGE_COMPOSE_PROJECT"]
-    assert argv[argv.index("--project-directory") + 1] == str(first.resolve())
-
-
-def test_only_worktrees_get_the_slow_idle_healthcheck(checkouts, tmp_path: Path) -> None:
+def test_dedicated_stacks_get_their_project_and_the_slow_idle_healthcheck(
+    checkouts, mirror, tmp_path: Path
+) -> None:
     """The operating stack keeps compose.yaml alone, so its containers are never recreated."""
-    primary, first, _ = checkouts
+    primary, tree = checkouts[0], mirror[0]
     env = fake_docker(tmp_path)
     log = Path(env["DOCKER_LOG"])
-    assert run_compose(first, env, "up", "-d").returncode == 0
-    worktree = log.read_text().splitlines()
-    files = [worktree[i + 1] for i, arg in enumerate(worktree) if arg == "--file"]
-    assert files == [
-        str(first.resolve() / "compose.yaml"),
-        str(first.resolve() / "compose.worktree.yaml"),
-    ]
-    assert worktree[-2:] == ["up", "-d"]
+    assert run_compose(tree, env, "up", "-d").returncode == 0
+    argv = log.read_text().splitlines()
+    assert argv[argv.index("--project-name") + 1] == resolve(tree)["MATCHFORGE_COMPOSE_PROJECT"]
+    assert argv[argv.index("--project-directory") + 1] == str(tree.resolve())
+    files = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--file"]
+    assert files == [str(tree.resolve() / f) for f in ("compose.yaml", "compose.worktree.yaml")]
+    assert argv[-2:] == ["up", "-d"]
     assert run_compose(primary, env, "up", "-d").returncode == 0
-    operating = log.read_text().splitlines()
-    assert "compose.worktree.yaml" not in " ".join(operating)
+    assert "compose.worktree.yaml" not in log.read_text()
 
 
 @pytest.mark.parametrize(
     "args",
     [("down", "--volumes"), ("down", "-v"), ("--ansi", "never", "down", "-v"), ("rm", "-v")],
 )
-def test_the_wrapper_never_removes_operating_volumes(checkouts, tmp_path: Path, args) -> None:
-    primary, first, _ = checkouts
+def test_the_wrapper_never_removes_operating_volumes(
+    checkouts, mirror, tmp_path: Path, args
+) -> None:
     env = fake_docker(tmp_path)
-    refused = run_compose(primary, env, *args)
+    refused = run_compose(checkouts[0], env, *args)
     assert refused.returncode == 1
     assert "refusing to remove volumes of the operating project" in refused.stderr
     assert not Path(env["DOCKER_LOG"]).exists()
-    # A worktree's own volumes are disposable.
-    assert run_compose(first, env, *args).returncode == 0
+    # A dedicated stack's own volumes are disposable.
+    assert run_compose(mirror[0], env, *args).returncode == 0
+
+
+def test_one_worktree_never_stops_or_recreates_the_shared_servers(
+    checkouts, tmp_path: Path
+) -> None:
+    primary, first, _ = checkouts
+    env = fake_docker(tmp_path)
+    log = Path(env["DOCKER_LOG"])
+    assert run_compose(first, env, "down").returncode == 0
+    for args in (("stop",), ("rm", "-f"), ("restart", "postgres"), ("kill",), ("create",)):
+        refused = run_compose(first, env, *args)
+        assert refused.returncode == 1 and "every worktree" in refused.stderr
+    # Without a database of its own, clean has nothing to drop either.
+    assert run_compose(first, env, "down", "--volumes").returncode == 0
+    assert not log.exists()
+    assert run_compose(first, env, "exec", "-T", "postgres", "true").returncode == 0
+    argv = log.read_text().splitlines()
+    assert argv[argv.index("--project-name") + 1] == "mf-dev"
+    state = primary.resolve() / ".local/dev-services"
+    assert argv[argv.index("--file") + 1] == str(state / "compose.yaml")
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI unavailable")
-def test_compose_resolves_distinct_projects_and_refuses_plain_use(checkouts) -> None:
+def test_the_pitr_archive_applies_only_when_the_operating_checkout_turns_it_on(checkouts) -> None:
+    primary, first, _ = checkouts
+    for checkout in (primary, first):
+        folder = checkout / "infrastructure" / "pitr"
+        folder.mkdir(parents=True)
+        shutil.copy2(ROOT / "infrastructure/pitr/compose.pitr.yaml", folder)
+
+    def config(checkout: Path, **env: str) -> str:
+        result = subprocess.run(
+            ["./scripts/compose.sh", "config"],
+            cwd=checkout,
+            env=os.environ | {"MATCHFORGE_PITR_IMAGE": "i", "MATCHFORGE_PITR_REPOSITORY": "/r",
+                              "MATCHFORGE_PITR_CONFIG": "/c"} | env,
+            capture_output=True,
+            text=True,
+        )  # fmt: skip
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    assert "archive_mode" not in config(primary)
+    assert "archive_mode" not in config(first, MATCHFORGE_PITR_ARCHIVE="on")
+    active = config(primary, MATCHFORGE_PITR_ARCHIVE="on")
+    assert "archive_mode=on" in active and "init: true" in active
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI unavailable")
+def test_compose_resolves_distinct_projects_and_refuses_plain_use(checkouts, mirror) -> None:
     """`docker compose config` reads the file only; it touches no container."""
-    primary, first, second = checkouts
+    primary, first, _ = checkouts
     names = []
-    for checkout in checkouts:
+    for checkout in (primary, first, mirror[0]):
         result = subprocess.run(
             ["./scripts/compose.sh", "config", "--format", "json"],
             cwd=checkout,
@@ -207,7 +282,7 @@ def test_compose_resolves_distinct_projects_and_refuses_plain_use(checkouts) -> 
         )
         assert result.returncode == 0, result.stderr
         names.append(re.search(r'"name":\s*"([^"]+)"', result.stdout).group(1))
-    assert names[0] == OPERATING and len(set(names)) == 3
+    assert names[:2] == [OPERATING, "mf-dev"] and names[2].startswith("mf-wt-")
     plain = subprocess.run(
         ["docker", "compose", "config"],
         cwd=first,
@@ -239,6 +314,7 @@ def test_nothing_runs_plain_docker_compose() -> None:
         if name.startswith(("experiments/", "docs/")) or name in {
             "tests/test_compose_isolation.py",
             "scripts/compose.sh",
+            "scripts/dev-compose.sh",
         }:
             continue
         text = (ROOT / name).read_text(encoding="utf-8", errors="replace")

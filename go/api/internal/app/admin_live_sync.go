@@ -139,6 +139,24 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
       FROM football.product_live_score_discrepancies d
       WHERE d.incoming_provider_code = p.provider_code
         AND (d.resolved_at IS NULL OR d.detected_at >= since.at)) END,
+  'post_match', CASE WHEN p.provider_code = 'soccervital' THEN (SELECT jsonb_build_object(
+        'last_succeeded_at', max(r.finished_at) FILTER (WHERE r.status = 'SUCCEEDED'),
+        'last_matchday', (array_agg(r.summary->>'matchday' ORDER BY r.requested_at DESC)
+                          FILTER (WHERE r.status = 'SUCCEEDED'))[1],
+        'last_run', (array_agg(jsonb_build_object('status', r.status, 'finished_at', r.finished_at,
+            'error_message', r.error_message, 'stopped', r.summary->>'stopped',
+            'competitions_examined', (r.summary->>'competitions_examined')::int,
+            'matches_discovered', (r.summary->>'matches_discovered')::int,
+            'matches_processed', (r.summary->>'matches_processed')::int,
+            'matches_incomplete', (r.summary->>'matches_incomplete')::int,
+            'matches_failed', (r.summary->>'matches_failed')::int,
+            'events_stored', (r.summary->>'events_stored')::int,
+            'statistics_stored', (r.summary->>'statistics_stored')::int,
+            'backlog', (r.summary->>'backlog')::int,
+            'expired_matches', (r.summary->>'expired_matches')::int)
+          ORDER BY r.requested_at DESC))[1])
+      FROM football.product_sync_runs r
+      WHERE r.sync_type = 'SOCCERVITAL_SYNC' AND r.parameters->>'mode' = 'post_match') END,
   'quota', (SELECT jsonb_build_object('window_date', b.window_date, 'requests_used', b.requests_used,
         'remaining_requests', b.remaining_requests, 'exhausted', b.exhausted,
         'deferred_until', CASE WHEN b.deferred_until > clock_timestamp() THEN b.deferred_until END)

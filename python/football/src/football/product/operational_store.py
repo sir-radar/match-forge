@@ -25,8 +25,8 @@ from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.history_corrections import correct_stale_history
 from football.product.live_resources import (
     CROSS_PROVIDER_SKEW,
-    SAME_FEED,
     LiveUpdate,
+    feed_family,
     live_update_order,
 )
 from football.product.operational_support import (
@@ -128,6 +128,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             if cursor.rowcount:
                 self._geographic_scopes = None
                 self._verified_competitions = None
+                self._competition_aliases = None
         return snapshot_id
 
     def _record_mapping_decision(
@@ -528,7 +529,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         self, fixture_id: UUID, provider: str, current: tuple[Any, ...]
     ) -> bool:
         """Whether an independent provider's latest observation holds the current facts."""
-        family = sorted(SAME_FEED) if provider in SAME_FEED else [provider]
+        family = feed_family(provider)
         row = self.connection.execute(
             """SELECT EXISTS (
                    SELECT 1 FROM (
@@ -553,7 +554,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         began = incoming.source_updated_at or incoming.known_by
         if began is None:
             return False
-        family = sorted(SAME_FEED) if self.provider_code in SAME_FEED else [self.provider_code]
+        family = feed_family(self.provider_code)
         row = self.connection.execute(
             """SELECT EXISTS (
                    SELECT 1 FROM (
@@ -638,7 +639,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                              observation_id DESC""",
                 (
                     fixture_id,
-                    sorted(SAME_FEED) if self.provider_code in SAME_FEED else [self.provider_code],
+                    feed_family(self.provider_code),
                 ),
             ).fetchall()
         }

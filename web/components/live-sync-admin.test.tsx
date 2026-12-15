@@ -47,6 +47,22 @@ function serve(providerResponse?: (url: string) => Response | Promise<Response>)
 }
 
 describe("LiveSyncAdmin", () => {
+  it("reports SoccerVital's daily post-match cycle", () => {
+    serve();
+    const soccervital = {
+      provider: "soccervital", associations: {}, observations: null, refresh: null, quota: null, recovery: {},
+      runs: { sync_type: "SOCCERVITAL_LIVE", succeeded: 9, failed: 0, cancelled: 0, active: 0, last_finished_at: null, last_succeeded_at: null },
+      post_match: { last_succeeded_at: "2026-12-13T02:58:00Z", last_matchday: "2026-12-12", last_run: {
+        status: "SUCCEEDED", finished_at: "2026-12-13T02:58:00Z", error_message: null, stopped: null, competitions_examined: 153,
+        matches_discovered: 471, matches_processed: 468, matches_incomplete: 2, matches_failed: 1, events_stored: 2100, statistics_stored: 0, backlog: 3, expired_matches: 0 } },
+    };
+    render(<LiveSyncAdmin initial={parseLiveSyncProviders({ ...providers, providers: [soccervital] })} initialDate="2026-12-13" />);
+    const card = screen.getByRole("region", { name: "SoccerVital" });
+    expect(within(card).getByText("2026-12-12")).toBeVisible();
+    expect(within(card).getByText("471 · 468")).toBeVisible();
+    expect(within(card).getByText("3 · 0")).toBeVisible();
+  });
+
   afterEach(() => vi.unstubAllGlobals());
 
   it("shows each provider's activity with unknown metrics as unknown, not zero", () => {

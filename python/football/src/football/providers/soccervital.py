@@ -50,6 +50,11 @@ _VAR1_RE = re.compile(r"""var\s+(?:var1|static_id)\s*=\s*["']([A-Za-z0-9_-]+)["'
 _PAST_DAYS = -30
 _FUTURE_DAYS = 2
 
+
+class SoccervitalRefusedError(ProviderFetchError):
+    """The site refused access (401, 403 or 429); the run stops instead of retrying."""
+
+
 HttpFetch = Callable[[str, bytes | None], tuple[bytes, str]]
 
 
@@ -107,7 +112,11 @@ def _default_http_fetch(
             raw = resp.read()
             ctype = resp.headers.get("Content-Type", "text/html; charset=utf-8")
             return raw, ctype
-    except (HTTPError, URLError, OSError) as exc:
+    except HTTPError as exc:
+        if exc.code in {401, 403, 429}:
+            raise SoccervitalRefusedError(f"SoccerVital refused {url}: HTTP {exc.code}") from exc
+        raise ProviderFetchError(f"SoccerVital fetch failed for {url}: {exc}") from exc
+    except (URLError, OSError) as exc:
         raise ProviderFetchError(f"SoccerVital fetch failed for {url}: {exc}") from exc
 
 
@@ -254,7 +263,7 @@ def _has_class(node: _Node, name: str) -> bool:
 
 
 def parse_scoresgo_json(body: str) -> tuple[dict[str, str], ...]:
-    """Parse POST /scoresgo JSON delta rows."""
+    """Parse POST /scoresgo JSON delta rows; a started match's value is an HTML fragment."""
     try:
         payload = json.loads(body)
     except ValueError as exc:
@@ -268,7 +277,7 @@ def parse_scoresgo_json(body: str) -> tuple[dict[str, str], ...]:
         rows.append(
             {
                 "fixture_id": str(item["fixture_id"]).strip(),
-                "value": str(item.get("value", "")),
+                "value": _node_text(_parse_tree(str(item.get("value", "")))),
                 "goalsgame": str(item.get("goalsgame", "")),
             }
         )

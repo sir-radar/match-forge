@@ -257,6 +257,11 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "canonical_competition_aliases": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "canonical_team_aliases": {
       "domain": "identity",
       "kind": "identity_decision",
@@ -360,6 +365,11 @@
       "kind": "operational",
       "routine_writes": true,
       "writer": "routine"
+    },
+    "external_match_recovery": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
     },
     "external_prediction_bindings": {
       "domain": "settlement",
@@ -816,6 +826,13 @@
       "domain": "operations",
       "kind": "operational",
       "writer": "matchforge_worker"
+    },
+    "product_history_writes": {
+      "direct_writes": false,
+      "domain": "core",
+      "kind": "change_journal",
+      "routine_writes": true,
+      "writer": "routine"
     },
     "product_identity_admissions": {
       "domain": "identity",

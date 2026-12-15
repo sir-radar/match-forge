@@ -152,6 +152,7 @@ const REASONS: Record<string, string> = {
   DIFFERENT_COMPETITION_ROOTS: "The fixtures are filed under different competitions. They can be joined only when both teams match on the same day, or one team matches at the same exact kickoff and the other team's names agree.",
   RESULT_ONLY_ON_SPLIT_TEAM_COPY: "Only a copy with unconfirmed team records has the final result. Team reconciliation must link the teams first.",
   EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR: "External predictions follow only a verified survivor. Choose the verified fixture.",
+  FORECASTS_NEED_VERIFIED_SURVIVOR: "A verified fixture's forecasts follow only a verified survivor. Choose the verified fixture.",
   SAME_TEAMS_AND_KICKOFF: "Same teams and kickoff as a selected fixture.",
   SERVES_SELECTED_FIXTURE: "Already serves a selected fixture.",
   SAME_EVENT_CLUSTER: "Linked to the selection by the same-event rule.",

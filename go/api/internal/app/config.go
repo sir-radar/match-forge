@@ -20,14 +20,20 @@ const (
 
 // Config contains the operational API settings owned by this process.
 type Config struct {
-	Address         string
-	DatabaseURL     string
-	AllowedOrigin   string
-	AdminCLIToken   string
-	PostgresAddress string
-	RedisAddress    string
-	Version         string
-	DeployedAt      string
+	Address       string
+	DatabaseURL   string
+	AllowedOrigin string
+	AdminCLIToken string
+	// AgentOperationsToken admits agents to a fixed list of Admin retries and
+	// recovery sweeps only (admin_agent_operations.go). It is never the owner's.
+	AgentOperationsToken string
+	PostgresAddress      string
+	RedisAddress         string
+	RedisUsername        string
+	RedisPassword        string
+	RedisKeyPrefix       string
+	Version              string
+	DeployedAt           string
 	// ReleaseID, MigrationVersion, and CodeCommitSHA identify the release agent's
 	// deployment; they are empty outside a controlled release.
 	ReleaseID               string
@@ -70,7 +76,8 @@ type Config struct {
 	SoccerwayBackfillInterval time.Duration
 	// SoccerVitalEnabled reflects MATCHFORGE_SOCCERVITAL_ENABLED (default true).
 	SoccerVitalEnabled bool
-	// SoccerVitalLiveEnabled schedules SOCCERVITAL_LIVE (opt-in via MATCHFORGE_SOCCERVITAL_LIVE_ENABLED=true).
+	// SoccerVitalLiveEnabled schedules SOCCERVITAL_LIVE and the daily post-match cycle
+	// (on unless MATCHFORGE_SOCCERVITAL_LIVE_ENABLED=false).
 	SoccerVitalLiveEnabled bool
 	// SoccerVitalDetailsLimit bounds per-run result/event detail fetches (0..100, default 10).
 	SoccerVitalDetailsLimit int
@@ -133,8 +140,12 @@ func ConfigFromEnv(version string) (Config, error) {
 		DatabaseURL:                databaseURL,
 		AllowedOrigin:              valueFromEnv("WEB_ORIGIN", "http://127.0.0.1:3000"),
 		AdminCLIToken:              os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
+		AgentOperationsToken:       os.Getenv("MATCHFORGE_AGENT_OPERATIONS_TOKEN"),
 		PostgresAddress:            postgresAddress,
 		RedisAddress:               redisAddress,
+		RedisUsername:              os.Getenv("REDIS_USERNAME"),
+		RedisPassword:              os.Getenv("REDIS_PASSWORD"),
+		RedisKeyPrefix:             os.Getenv("REDIS_KEY_PREFIX"),
 		Version:                    version,
 		DeployedAt:                 os.Getenv("MATCHFORGE_DEPLOYED_AT"),
 		ReleaseID:                  os.Getenv("MATCHFORGE_RELEASE_ID"),
@@ -274,7 +285,7 @@ func soccerVitalConfigFromEnv() (bool, bool, int, error) {
 	if !enabled {
 		return false, false, defaultSoccerVitalDetailsLimit, nil
 	}
-	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED")) == "true"
+	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED")) != "false"
 	limit := defaultSoccerVitalDetailsLimit
 	if raw := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_DETAILS_LIMIT")); raw != "" {
 		parsed, err := strconv.Atoi(raw)

@@ -825,17 +825,84 @@ or starting the compatible release.
    restore database, container or staging directory, inspect the exact failed run
    and verify its identity before any separately approved cleanup.
 
+## Standby physical release points
+
+The release agent can take its pre-migration recovery point from a streaming
+standby instead of a full logical dump. The implementation is in
+`scripts/replica_recovery.py` (standby, snapshot, archive, isolated restore) and
+`scripts/release_physical.py` (gate, maintenance, release-catalogue entry);
+settings are in `infrastructure/replica/production.json`.
+
+**Topology.** The standby `matchforge-standby` shares the primary container's
+network namespace and replicates over `127.0.0.1` through the stock trust rule,
+so no role, password, `pg_hba` or compose change and no primary restart is
+needed. It listens on its socket only. Its slot `matchforge_standby` is bounded
+by `max_slot_wal_keep_size` (16 GB), set with `ALTER SYSTEM` and a reload: a
+standby that falls that far behind loses its slot and is rebuilt; the primary
+never fills its disk for it.
+
+**A point.** `pg_backup_start` on the standby, a reflink copy of its data
+directory, `pg_backup_stop`, then the WAL it needs, with its manifest
+`matchforge-snapshot.json`. Restic then backs the copy up to the internal
+repository under the tag `matchforge-physical-point`, running in a network-less
+container on the Docker VM (the checksum-pinned Linux build from
+`python scripts/install_restic.py --docker-vm`) with the point mounted read-only at
+`/point`. Because every point has that path, Restic finds the previous point and
+skips files whose size and mtime are unchanged; at least once every 24 hours a
+point re-reads every file. The point's checksum is the Restic root tree ID, which
+binds every file's content. It is then restored into a network-less
+container, recovered to the stop LSN, promoted and checked with `pg_amcheck`, its
+system identifier and migration ledger compared. Only then is it recorded.
+
+**Acceptance.** On a 31 GB test cluster a point reached a verified state in 373 s
+(first), 518 s (after writes across every file) and 610 s (after production's
+measured write pattern), against the 35-minute production logical median; restore
+took 68 to 84 s against 704 s for `pg_restore`. All 18 scenarios passed, including
+machine loss from the drive copy
+([evidence](evidence/replica-standby-acceptance-2026-12-15.json)).
+
+**Gate.** `mode` is `OFF`, `STANDBY` (keep the standby and take scheduled points,
+never use them for a release) or `GATE`. In `GATE` a release that needs a
+verified restore uses a physical point only when the standby is `HEALTHY` and a
+physical point of the operating cluster itself (same system identifier) passed
+the isolated restore within `evidence_days`. The release's migrations are
+rehearsed on the promoted clone, which must be network-less, publish no port
+and carry the verifier label. Otherwise, or on any failure, the agent records
+`BACKUP_FALLBACK` with the reason and takes the logical point as before.
+
+**Maintenance and retention.** Between releases, under the `release-backups`
+lock, the agent restarts or rebuilds a stopped, disconnected or slot-less
+standby and takes a scheduled physical point every `point_interval_hours`, once
+the standby is `HEALTHY`; until then the point waits (`WAITING`) for a later
+cycle. The
+newest `keep_archives` physical archives and every one the release catalogue
+references are kept. Logical scheduled points, operation backups and their
+retention are unchanged.
+
+**Copies.** Physical release points are copied to the enrolled drive newest
+first like logical ones. A copy counts only when the copied snapshot has the same
+root tree and a full read-back decrypts every blob and lists `backup_label`,
+`global/pg_control` and the manifest.
+
+**Restore.** Restore the snapshot's `/point` directory (`restic restore
+<snapshot>:/point --target <empty data directory>`) and start it with
+`recovery_target = 'immediate'`, which stops where the copy becomes consistent
+(the manifest's stop LSN) without needing later WAL, then promote it;
+`python -m scripts.replica_recovery restore` does this into an isolated container.
+
 ## Physical backups and PITR
 
 Keep logical dumps and encrypted Restic snapshots as the operating recovery
 method. Do not activate PITR yet. There is no approved shorter recovery window,
-independent always-available archive, or representative space and restore-time
-measurement for a physical chain. At the audited average of 68.4 GB/day, a week
-of uncompressed WAL alone would be about 479 GB; this excludes the physical
-base backup, restore workspace, peaks and safety reserve. Archive compression
-and peak generation are unmeasured. Neither keeping the archive in the same
+independent always-available archive, or representative
+restore-time measurement for a physical chain. Compressed sizes and a storage
+ceiling are in [Bounded archive](#bounded-archive-and-storage-guard-inactive).
+Neither keeping the archive in the same
 Docker VM nor depending on the disconnected monthly NTC drive meets the
 independent availability requirement.
+The [replica-backed recovery investigation](operations/replica-backed-recovery-investigation-2026-12-14.md)
+(14 December 2026, proposal) measures a physical standby, reflink snapshots and archiving
+from the standby as a faster pre-migration recovery point.
 
 | Method | Database recovery | MatchForge dependencies |
 | --- | --- | --- |
@@ -902,6 +969,153 @@ still restored from that copy. Another copy with a missing WAL segment could
 not return the segment. PostgreSQL recycled segments after checkpoints and
 retained needed WAL while archiving failed and a slot was inactive. Active WAL
 exceeded the configured soft checkpoint target.
+
+### Bounded archive and storage guard (inactive)
+
+The proposal is [pgbackrest.conf.example](../infrastructure/pitr/pgbackrest.conf.example)
+and [storage-policy.example.json](../infrastructure/pitr/storage-policy.example.json).
+They stay inactive until [PITR activation](#pitr-activation-not-approved).
+
+Sizes use measurements of the operating cluster on 13 December 2026: 28.9 GB of
+data files, 15.1 GB of WAL a day over 27 hours (11.6 GB since 22 November, at most
+3.6 GB in an hour), and zstd level 1 ratios of 4.10 on 1.6 GB of sampled data files
+and 2.35 on 117 MB of WAL.
+
+| Schedule | Most fulls held | Most WAL held | Repository ceiling |
+| --- | --- | --- | --- |
+| Daily full (proposed) | 10 × 7.05 GB | 9 days × 6.43 GB | about 128 GB |
+| Weekly full, daily incremental | 3 × 7.05 GB | 15 days × 6.43 GB | 137–179 GB |
+
+WAL is kept back to the oldest retained full, so a longer interval between fulls
+holds more WAL. The incremental size is a range because only its upper bound, the
+19.4 GB of files changed in a day, was measured. These are projections: no physical
+backup of the operating cluster exists.
+
+`python -m scripts.pitr_storage status` reads both volumes, `pg_wal`, the archiver,
+replication slots and the repository. It warns at 60%, 75% and 85% of either the
+filesystem or the 180 GB allocation, and when the five-minute recovery point, the
+seven-day window, WAL continuity or the daily backup is missed. At 85% it refuses
+nonessential work. It refuses a scheduled backup only when the backup does not fit,
+because old WAL cannot expire before a newer full exists. It never proposes deleting
+recovery data.
+
+`python -m scripts.pitr_storage expire` runs pgBackRest's retention. It first requires
+a verified newest full with continuous WAL, then compares the repository before and
+after. A failed comparison leaves `expiration-hold.json`, which refuses later runs
+until someone reviews it. Two pgBackRest 2.60.0 behaviours matter here:
+
+- `verify` reports `ok` when a whole WAL segment is missing, so the guard checks
+  continuity itself.
+- `stop` also stops WAL archiving. Do not use it to pause expiration.
+
+If archiving fails, PostgreSQL keeps every segment in `pg_wal`. From the measured
+free space, the VM disk reaches 85% after about 11 days at the average rate, or 46
+hours at the peak rate. Dropping WAL with `archive-push-queue-max` would protect the
+disk by breaking the recovery chain, so it needs an owner decision.
+
+To move to independent storage, add the new volume as `repo2` and run `stanza-create`
+and a full backup to it. pgBackRest then archives to both. Remove `repo1` only after
+`repo2` covers seven days and a restore from it passes. Until then the archive shares
+the Mac's internal SSD and does not protect against its loss.
+
+The [disposable test](../tests/test_pitr_rehearsal.py) runs this
+configuration on a simulated clock.
+
+Archive synchronously and keep an init process as the container's process 1. With
+asynchronous archiving and PostgreSQL as process 1, a failing archive restarted every
+database session about every 10 seconds in a disposable container on 13 December 2026,
+and each restart reset the archive failure counters.
+
+### Full-size restore rehearsal
+
+`make pitr-rehearsal` is an owner command. It copies the operating cluster once with
+`pg_basebackup`, which only reads and needs no restart, at 100 MB/s or less. On the
+copy it turns archiving on with the proposed configuration, takes a full backup,
+writes for 15 minutes, kills the server without warning and restores twice from the
+archive alone: to its end, and to a point in time. It counts every row of every table
+in the copy and in both restores.
+
+It passes only when both restores match and:
+
+- each restore, including the row counts, takes at most 60 minutes;
+- at most five minutes of writes are lost;
+- the projected recovery with a whole day of WAL to replay (15.1 GB) also takes at
+  most 60 minutes.
+
+It refuses to start unless Docker's disk stays under 85% with about 2.5 times the
+cluster size plus 10 GB added. Its report always lists the seven-day window as not
+proven: only seven days of archiving on the operating cluster can show it.
+
+A physical restore keeps the operating cluster's `system_identifier`, so an identity
+check cannot tell the copy from the original. Each rehearsal server therefore has no
+network, no published port and no writable mount except its own volumes. The tool
+checks this on the created container and does not start one that fails. Restored
+servers run with archiving off. Only the copying step joins the operating container's
+network, and it runs no server.
+
+### PITR activation (not approved)
+
+With `"pitr": {"enabled": true}` in the release agent's configuration, two launchd
+jobs run [pitr_archive.py](../scripts/pitr_archive.py). `com.matchforge.pitr-monitor`
+reads the archive every minute and shows alerts in Admin → Releases.
+`com.matchforge.pitr-maintain` takes the daily full backup and then runs the guarded
+expiration, under the same lock as the other backups. A failure is retried after an
+hour and alerted.
+
+Releases and post-deployment operations read that status:
+
+| Archive state | Migration release | New operation backup | Code-only release |
+| --- | --- | --- | --- |
+| Usable | Takes its own backup as before | As before | Proceeds |
+| Failing, incomplete or unread | Takes its own backup as before; alert | As before | Proceeds |
+| Storage at 85% or more | Waits | Waits | Proceeds |
+
+Each migration release also records whether the archive would have covered it
+(`backup_decision.pitr`). Nothing relies on that record. Reducing the existing backups
+needs a separate owner decision after the archive is proven on the operating cluster.
+
+**Approvals needed first**, recorded in `docs/project-status.json`:
+
+1. enabling PITR with a seven-day window, a five-minute recovery point and a 60-minute
+   recovery time;
+2. the archive's location. On the internal SSD it does not survive loss of the Mac;
+3. disk space. On 13 December 2026 the Mac's disk was 76% used, including a temporary
+   67 GB release dump. The archive's 128 GB ceiling would take it to about 89%, which
+   makes migrations wait;
+4. a PostgreSQL restart window, and a second one if activation is rolled back.
+
+**Procedure.** Stop at the first step that fails.
+
+1. Run `make pitr-rehearsal` and keep its passing report.
+2. Confirm a verified restore point from the last 24 hours and no release or operation
+   in progress.
+3. Create the archive directory, readable only by its owner. Copy
+   `pgbackrest.conf.example` to an owner-only file outside every checkout, add a
+   generated `repo1-cipher-pass`, and store that key in the owner's password manager.
+   Without it the archive cannot be read. Copy the storage policy beside it.
+4. Run `make pitr-image`.
+5. In the operating settings file set `MATCHFORGE_PITR_ARCHIVE=on`,
+   `MATCHFORGE_PITR_IMAGE`, `MATCHFORGE_PITR_REPOSITORY` and `MATCHFORGE_PITR_CONFIG`.
+   Keep them there: without them the next `up` recreates PostgreSQL without archiving.
+6. Run `make services-stop`, then `./scripts/compose.sh up -d --wait postgres`. **This
+   restarts PostgreSQL.** Check that `SHOW archive_mode` returns `on`.
+7. In the PostgreSQL container run `pgbackrest --stanza=operating stanza-create`, then
+   `pgbackrest --stanza=operating check`. Run `make services-start`.
+8. Add the `pitr` block (`enabled`, `policy`, `database_user`) to the release agent's
+   configuration, write the launchd jobs with `python -m scripts.release_agent
+   --config <file> render-launchd --output <directory>`, and load the two PITR jobs.
+9. Run `python -m scripts.pitr_archive maintain <agent configuration>` for the first
+   full backup. `NO_FULL_BACKUP` and `ARCHIVE_FAILING` must clear.
+10. Restore the operating archive with `python -m scripts.pitr_restore archive` and
+    write its report to `pitr/restore-evidence.json` in the agent's state directory.
+    `RESTORE_UNPROVEN` clears. Repeat it at least every 31 days.
+11. After seven days `WINDOW_BUILDING` must clear by itself. Restore to a target almost
+    seven days old. Only then is the window proven.
+
+**Rollback.** Unload the two PITR jobs, set `enabled` to `false`, remove
+`MATCHFORGE_PITR_ARCHIVE`, and run step 6 again. Keep the archive until the owner
+decides. Every existing backup runs throughout, so recovery never depends on the
+archive.
 
 ### Official kickoff corrections
 

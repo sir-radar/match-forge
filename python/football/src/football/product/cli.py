@@ -29,6 +29,7 @@ from football.product.api_football import (
 )
 from football.product.competition_discovery import add_discovery_arguments, run_discovery
 from football.product.competition_geography import refresh_competition_geography
+from football.product.competition_identity_aliases import refresh_identity_aliases
 from football.product.context_sync import ContextSyncConfig
 from football.product.development_provider_preview import development_provider_preview
 from football.product.domain import MODEL_ARTIFACT_PATH
@@ -52,7 +53,6 @@ from football.product.full_sync import (
     previous_pipeline,
     resource_pressure,
 )
-from football.product.full_sync_official import sync_official_sources
 from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
 from football.product.identity_admission import RetainedEvidenceChanged
@@ -86,6 +86,7 @@ from football.product.soccervital_sync import (
 )
 from football.product.soccervital_sync import (
     recover_soccervital_results,
+    run_post_match,
     run_soccervital_live,
     sync_soccervital,
 )
@@ -587,6 +588,11 @@ def build_parser() -> argparse.ArgumentParser:
     settlement.add_argument(
         "--pending-only", action="store_true", help="Process queued automatic work"
     )
+    settlement.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     match_audit = commands.add_parser(
         "external-match-audit",
         help="Read-only census of external prediction associations under the contextual policy",
@@ -605,7 +611,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Register the integrity policy or run a read-only provider integrity assessment",
     )
     integrity.add_argument("action", choices=("register-policy", "assess", "trial"))
-    integrity.add_argument("--provider", default="openfootball", choices=("openfootball",))
+    integrity.add_argument(
+        "--provider", default="openfootball", choices=("openfootball", "soccervital")
+    )
     integrity.add_argument("--kind", choices=("FULL", "VERIFICATION"), default="FULL")
     integrity.add_argument("--basis", type=UUID, help="the FULL run a VERIFICATION re-derives")
     integrity.add_argument(
@@ -1741,15 +1749,19 @@ def _repair_coverage_gaps(
     connection: psycopg.Connection[Any], data_root: Path
 ) -> dict[str, object]:
     """Replay eligible held observations and discover unmatched external fixtures."""
-    from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
+    from football.product import competition_redirects
+    from football.product.external_match_recovery import recover
     from football.product.mapping_convergence import converge_all_providers
     from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
 
     sw_coverage_repair = repair_provider_coverage_gaps(
         connection, data_root, provider="soccerway", limit=25, budget_seconds=90
     )
+    aliases = _refresh_identity_aliases(connection)
     convergence = converge_all_providers(connection, data_root, limit=200)
-    external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
+    # Proven competition copies first, so recovery sees their fixtures as one competition.
+    redirects = competition_redirects.record_proven_copies(connection)
+    external_discovery = recover(connection, data_root, limit=200, budget=timedelta(minutes=10))
     fotmob_remediation: dict[str, object] = {}
     if os.environ.get("MATCHFORGE_FOTMOB_ENABLED", "false") == "true":
         from football.product.fotmob_details import (
@@ -1776,7 +1788,9 @@ def _repair_coverage_gaps(
     return {
         "soccerway_repair": sw_coverage_repair.get("soccerway_repair"),
         "soccerway_coverage_repair": sw_coverage_repair,
+        "identity_aliases": aliases,
         "mapping_convergence": convergence,
+        "competition_redirects": redirects,
         "external_discovery": external_discovery,
         "fotmob_remediation": fotmob_remediation,
     }
@@ -2059,6 +2073,8 @@ def _soccervital_sync_cmd(
     through_date = args.date or (today + timedelta(days=1))
     from_date = args.from_date or (args.date or (today - timedelta(days=1)))
     sync, client = _soccervital_sync(connection, args.data_root)
+    if args.mode == "post_match":
+        return run_post_match(sync, client)
     return sync_soccervital(
         sync,
         client,
@@ -2327,10 +2343,22 @@ def _run_competition_geography(args: argparse.Namespace) -> int:
     return 1 if result["invalid_snapshots"] else 0
 
 
+def _refresh_identity_aliases(connection: psycopg.Connection[Any]) -> dict[str, object]:
+    """Register the competition and team names current evidence proves. It runs in its own
+    transaction, so a failure changes nothing and never stops the caller."""
+    try:
+        return refresh_identity_aliases(connection)
+    except Exception as error:
+        return {"error": f"{type(error).__name__}: {error}"[:500]}
+
+
 def _converge_mappings(connection: psycopg.Connection[Any], data_root: Path) -> dict[str, object]:
     """Bind held natives of every provider to fixtures admitted since; never fails the sync."""
     try:
-        return converge_all_providers(connection, data_root)
+        return {
+            "identity_aliases": _refresh_identity_aliases(connection),
+            **converge_all_providers(connection, data_root),
+        }
     except Exception as error:
         connection.rollback()
         return {"error": f"{type(error).__name__}: {error}"[:500]}
@@ -2599,7 +2627,6 @@ _FULL_SYNC_STAGES = (
     ("EXTERNAL_PREDICTIONS", "External predictions"),
     ("INTERNAL_PREDICTIONS", "MatchForge predictions"),
     ("FOTMOB", "FotMob"),
-    ("OFFICIAL_SOURCES", "Official sources"),
 )
 
 
@@ -2707,7 +2734,6 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
             if results["external_predictions"] is not None
             else {}
         ),
-        "official_sources": results["official_sources"],
         "operational_providers": {
             provider.code: results[provider.code]
             for provider in full_sync_providers()
@@ -2853,22 +2879,6 @@ def _full_sync_steps(
         )
     )
     provider_step(last, "FOTMOB", tuple(item.name for item in steps))
-    # Declared last so that nothing waits for it: publishers can be slow, and their
-    # observations are staged, not read by the predictions above.
-    steps.append(
-        FullSyncStep(
-            "official_sources",
-            "Official sources",
-            "OFFICIAL_SOURCES",
-            lambda: sync_official_sources(
-                args.database_url,
-                args.data_root,
-                lambda phase: progress(f"Official sources: {phase}"),
-            ),
-            after=("mvp",),
-            last_succeeded_at=succeeded.get("official_sources"),
-        )
-    )
     return steps
 
 
@@ -3149,7 +3159,7 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
         if args.pending_only:
             if args.audit_only or args.date or args.from_date or args.source:
                 raise ValueError("queued settlement cannot be combined with audit or manual scope")
-            result = _run_queued_external_settlement(connection, requested_at)
+            result = _run_queued_external_settlement(connection, requested_at, args.data_root)
         elif args.audit_only:
             connection.read_only = True
             connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
@@ -3184,10 +3194,12 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
 
 
 def _run_queued_external_settlement(
-    connection: psycopg.Connection[Any], requested_at: datetime
+    connection: psycopg.Connection[Any], requested_at: datetime, data_root: Path
 ) -> dict[str, Any]:
+    """Settle queued predictions, then repair and rematch the ones still without a fixture."""
     from collections import Counter
 
+    from football.product.external_match_recovery import recover
     from football.product.external_prediction_recovery import settle_pending_predictions
 
     counts: Counter[str] = Counter()
@@ -3198,6 +3210,7 @@ def _run_queued_external_settlement(
             FROM football.external_prediction_refresh_work WHERE generation>completed_generation"""
         ).fetchone()
     assert pending is not None
+    recovery = recover(connection, data_root)
     return {
         "mode": "QUEUED",
         "examined": sum(counts.values()),
@@ -3206,6 +3219,7 @@ def _run_queued_external_settlement(
         "pending": pending[0],
         "oldest_pending_at": pending[1].isoformat() if pending[1] else None,
         "pending_with_failures": pending[2],
+        "match_recovery": recovery,
     }
 
 
@@ -3248,7 +3262,7 @@ def _run_result_quarantine(args: argparse.Namespace) -> int:
 def _run_provider_integrity(args: argparse.Namespace) -> int:
     """Assessments read product data and write only provider integrity rows."""
     from football.product.provider_integrity import openfootball as assessment
-    from football.product.provider_integrity import policies
+    from football.product.provider_integrity import policies, soccervital
 
     policy = policies.load_policy(args.policy)
     with psycopg.connect(args.database_url) as connection:
@@ -3262,7 +3276,11 @@ def _run_provider_integrity(args: argparse.Namespace) -> int:
         else:
             policy = policies.registered(connection, policy.version, expected=policy.sha256)
             connection.commit()
-            if args.action == "trial":
+            if args.provider == "soccervital":
+                if args.action != "assess" or args.kind != "FULL":
+                    raise SystemExit("SoccerVital has only a FULL assessment")
+                result = soccervital.assess(connection, policy=policy, actor=args.actor)
+            elif args.action == "trial":
                 if args.mirror is None:
                     raise SystemExit("trial requires --mirror")
                 result = assessment.trial(

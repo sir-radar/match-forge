@@ -6,7 +6,7 @@ import { parseAdminRivalryDetail, type RivalryStatus } from "@/lib/contracts";
 
 const HOW: Record<string, string> = {
   NAME_COUNTRY: "Name and country match", NAME_VARIANT_MEETING: "Name variant confirmed by a recorded match",
-  ADMIN: "Decided by the owner", DISCOVERY_SOURCE: "Team that nominated the candidate",
+  SAME_IDENTITY: "Same club as another linked team", ADMIN: "Decided by the owner", DISCOVERY_SOURCE: "Team that nominated the candidate",
 };
 const RIVALRY_STATUS_LABELS: Record<RivalryStatus, string> = { VERIFIED: "Verified", CANDIDATE: "Needs review", REJECTED: "Rejected", DISABLED: "Disabled" };
 

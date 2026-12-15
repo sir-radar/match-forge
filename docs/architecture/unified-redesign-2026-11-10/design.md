@@ -229,10 +229,11 @@ its first population.
   carried to the verified survivor and checked (`FINAL_RESULT_NOT_CARRIED`).
   Candidates proven to be two matches are dismissed. Everything else is
   `AWAITING_EVIDENCE` (rechecked by the daily run) or, for a reversed decision or
-  conflicting results, `OWNER_DECISION`. The R08 worker reassesses every candidate
-  day of the history once, then the days of the teams each batch merged, without
-  merging teams outside its backup-gated batches; candidate days include copies
-  whose both clubs are split. A disconnected team whose provider native moved to
+  conflicting results, `OWNER_DECISION`. The standing `duplicate-history-sweep`
+  operation (#1197) reassesses every candidate day of the history every 24 hours, and
+  the days of the teams each R08 batch merged as R08 hands them over, without merging
+  teams outside R08's backup-gated batches and whatever R08's own state; candidate days
+  include copies whose both clubs are split. A disconnected team whose provider native moved to
   another team is judged by native continuity even when a held name or schedule pair
   names it (`NATIVE_CONTINUITY_PRECEDENCE_V1`, unless a pair records a score or side
   conflict). A reserve side listed under its own name without a marker (`RESERVE_ALIAS_V1`)
@@ -266,6 +267,36 @@ its first population.
   split-team checks. The duplicate rules and `product_fixture_successor_chain` apply the
   same terms. Such a copy is also not a `SAME_DAY_IN_DIFFERENT_COMPETITIONS` conflict
   for a team merge; another opponent, side, kickoff or final score still is.
+- **Survivor of a duplicate** (#1184). Published predictions follow only a verified
+  fixture, so an unverified copy never survives over a verified one that holds them,
+  even when only the unverified copy has a match-history row: that row is not a model
+  input. Consolidation then admits the verified copy's own final to history.
+- **Failure isolation** (#1194). Every Resolve Duplicates stage (orphans, same day,
+  cross kickoff, candidates, team prerequisites, reschedules, retained scores) writes each
+  pair in its own transaction; `pair_failures.contain` rolls back only the pair that
+  failed, classifies it (`PERMISSION_REFUSED` with the provider and level,
+  `DATABASE_REJECTED`, `EVIDENCE_CONFLICT`, `INELIGIBLE`, `UNEXPECTED`) in `failures`, and
+  the day continues; a stage whose scan fails is recorded the same way and the other
+  stages still run. A lost connection is never contained. Nothing is forced: a held pair
+  resolves on a later run, and the history sweep registers it as `FAILED` with its
+  failure so a run after the provider's access returns can retry it. A failed pair never
+  drops out of view: its day is reassessed on every sweep even when discovery no longer
+  names it, its first and last failure and attempts are kept, and it leaves
+  `duplicate-unresolved.json` only when a complete reassessment no longer lists it and
+  its copies are no longer both served (otherwise it stays, marked `unconfirmed_since`).
+  A day that failed, or whose stage failed, keeps its earlier entries and stays in
+  `failed_days` until a later run completes it.
+  Admin shows each sweep's own report (`duplicate_sweep.summary`, #1199), never a
+  running total: days discovered, swept, left and failed; pairs resolved and dismissed
+  in this sweep; pairs held now (awaiting evidence, owner decision, failed, refused by
+  provider permission by provider, unconfirmed) with their reasons; pairs held since an
+  earlier sweep; and pairs a reversed or superseded decision left served twice again.
+  A pair refused by provider permission is retried as soon as access returns (#1201):
+  at every check (at most 15 minutes apart) the sweep reads `provider_permission` for
+  each refused pair's provider and operation, and requeues its day when the level is now
+  above the one refused. It retries once per provider decision (`control_seq`), so a pair
+  refused again waits for the next decision; the retry is an ordinary run under the same
+  database guards, never a bypass.
 
 ### Provider control and integrity (R14–R16, G4)
 

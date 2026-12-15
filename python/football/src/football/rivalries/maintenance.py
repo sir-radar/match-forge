@@ -2,9 +2,10 @@
 
 Order: import the registry file; weekly, discover candidates and verify those
 that meet the verification rule; link teams (exact names, then name variants
-proven by a recorded meeting) and rebuild review suggestions; rerun the
-forecast-error study when enough new evidence exists. Each step commits on its
-own so an outage in one never undoes another. Every step is idempotent.
+proven by a recorded meeting, then every other identity of a linked club) and
+rebuild review suggestions; rerun the forecast-error study when enough new
+evidence exists. Each step commits on its own so an outage in one never undoes
+another. Every step is idempotent.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from football.rivalries.discovery import (
     store_candidates,
     venue_candidates,
 )
+from football.rivalries.identity import link_same_identities
 from football.rivalries.linking import link_by_meetings
 from football.rivalries.registry import import_registry, load_registry
 from football.rivalries.study import run_if_due
@@ -61,6 +63,8 @@ def run_maintenance(
         result["bindings"] = refresh_bindings(connection, ACTOR).as_dict()
     with connection.transaction():
         result["linking"] = link_by_meetings(connection, ACTOR).as_dict()
+    with connection.transaction():
+        result["identities"] = link_same_identities(connection, ACTOR).as_dict()
     with connection.transaction():
         result["study"] = run_if_due(connection, ACTOR)
     return result

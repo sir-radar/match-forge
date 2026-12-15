@@ -12,13 +12,14 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.identity.names import normalize_team_name
 from football.product.competition_geography import (
     canonical_geographic_scope,
     db_geographic_scope,
     normalize_geography,
 )
 from football.product.competition_identity import normalize_canonical_competition
-from football.product.domain import normalize_team_name, sha256_json, stable_id
+from football.product.domain import sha256_json, stable_id
 from football.product.fixture_deletion import deleted_fixture
 from football.product.historical_manifest import verify_manifest
 from football.product.identity_admission import verify_source_identifier

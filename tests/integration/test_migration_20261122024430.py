@@ -627,9 +627,17 @@ def test_archived_independent_schedule_proof_allows_official_recovery(
         round_name="Regular Season - 12",
     )
     _scope(connection, fixture)
+    # No observation the live path admits: API-Football records its own observation
+    # since #1118, but only explicit_crosswalk or manual mappings corroborate there,
+    # so the archived schedule is the only proof.
     assert connection.execute(
-        """SELECT count(*) FROM football.product_provider_fixture_observations
-             WHERE canonical_fixture_id=%s""",
+        """SELECT count(*) FROM football.product_provider_fixture_observations o
+             JOIN football.providers p ON p.code=o.provider_code
+             JOIN football.match_provider_mappings m
+               ON (m.match_id,m.provider_id,m.provider_match_id)
+                 =(o.canonical_fixture_id,p.id,o.provider_match_id)
+            WHERE o.canonical_fixture_id=%s
+              AND m.mapping_method IN ('explicit_crosswalk','manual')""",
         (fixture,),
     ).fetchone() == (0,)
     kickoff = OPERATIONAL_KICKOFF
@@ -676,6 +684,7 @@ def test_archived_independent_schedule_proof_allows_official_recovery(
         (fixture,),
     ).fetchone()
     assert proof and len(proof[0]["corroborating_schedule_sha256"]) == 64
+    assert "corroborating_observation_id" not in proof[0]
     assert _sync(connection, tmp_path, official)["official_results"]["applied"] == 0
 
 

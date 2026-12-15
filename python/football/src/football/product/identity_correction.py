@@ -16,13 +16,15 @@ from jsonschema import ValidationError
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.identity.names import normalize_team_name
 from football.product.competition_geography import country_name
-from football.product.domain import normalize_team_name, sha256_json
+from football.product.domain import sha256_json
 from football.product.identity_admission import (
     RetainedIdentityVerifier,
     _objects,
     classify_mapping,
     mapping_rows,
+    origin_country,
     verify_source_identifier,
 )
 from football.product.identity_trust import (
@@ -289,9 +291,10 @@ def _support_context(
         target["provider_team_id"],
     ):
         raise ValueError("supporting home/away provider ID conflicts with the target")
+    origin = origin_country(connection, "team", "t")
     mapping = connection.execute(
-        """SELECT m.id,m.team_id,p.code,m.provider_team_id,m.mapping_method,
-                  m.mapping_confidence,t.country,m.source_snapshot_id,s.acquired_at
+        f"""SELECT m.id,m.team_id,p.code,m.provider_team_id,m.mapping_method,
+                  m.mapping_confidence,{origin},m.source_snapshot_id,s.acquired_at
            FROM football.team_provider_mappings m
            JOIN football.providers p ON p.id=m.provider_id
            JOIN football.product_teams t ON t.team_id=m.team_id

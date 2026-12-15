@@ -120,6 +120,41 @@ func (m *releaseOperationMeasurements) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ReleaseDuplicateSweep projects only the report of the duplicate-history-sweep
+// operation: its counts and reasons, never fixture IDs or failure messages.
+type ReleaseDuplicateSweep struct {
+	Summary *ReleaseDuplicateSweepSummary `json:"summary,omitempty"`
+}
+
+// ReleaseDuplicateSweepSummary is one sweep's numbers, never added up across
+// sweeps: days and resolutions of this sweep, and the register as it stands.
+type ReleaseDuplicateSweepSummary struct {
+	StartedAt   *string `json:"started_at"`
+	CompletedAt *string `json:"completed_at"`
+	NextSweepAt *string `json:"next_sweep_at"`
+	Days        struct {
+		Discovered int `json:"discovered"`
+		Scheduled  int `json:"scheduled"`
+		Done       int `json:"done"`
+		Left       int `json:"left"`
+		Failed     int `json:"failed"`
+	} `json:"days"`
+	Pairs struct {
+		Resolved          int  `json:"resolved"`
+		Dismissed         int  `json:"dismissed"`
+		AwaitingEvidence  int  `json:"awaiting_evidence"`
+		OwnerDecision     int  `json:"owner_decision"`
+		Failed            int  `json:"failed"`
+		PermissionRefused int  `json:"permission_refused"`
+		Unconfirmed       int  `json:"unconfirmed"`
+		Recurring         int  `json:"recurring"`
+		Recreated         *int `json:"recreated"`
+	} `json:"pairs"`
+	Reasons            map[string]int `json:"reasons"`
+	PermissionRefusals map[string]int `json:"permission_refusals"`
+	FailureClasses     map[string]int `json:"failure_classes"`
+}
+
 type ReleaseOperationExecutor struct {
 	BackendPID  int    `json:"backend_pid"`
 	Application string `json:"application"`
@@ -176,7 +211,9 @@ type ReleaseOperationProgress struct {
 	IssueReportError string                                 `json:"issue_report_error,omitempty"`
 	// ObservationError is the last failed read while following a live job.
 	ObservationError string `json:"observation_error,omitempty"`
-	Backup           *struct {
+	// DuplicateSweep carries the duplicate history sweep's latest report (#1197).
+	DuplicateSweep *ReleaseDuplicateSweep `json:"duplicate_sweep,omitempty"`
+	Backup         *struct {
 		SnapshotID string `json:"snapshot_id"`
 		SHA256     string `json:"sha256"`
 		VerifiedAt string `json:"verified_at"`

@@ -173,6 +173,9 @@ class FakeBuilder:
         return release
 
 
+OPERATING_CLUSTER = "7679328148388241450"
+
+
 class FakeDatabase:
     def __init__(self) -> None:
         self.versions: list[int] = []
@@ -185,9 +188,19 @@ class FakeDatabase:
         self.grant_drift: dict[str, Any] = {}
         self.grant_releases: list[str] = []
         self.problems: list[str] = []
+        self.identifiers = {"read": OPERATING_CLUSTER, "migration": OPERATING_CLUSTER}
+        self.holders: list[str] = []
+        self.holder_queries: list[list[str] | None] = []
 
     def applied(self) -> list[int]:
         return sorted(self.versions)
+
+    def system_identifiers(self) -> dict[str, str]:
+        return dict(self.identifiers)
+
+    def lock_holders(self, tables: list[str] | None) -> list[str]:
+        self.holder_queries.append(tables)
+        return list(self.holders)
 
     def busy(self) -> bool:
         if self.api_writes and self.services is not None and self.services.serving["api"]:
@@ -322,6 +335,7 @@ class Harness:
             services={"api": {}, "web": {}},
             verify_timeout_seconds=0,
             retry_seconds=60,
+            database_system_identifier=OPERATING_CLUSTER,
         )
         mirror = self.config.state_dir / "mirror.git"
         self.now = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
@@ -1248,6 +1262,52 @@ def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None
     assert harness.record(sha)["state"] == "SUCCEEDED"
     assert harness.backups.maintained[-1] is True
     assert harness.state()["backups"]["activity"] == "IDLE"
+
+
+def test_the_pitr_archive_informs_releases_but_never_replaces_their_backup(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Enabled, healthy or not, the release's own backup is still taken; only critical
+    recovery storage makes a migration wait, and never a code-only release."""
+    policy = Path("infrastructure/pitr/storage-policy.example.json").resolve()
+    off = launchd_jobs(harness.config, tmp_path / "agent.json")
+    assert not [name for name in off if name.startswith("pitr")]
+    harness.config = replace(
+        harness.config, pitr={"enabled": True, "policy": str(policy), "database_user": "football"}
+    )
+    jobs = launchd_jobs(harness.config, tmp_path / "agent.json")
+    assert jobs["pitr-monitor"]["StartInterval"] == 60
+    assert jobs["pitr-maintain"]["ProgramArguments"][-2:] == [
+        "maintain",
+        str(tmp_path / "agent.json"),
+    ]
+    status = harness.config.state_dir / "pitr" / "status.json"
+    status.parent.mkdir(parents=True)
+
+    def publish(*alerts: dict[str, str]) -> None:
+        # Cycles advance this clock by a minute; the reading stays fresh for both.
+        status.write_text(
+            json.dumps({"observed_at": harness.now.isoformat(), "alerts": list(alerts)})
+        )
+
+    full = {"code": "STORAGE_CRITICAL", "level": "CRITICAL", "detail": "The volume is 90% used."}
+    publish(full)
+    migration = harness.merge({"infrastructure/migrations/20261210010000_add_col.sql": ADDITIVE})
+    state = harness.cycle()
+    assert state["running"]["sha"] == harness.origin.baseline
+    assert "Recovery storage is critical" in harness.record(migration)["blocked_reason"]
+    assert harness.backups.created == [] and "STORAGE_CRITICAL" in state["backups"]["message"]
+
+    harness.now += timedelta(hours=1)
+    publish()
+    assert harness.cycle()["running"]["sha"] == migration
+    assert [sha for sha, _ in harness.backups.created] == [migration]
+    decision = harness.record(migration)["backup_decision"]["pitr"]
+    assert decision["would_cover"] is True and decision["relied_on"] is False
+
+    publish(full)
+    code = harness.merge({"docs/example.md": "# Example\n"})
+    assert harness.cycle()["running"]["sha"] == code
 
 
 def test_launchd_setup_refuses_privacy_protected_folders(harness: Harness, tmp_path: Path) -> None:
@@ -2525,6 +2585,30 @@ def test_targets_the_database_cannot_confirm_escalate_to_a_full_backup(harness: 
     assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
 
 
+def test_a_failed_targeted_rehearsal_escalates_and_a_failed_full_backup_blocks(
+    harness: Harness,
+) -> None:
+    from scripts.release_agent import IncompleteTargets
+
+    def rehearsal_fails(*_: Any, **__: Any) -> dict[str, Any]:
+        raise IncompleteTargets(
+            "The targeted backup did not pass its restore rehearsal: Restored rows differ."
+        )
+
+    harness.backups.create_targeted = rehearsal_fails  # type: ignore[attr-defined]
+    harness.backups.recent_verified_point = lambda **_: None  # type: ignore[attr-defined]
+    harness.backups.available = False
+    sql = declared_migration("DATA_MUTATION", "UPDATE football.fixtures SET status = 'FT';")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_fix.sql": sql})
+    harness.cycle()
+    record = harness.record(sha)
+    decision = record["backup_decision"]
+    assert decision["escalated"] and "restore rehearsal" in decision["escalation_reason"]
+    assert record["state"] == "BLOCKED" and record["gates"]["backup"] == "BLOCKED"
+    assert harness.database.versions == [] and harness.state()["running"]["sha"] != sha
+    assert harness.backups.created == []
+
+
 def test_an_analysis_from_an_older_agent_cannot_select_a_targeted_backup() -> None:
     decision = Agent.classify_backup_decision(
         {
@@ -2690,6 +2774,137 @@ def test_maintain_artifacts_prunes_unreferenced_and_preserves_rollback(harness: 
     assert not abandoned_staging.exists()
 
 
+def test_maintain_release_dirs_keeps_protected_newest_and_young(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from scripts import release_agent as module
+    from scripts.release_agent import point_symlink
+
+    agent = harness.agent()
+    agent.state = agent.load()
+    root = harness.config.releases_root
+    now = agent.clock().timestamp()
+    old = now - 10 * 86400
+
+    def release(index: int, mtime: float) -> str:
+        sha = f"{index:040x}"
+        directory = root / sha
+        (directory / "web").mkdir(parents=True)
+        (directory / "web" / "file.txt").write_text(sha)
+        os.utime(directory, (mtime, mtime))
+        return sha
+
+    current, previous, running_job, pending, ops_open = (release(i, old) for i in range(1, 6))
+    point_symlink(root / "current", root / current)
+    point_symlink(root / "previous", root / previous)
+    agent.state["running"] = {"sha": current}
+    pending_record = agent.new_record(pending) | {"state": "PREPARING"}
+    ops_record = agent.new_record(ops_open) | {"state": "SUCCEEDED", "operation_ids": ["op"]}
+    agent.state["releases"] = [pending_record, ops_record]
+    # Directories the harness already prepared stay out of the count.
+    existing = {path.name for path in root.iterdir() if module.SHA.fullmatch(path.name)}
+    monkeypatch.setattr(agent, "live_release_shas", lambda: {running_job} | existing)
+    monkeypatch.setattr(module, "RELEASE_DIR_KEEP", 2)
+    # Unprotected: two newest kept by count, one young kept by age, three old removed.
+    newest = [release(10 + i, old + 1000 - i) for i in range(2)]
+    young = release(20, now - 3600)
+    stale = [release(30 + i, old - i) for i in range(3)]
+    leftover = root / ".pruning-release-abandoned"
+    leftover.mkdir()
+    (root / ".superseded").mkdir()
+
+    assert agent.maintain_release_dirs(idle=False) == {}
+    assert all((root / sha).exists() for sha in stale)
+
+    summary = agent.maintain_release_dirs(idle=True)
+    # The young directory is among the newest by mtime, so only one old one is kept by count.
+    kept = {current, previous, running_job, pending, ops_open, young, newest[0]}
+    assert [sha for sha in kept if not (root / sha).is_dir()] == []
+    assert not any((root / sha).exists() for sha in stale)
+    assert not (root / newest[1]).exists()
+    assert not leftover.exists()
+    assert (root / ".superseded").is_dir()
+    assert summary["removed_count"] == 4
+    assert summary["freed_bytes"] > 0
+    assert (root / "current").resolve() == root / current
+
+
+def _stale_release_dirs(harness: Harness, count: int) -> list[str]:
+    import os
+
+    root = harness.config.releases_root
+    old = harness.agent().clock().timestamp() - 10 * 86400
+    shas = []
+    for index in range(count):
+        sha = f"{0xABC000 + index:040x}"
+        (root / sha / "web").mkdir(parents=True)
+        (root / sha / "web" / "file.txt").write_text(sha)
+        os.utime(root / sha, (old - index, old - index))
+        shas.append(sha)
+    return shas
+
+
+def test_release_dir_pruning_stops_at_budget_and_resumes(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_agent as module
+
+    agent = harness.agent()
+    agent.state = agent.load()
+    root = harness.config.releases_root
+    monkeypatch.setattr(module, "RELEASE_DIR_KEEP", 0)
+    monkeypatch.setattr(module, "RELEASE_DIR_PRUNE_BUDGET", module.timedelta(0))
+    stale = _stale_release_dirs(harness, 3)
+    leftover = root / ".pruning-release-interrupted"
+    leftover.mkdir()
+
+    summary = agent.maintain_release_dirs(idle=True)
+    # The interrupted removal finishes first; the rest waits for later cycles.
+    assert not leftover.exists()
+    assert all((root / sha).is_dir() for sha in stale)
+    assert summary["stopped"] == "BUDGET"
+    assert summary["deferred_count"] == 3
+
+    for _ in stale:
+        summary = agent.maintain_release_dirs(idle=True)
+    assert not any((root / sha).exists() for sha in stale)
+    assert summary["stopped"] is None
+    assert summary["deferred_count"] == 0
+
+
+def test_release_dir_pruning_yields_to_waiting_merge(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_agent as module
+
+    harness.cycle()
+    agent = harness.agent()
+    agent.state = agent.load()
+    root = harness.config.releases_root
+    monkeypatch.setattr(module, "RELEASE_DIR_KEEP", 0)
+    monkeypatch.setattr(module, "RELEASE_DIR_MERGE_CHECK_SECONDS", 0.0)
+    stale = _stale_release_dirs(harness, 3)
+    assert not harness.git.new_merge_waiting()
+
+    # A merge lands on the remote after this cycle fetched the branch.
+    harness.origin.merge({"go/waiting.go": "package x\n"})
+    assert harness.git.new_merge_waiting()
+    summary = agent.maintain_release_dirs(idle=True)
+    assert summary["stopped"] == "DEPLOYMENT_WAITING"
+    assert summary["removed_count"] == 1
+    assert sum((root / sha).is_dir() for sha in stale) == 2
+
+    collected: list[bool] = []
+    monkeypatch.setattr(agent, "maintain_artifacts", lambda idle: collected.append(idle))
+    monkeypatch.setattr(agent, "process_releases", lambda: False)
+    monkeypatch.setattr(agent, "open_records", lambda: [])
+    assert agent.cycle() == "OK"
+    # Later maintenance waits too, so the next cycle deploys the merge first.
+    assert collected == []
+
+
 def test_idle_maintenance_skips_redundant_state_saves(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2732,3 +2947,170 @@ def test_step_deploy_restarts_multiple_services_concurrently(harness: Harness) -
     record = harness.record(sha)
     assert record["state"] == "SUCCEEDED"
     assert set(restarted) == {"api", "web"}
+
+
+MIGRATION = {"infrastructure/migrations/202611200100_example.sql": ADDITIVE}
+
+
+@pytest.mark.parametrize(
+    ("identifiers", "configured", "reason"),
+    [
+        ({"read": OPERATING_CLUSTER, "migration": "7718750379369582633"}, True, "migration"),
+        ({"read": "7718750379369582633", "migration": OPERATING_CLUSTER}, True, "read"),
+        ({"read": OPERATING_CLUSTER, "migration": OPERATING_CLUSTER}, False, "not configured"),
+    ],
+)
+def test_wrong_or_unconfigured_cluster_blocks_backup_and_migration(
+    harness: Harness, identifiers: dict[str, str], configured: bool, reason: str
+) -> None:
+    harness.database.identifiers = identifiers
+    if not configured:
+        harness.config = replace(harness.config, database_system_identifier=None)
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and reason in record["blocked_reason"]
+    assert "Nothing was backed up" in record["blocked_reason"]
+    assert harness.backups.created == [] and harness.database.versions == []
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+
+def test_cluster_changed_after_backup_blocks_before_the_api_stops(harness: Harness) -> None:
+    calls = 0
+    good = dict(harness.database.identifiers)
+
+    def identifiers() -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        return good if calls == 1 else {**good, "migration": "7718750379369582633"}
+
+    harness.database.system_identifiers = identifiers  # type: ignore[method-assign]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "Nothing was migrated" in record["blocked_reason"]
+    assert harness.backups.created and harness.database.versions == []
+    assert not record.get("deployment_started_at")
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+
+def test_lock_holders_block_the_migration_and_restore_the_serving_api(harness: Harness) -> None:
+    harness.database.holders = [
+        "pid 7 (worker, active, transaction 900 s) holds AccessShareLock on football.example"
+    ]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    assert (
+        "would wait for locks" in record["blocked_reason"] and "pid 7" in record["blocked_reason"]
+    )
+    assert harness.database.versions == [] and not record.get("deployment_started_at")
+    assert harness.services.serving["api"] == harness.origin.baseline
+    # A table the migration creates is not a target; idle transactions still count.
+    assert harness.database.holder_queries[0] == []
+    harness.database.holders = []
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.database.versions == [202611200100]
+
+
+def test_a_running_dump_blocks_the_migration_without_pausing_the_api(harness: Harness) -> None:
+    harness.database.holders = ["pid 8 (pg_dump, active, transaction 900 s)"]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "database dump" in record["blocked_reason"]
+    assert "WRITERS_PAUSED" not in [event["event"] for event in record["events"]]
+    assert harness.database.versions == []
+
+
+def test_migration_connection_carries_lock_and_statement_timeouts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from psycopg.conninfo import conninfo_to_dict
+
+    seen: list[list[str]] = []
+
+    def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        raise subprocess.CalledProcessError(
+            1, command, stderr="ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"
+        )
+
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", run)
+    database = PostgresDatabase({"DATABASE_URL": "postgresql://m@db/football"}, tmp_path, 900, 7)
+    from scripts.release_agent import Fail
+
+    with pytest.raises(Fail, match="waiting 7 s for a lock; Goose rolled that file back"):
+        database.migrate(tmp_path)
+    options = conninfo_to_dict(seen[0][4])["options"]
+    assert options == "-c statement_timeout=900000 -c lock_timeout=7000"
+
+
+def test_config_takes_the_operating_cluster_from_the_reviewed_pin(tmp_path: Path) -> None:
+    path = tmp_path / "agent.json"
+    settings = {
+        "repository": "o/r",
+        "remote_url": "unused",
+        "workspace": str(tmp_path / "w"),
+        "releases_root": str(tmp_path / "r"),
+        "runtime_env": str(tmp_path / "runtime.env"),
+        "services": {"api": {}, "web": {}},
+        "database_system_identifier": "1",
+    }
+    path.write_text(json.dumps(settings))
+    path.chmod(0o600)
+    config = Config.load(path)
+    assert config.database_system_identifier == OPERATING_CLUSTER
+    assert config.migration_lock_timeout_seconds == 10
+
+
+def test_a_verified_physical_point_is_the_release_point(harness: Harness) -> None:
+    calls: list[list[str]] = []
+
+    def physical(record: dict[str, Any], migrations: list[Path], progress: Any) -> Any:
+        calls.append([p.name for p in migrations])
+        return {
+            "snapshot_id": "phys1",
+            "format": "PHYSICAL_TAR",
+            "restore_rehearsal": {
+                "status": "PASS",
+                "method": "PHYSICAL_RESTORE",
+                "migrations": None,
+            },
+        }, "ok"
+
+    harness.backups.physical_release_point = physical  # type: ignore[attr-defined]
+    sql = declared_migration("DATA_MUTATION", "SELECT football.refresh_all();")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.record(sha)["backup_decision"]["method"] == "PHYSICAL_VERIFIED_RESTORE"
+    assert harness.backups.created == []  # no logical point was needed
+    assert calls == [["20261210020000_refresh.sql"]]  # migrations rehearsed on the clone
+
+
+def test_a_failed_physical_point_falls_back_to_the_logical_point(harness: Harness) -> None:
+    def physical(*_: Any) -> Any:
+        return None, "Physical point failed (ReplicaError: Standby replayed 0/1 but not 0/2)."
+
+    harness.backups.physical_release_point = physical  # type: ignore[attr-defined]
+    sql = declared_migration("DATA_MUTATION", "SELECT football.refresh_all();")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert record["backup_decision"]["method"] == "FULL_VERIFIED_RESTORE"
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+    fallback = [e for e in record["events"] if e["event"] == "BACKUP_FALLBACK"]
+    assert fallback and "Taking the logical point" in fallback[0]["detail"]
+
+
+def test_physical_points_switched_off_leave_the_logical_gate_silent(harness: Harness) -> None:
+    harness.backups.physical_release_point = (  # type: ignore[attr-defined]
+        lambda *_: (None, "Physical release points are off.")
+    )
+    sql = declared_migration("DATA_MUTATION", "SELECT football.refresh_all();")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+    assert not [e for e in record["events"] if e["event"] == "BACKUP_FALLBACK"]

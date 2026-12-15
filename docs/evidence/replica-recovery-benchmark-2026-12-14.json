@@ -1,0 +1,600 @@
+{
+  "schema": "ReplicaRecoveryInvestigationEvidenceV1",
+  "task": 1258,
+  "observed_at": "2026-12-14T00:07:28Z",
+  "production_read_only": {
+    "method": "make operating-sql (read-only role), docker inspect, release-agent state.json and ledger.jsonl",
+    "postgres_version": "PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2) aarch64",
+    "container": "football-forecasting-postgres-1",
+    "image": "postgres:18.6-bookworm",
+    "volume": {
+      "name": "football-forecasting_postgres-data",
+      "mount": "/var/lib/postgresql",
+      "bytes_docker_system_df": "30.03GB"
+    },
+    "system_identifier": "7679328148388241450",
+    "postmaster_start": "2026-12-13T11:19:49Z",
+    "cluster_bytes": 28393441929,
+    "database_bytes": {
+      "football": 25408009919,
+      "football_phase3a_serie_a_20260922": 1730246335,
+      "football_liga_f_recovery_20260910": 1073051327,
+      "football_v4_access_r04_20261102": 158668479
+    },
+    "tablespaces": [
+      "pg_default",
+      "pg_global"
+    ],
+    "settings": {
+      "wal_level": "replica",
+      "archive_mode": "off",
+      "archive_command": "(disabled)",
+      "archive_timeout": "0s",
+      "max_wal_senders": 10,
+      "max_replication_slots": 10,
+      "hot_standby": "on",
+      "wal_keep_size": "0MB",
+      "max_slot_wal_keep_size": "-1",
+      "summarize_wal": "off",
+      "wal_compression": "off",
+      "wal_log_hints": "off",
+      "data_checksums": "on",
+      "full_page_writes": "on",
+      "max_wal_size": "1024MB",
+      "min_wal_size": "80MB",
+      "checkpoint_timeout": "300s",
+      "shared_buffers": "163848kB",
+      "synchronous_commit": "on",
+      "synchronous_standby_names": "",
+      "max_connections": 100,
+      "wal_segment_size": 16777216
+    },
+    "replication_slots": 0,
+    "replicas": 0,
+    "archiver": {
+      "archived_count": 0,
+      "failed_count": 0,
+      "stats_reset": "2026-11-22T00:28:26Z"
+    },
+    "wal": {
+      "wal_bytes": 276990034899,
+      "since": "2026-11-22T00:28:26Z",
+      "until": "2026-12-14T00:07:28Z",
+      "mean_bytes_per_day": 12599046391,
+      "current_lsn": "16A/AA3FEB58"
+    },
+    "storage": {
+      "docker_volume_filesystem": "btrfs",
+      "device": "/dev/vdb1",
+      "size": "434G",
+      "used": "33G",
+      "available": "401G",
+      "docker_storage_driver": "overlayfs",
+      "vm": "OrbStack, kernel 7.2.12-orbstack, 4 vCPU, 3 GiB",
+      "host_disk": "internal APFS SSD 926 GiB, 459 GiB used, 422 GiB free",
+      "host": "8 CPUs, 16 GB",
+      "btrfs_subvolume_snapshot": "NOT_TESTED: needs privileged access to the VM, declined",
+      "external_volumes_mounted": []
+    },
+    "release_backups": {
+      "destination": "internal-ssd LOCAL_REPOSITORY, 21 points, 19979960320 bytes of 64424509440 allowed",
+      "protects_against": [
+        "DATABASE_CORRUPTION",
+        "OPERATIONAL_MISTAKE"
+      ],
+      "does_not_protect_against": [
+        "DISK_FAILURE",
+        "DEVICE_LOSS"
+      ],
+      "ntc_copy": "DISCONNECTED, copy PENDING",
+      "release_history_since_2026_11_22": {
+        "releases": 108,
+        "NONE": 73,
+        "ROUTINE_PROTECTION_VERIFIED": 13,
+        "REUSED_RECENT_POINT": 1,
+        "TARGETED_TABLE_BACKUP": 3,
+        "FULL_VERIFIED_CHECKSUM": 1,
+        "FULL_VERIFIED_RESTORE": 6,
+        "unclassified_older": 11
+      },
+      "measured_gates": [
+        {
+          "release": "r20261212T085924-aa179185",
+          "method": "FULL_VERIFIED_CHECKSUM",
+          "bytes": 66364263454,
+          "phases_seconds": {
+            "CLEANUP": 7.5,
+            "DUMP_AND_UPLOAD": 1160.7,
+            "CHECKSUM_READ": 303.5
+          }
+        },
+        {
+          "release": "r20261213T113226-820eb041",
+          "method": "FULL_VERIFIED_RESTORE",
+          "bytes": 70646047875,
+          "phases_seconds": {
+            "CLEANUP": 15.0,
+            "DUMP_AND_UPLOAD": 1339.3,
+            "STAGE_AND_CHECKSUM": 777.0,
+            "ARCHIVE_LIST": 3.1,
+            "RESTORE_REHEARSAL": 4383.9
+          },
+          "restore_phases_seconds": {
+            "rows": 669.7,
+            "split_rows": 3174.5,
+            "indexes_and_constraints": 500.9
+          }
+        },
+        {
+          "release": "r20261213T140117-462e2441",
+          "method": "FULL_VERIFIED_RESTORE",
+          "bytes": 70937936300,
+          "phases_seconds": {
+            "CLEANUP": 4.1,
+            "DUMP_AND_UPLOAD": 950.0,
+            "STAGE_AND_CHECKSUM": 294.8,
+            "ARCHIVE_LIST": 1.6,
+            "RESTORE_REHEARSAL": 2440.8
+          },
+          "restore_phases_seconds": {
+            "rows": 418.2,
+            "split_rows": 1674.6,
+            "indexes_and_constraints": 326.9
+          }
+        },
+        {
+          "release": "r20261213T233808-ee207a8b",
+          "method": "FULL_VERIFIED_RESTORE",
+          "bytes": 72543704944,
+          "phases_seconds": {
+            "CLEANUP": 3.0,
+            "DUMP_AND_UPLOAD": 1867.6,
+            "STAGE_AND_CHECKSUM": 456.0,
+            "ARCHIVE_LIST": 1.1,
+            "RESTORE_REHEARSAL": 2689.6
+          },
+          "restore_phases_seconds": {
+            "rows": 419.0,
+            "split_rows": 1771.1,
+            "indexes_and_constraints": 415.7
+          },
+          "gate_started": "2026-12-13T23:43:46Z",
+          "gate_finished": "2026-12-14T01:07:21Z",
+          "note": "disposable smoke tests for this investigation overlapped about 30 minutes of the dump and staging"
+        },
+        {
+          "release": "r20261212T233335-9064e81a",
+          "method": "TARGETED_TABLE_BACKUP",
+          "bytes": 16354,
+          "phases_seconds": {
+            "CLEANUP": 2.5,
+            "DUMP_AND_UPLOAD": 2.8,
+            "CHECKSUM_READ": 3.3
+          }
+        }
+      ],
+      "lock_contention_2026_12_13": {
+        "lock": "release-backups",
+        "holder_acquired_at": "2026-12-13T22:55:59Z",
+        "holder": "operation recovery point",
+        "blocked_releases": [
+          "r20261213T231901-c2d885d7",
+          "r20261213T233633-4e147b6c",
+          "r20261213T233808-ee207a8b"
+        ],
+        "first_block": "2026-12-13T23:21:03Z",
+        "own_backup_started": "2026-12-13T23:43:46Z",
+        "classification": "VERIFIED_RESTORE: migration line 130 is a DO block whose effect cannot be established"
+      }
+    }
+  },
+  "benchmark": {
+    "environment": "Disposable mfbench-* containers, image matchforge-pitr:18.6-2.60.0 (PostgreSQL 18.6), internal-only Docker network or --network none, 640 MiB memory limit each, same OrbStack VM and btrfs filesystem as production, run while the production release dump was running",
+    "workload": "pgbench -N, 2 clients, rate-limited",
+    "limitations": "pgbench schema, not MatchForge's; linear projection by bytes; CPU contention with production; small database caches better than 28 GB",
+    "results": {
+      "load_seconds": 32.8,
+      "scale": 200.0,
+      "db_bytes": 3144021695.0,
+      "cluster_bytes": 3159464669.0,
+      "logical_dump_seconds": 17.3,
+      "dump_bytes": 2078132323.0,
+      "logical_restore_seconds": 102.4,
+      "basebackup_seconds": 43.1,
+      "standby_bytes": 3176830751.0,
+      "standby_in_recovery": "t",
+      "standby_sysid": 7.71896012943908e+18,
+      "primary_sysid": 7.71896012943908e+18,
+      "standby_stats": "mfbench-primary cpu=66.61% mem=146.9MiB / 640MiB mfbench-standby cpu=49.59% mem=145.9MiB / 640MiB",
+      "lag_seconds_median": 0.009,
+      "lag_seconds_max": 0.07,
+      "lag_bytes_median": 31784.0,
+      "lag_bytes_max": 127608.0,
+      "bench_wal_bytes_per_min_under_load": 33397774.0,
+      "snapA_stop_seconds": 0.5,
+      "snapA_reflink_copy_seconds": 1.3,
+      "snapA_total_with_restart_seconds": 25.7,
+      "snapA_fs_used_delta_bytes": -21348352.0,
+      "slot_retained_bytes_after_60s_down": 220975424.0,
+      "catchup_seconds_after_60s_down": 41.7,
+      "snapB_online_seconds": 7.2,
+      "standby_kept_running": "t",
+      "snapa_verify_ready_seconds": 33.7,
+      "snapa_verify": "true,20000000,7718960129439080496",
+      "snapb_verify_ready_seconds": 43.4,
+      "snapb_verify": "true,20000000,7718960129439080496",
+      "restic_first_physical_seconds": 72.3,
+      "repo_bytes": 198701056.0,
+      "restic_second_physical_seconds": 103.8,
+      "repo_bytes_after_second": 402395136.0,
+      "restic_check_read_data_seconds": 7.0,
+      "result": "PASS",
+      "restic_restore_physical_seconds": 19.6,
+      "restic_restored_boot_seconds": 39.2,
+      "rows": 20000000.0,
+      "amcheck": "FAIL_OR_UNAVAILABLE",
+      "seconds": 37.9,
+      "pitr_seconds": 27.2,
+      "pitr_branches": 200.0,
+      "expected": 200.0,
+      "primary_now": 0.0,
+      "archive_files": 57.0,
+      "archive_bytes": 956304048.0,
+      "standby_full_backup_seconds": 54.8,
+      "full_bytes": 3202628321.0,
+      "standby_incr_backup_first_attempt": "FAILED_NO_NEW_RESTARTPOINT",
+      "standby_incr_backup_seconds": 19.5,
+      "incr_bytes": 20705533.0,
+      "after": "primary_checkpoint_and_standby_restartpoint",
+      "combine_clone_seconds": 1.6,
+      "combined_verify": "PASS"
+    },
+    "lag_samples": [
+      {
+        "replay_lag_seconds": 0.031304,
+        "bytes_behind": 47856
+      },
+      {
+        "replay_lag_seconds": 0.02153,
+        "bytes_behind": 15952
+      },
+      {
+        "replay_lag_seconds": 0.070387,
+        "bytes_behind": 127608
+      },
+      {
+        "replay_lag_seconds": 0.010952,
+        "bytes_behind": 47832
+      },
+      {
+        "replay_lag_seconds": 0.009242,
+        "bytes_behind": 31904
+      },
+      {
+        "replay_lag_seconds": 0.05201,
+        "bytes_behind": 16072
+      },
+      {
+        "replay_lag_seconds": 0.005865,
+        "bytes_behind": 15952
+      },
+      {
+        "replay_lag_seconds": 0.000682,
+        "bytes_behind": 15952
+      },
+      {
+        "replay_lag_seconds": 0.027282,
+        "bytes_behind": 37352
+      },
+      {
+        "replay_lag_seconds": 0.006357,
+        "bytes_behind": 31904
+      },
+      {
+        "replay_lag_seconds": 0.008101,
+        "bytes_behind": 0
+      },
+      {
+        "replay_lag_seconds": 0.000335,
+        "bytes_behind": 31784
+      },
+      {
+        "replay_lag_seconds": 0.003928,
+        "bytes_behind": 0
+      },
+      {
+        "replay_lag_seconds": 0.014837,
+        "bytes_behind": 24488
+      },
+      {
+        "replay_lag_seconds": 0.024354,
+        "bytes_behind": 63784
+      },
+      {
+        "replay_lag_seconds": 0.008081,
+        "bytes_behind": 32000
+      },
+      {
+        "replay_lag_seconds": 0.010247,
+        "bytes_behind": 31904
+      },
+      {
+        "replay_lag_seconds": 0.000623,
+        "bytes_behind": 31904
+      },
+      {
+        "replay_lag_seconds": 0.00592,
+        "bytes_behind": 24368
+      },
+      {
+        "replay_lag_seconds": 0.02916,
+        "bytes_behind": 63808
+      },
+      {
+        "replay_lag_seconds": 0.006118,
+        "bytes_behind": 24488
+      },
+      {
+        "replay_lag_seconds": 0.008616,
+        "bytes_behind": 8680
+      },
+      {
+        "replay_lag_seconds": 0.002285,
+        "bytes_behind": 8536
+      },
+      {
+        "replay_lag_seconds": 0.018509,
+        "bytes_behind": 31904
+      },
+      {
+        "replay_lag_seconds": 0.00183,
+        "bytes_behind": 0
+      },
+      {
+        "replay_lag_seconds": 0.013199,
+        "bytes_behind": 37416
+      },
+      {
+        "replay_lag_seconds": 0.010425,
+        "bytes_behind": 8536
+      },
+      {
+        "replay_lag_seconds": 0.009758,
+        "bytes_behind": 15992
+      },
+      {
+        "replay_lag_seconds": 0.006209,
+        "bytes_behind": 32272
+      },
+      {
+        "replay_lag_seconds": 0.003607,
+        "bytes_behind": 15952
+      }
+    ],
+    "scale": 200,
+    "write_rate_tps": 600,
+    "smoke_scale_5": {
+      "all_stages": "PASS except incremental first attempt",
+      "pg_amcheck_heapallindexed": "PASS (0.4 s)",
+      "snapA_fs_used_delta_bytes": 565248,
+      "snapB_online_seconds": 19.4,
+      "incremental_first_attempt": "FAILED: manifest requires WAL from final timeline 1 ending at 0/11000060, but this backup starts at 0/6000028"
+    },
+    "findings": {
+      "pg_amcheck_full_scale": "Cancelled by a recovery conflict: the isolated verifier was still replaying archived WAL beyond the snapshot. Verification must pause replay at the snapshot LSN (recovery_target_lsn with recovery_target_action=pause) before checks. Not evidence of corruption; amcheck at scale is NOT proven.",
+      "incremental_from_standby": "Needs a restartpoint newer than the previous backup's end; the first attempt failed until the primary checkpointed and the standby restartpointed.",
+      "snapA_fs_used_delta": "Negative delta is noise from concurrent writes; no measurable growth from the 3.2 GB reflink copy.",
+      "restic_ratio": "pgbench filler compresses far better than MatchForge data; repository bytes are not representative, throughput is used instead."
+    },
+    "projections_to_28_4_GB_linear_by_bytes": {
+      "basebackup_minutes": 6.4,
+      "restic_first_copy_minutes": 10.8,
+      "restic_repeat_copy_minutes": 15.5,
+      "restic_restore_minutes": 2.9,
+      "label": "ESTIMATE"
+    },
+    "procedure": {
+      "invocation": "SCALE=200 RATE=600 bench.sh (smoke: SCALE=5 RATE=150)",
+      "script_sha256_as_run": "6efdb389e1905da2b24eb58f745b718bd1f7cd4a59722a51eeadfee85b67add0",
+      "script_with_local_paths_replaced": [
+        "#!/bin/bash",
+        "# Disposable benchmark: standby, CoW snapshot, PITR from standby archive, incremental backup.",
+        "# Touches only mfbench-* containers, volumes and network; removes them on exit.",
+        "set -u",
+        "N=mfbench",
+        "IMG=matchforge-pitr:18.6-2.60.0",
+        "SCALE=${SCALE:-150}",
+        "OUT=${OUT:-$SCRATCH/bench.log}",
+        ": >\"$OUT\"",
+        "now() { python3 -c 'import time;print(f\"{time.time():.3f}\")'; }",
+        "log() { echo \"$*\" | tee -a \"$OUT\"; }",
+        "since() { python3 -c \"print(f'{$(now)-$1:.1f}')\"; }",
+        "PGD=/var/lib/postgresql/18/docker",
+        "cleanup() {",
+        "  docker rm -f $N-primary $N-standby $N-verify-a $N-verify-b $N-pitr $N-logical $N-combined $N-rrv >/dev/null 2>&1",
+        "  docker volume rm $N-primary $N-standby $N-snap-a $N-snap-b $N-pitr $N-archive $N-dump $N-logical $N-bk $N-rr >/dev/null 2>&1; rm -rf $SCRATCH/restic-repo",
+        "  docker network rm $N >/dev/null 2>&1",
+        "}",
+        "trap cleanup EXIT",
+        "cleanup",
+        "psqlp() { docker exec -u postgres $N-primary psql -XAtq -v ON_ERROR_STOP=1 -c \"$1\"; }",
+        "psqls() { docker exec -u postgres $N-standby psql -XAtq -v ON_ERROR_STOP=1 -c \"$1\"; }",
+        "waitready() { for _ in $(seq 1 600); do docker exec -u postgres \"$1\" psql -h 127.0.0.1 -XAtq -c 'select 1' >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }",
+        "tool() { docker run --rm --network $N --memory 512m \"$@\"; }",
+        "COMMON=\"-c shared_buffers=128MB -c summarize_wal=on -c max_wal_senders=5 -c checkpoint_timeout=300s -c max_wal_size=1GB\"",
+        "",
+        "docker network create --internal $N >/dev/null",
+        "for v in primary standby snap-a snap-b pitr archive dump logical bk; do docker volume create $N-$v >/dev/null; done",
+        "# Pre-own the empty volumes for the postgres user.",
+        "tool -v $N-standby:/a -v $N-snap-a:/b -v $N-snap-b:/c -v $N-pitr:/d -v $N-archive:/e -v $N-dump:/f -v $N-bk:/g $IMG \\",
+        "  sh -c 'chown postgres:postgres /a /b /c /d /e /f /g'",
+        "",
+        "docker run -d --name $N-primary --network $N --memory 640m -e POSTGRES_PASSWORD=bench \\",
+        "  -e POSTGRES_HOST_AUTH_METHOD=trust -v $N-primary:/var/lib/postgresql $IMG postgres $COMMON >/dev/null",
+        "waitready $N-primary",
+        "docker exec $N-primary sh -c \"echo 'host replication all all trust' >> $PGD/pg_hba.conf\"",
+        "psqlp \"select pg_reload_conf()\" >/dev/null",
+        "t=$(now); docker exec -u postgres $N-primary pgbench -q -i -s $SCALE postgres >/dev/null 2>&1",
+        "log \"load_seconds=$(since $t) scale=$SCALE db_bytes=$(psqlp \"select pg_database_size('postgres')\") cluster_bytes=$(psqlp \"select sum(pg_database_size(datname)) from pg_database\")\"",
+        "psqlp \"create extension amcheck\" >/dev/null; psqlp \"checkpoint\" >/dev/null",
+        "",
+        "# --- A. Existing method: logical dump and isolated restore (no Restic upload) ---",
+        "t=$(now)",
+        "tool -u postgres -v $N-dump:/dump $IMG pg_dump -h $N-primary -U postgres -Fc -Z0 -f /dump/db.dump postgres",
+        "log \"logical_dump_seconds=$(since $t) dump_bytes=$(tool -v $N-dump:/dump $IMG stat -c %s /dump/db.dump)\"",
+        "docker run -d --name $N-logical --network $N --memory 640m -e POSTGRES_HOST_AUTH_METHOD=trust \\",
+        "  -v $N-logical:/var/lib/postgresql -v $N-dump:/dump:ro $IMG postgres -c shared_buffers=128MB >/dev/null",
+        "waitready $N-logical",
+        "t=$(now); docker exec -u postgres $N-logical pg_restore -j 2 -d postgres /dump/db.dump",
+        "log \"logical_restore_seconds=$(since $t)\"",
+        "docker rm -f $N-logical >/dev/null; docker volume rm $N-logical $N-dump >/dev/null",
+        "",
+        "# --- B. Physical standby: initial copy over streaming replication ---",
+        "t=$(now)",
+        "tool -u postgres -v $N-standby:/var/lib/postgresql $IMG sh -c \\",
+        "  \"mkdir -p $PGD && chmod 700 $PGD && pg_basebackup -h $N-primary -U postgres -D $PGD -X stream -R -C -S standby1 -c fast\"",
+        "log \"basebackup_seconds=$(since $t) standby_bytes=$(tool -v $N-standby:/v $IMG du -sb /v | cut -f1)\"",
+        "docker run -d --name $N-standby --network $N --memory 640m -v $N-standby:/var/lib/postgresql \\",
+        "  -v $N-archive:/archive -v $N-snap-b:/snap $IMG postgres $COMMON -c hot_standby=on \\",
+        "  -c archive_mode=always -c \"archive_command=test ! -f /archive/%f && cp %p /archive/%f\" >/dev/null",
+        "waitready $N-standby",
+        "log \"standby_in_recovery=$(psqls 'select pg_is_in_recovery()') standby_sysid=$(psqls 'select system_identifier from pg_control_system()') primary_sysid=$(psqlp 'select system_identifier from pg_control_system()')\"",
+        "",
+        "# Steady-state lag under write load",
+        "docker exec -u postgres -d $N-primary pgbench -T 180 -c 2 -j 1 -N -R ${RATE:-150} postgres",
+        "sleep 3",
+        "for i in $(seq 1 30); do",
+        "  r=$(psqlp \"select coalesce(extract(epoch from replay_lag),0)||','||pg_wal_lsn_diff(pg_current_wal_lsn(),replay_lsn) from pg_stat_replication\")",
+        "  echo \"lag_sample=$r\" >>\"$OUT\"; sleep 5",
+        "done",
+        "log \"stats $(docker stats --no-stream --format '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' $N-primary $N-standby | tr '\\n' ' ')\"",
+        "python3 - \"$OUT\" <<'EOF' | tee -a \"$OUT\"",
+        "import sys",
+        "s=[l.split(\"=\",1)[1].strip().split(\",\") for l in open(sys.argv[1]) if l.startswith(\"lag_sample=\")]",
+        "t=sorted(float(a) for a,b in s); b=sorted(float(b) for a,b in s)",
+        "print(f\"lag_seconds_median={t[len(t)//2]:.3f} lag_seconds_max={t[-1]:.3f} lag_bytes_median={b[len(b)//2]:.0f} lag_bytes_max={b[-1]:.0f}\")",
+        "EOF",
+        "wal0=$(psqlp \"select wal_bytes from pg_stat_wal\"); sleep 60; wal1=$(psqlp \"select wal_bytes from pg_stat_wal\")",
+        "log \"bench_wal_bytes_per_min_under_load=$((wal1-wal0))\"",
+        "",
+        "# --- C1. Snapshot by stop, reflink copy, start (primary keeps writing) ---",
+        "fs0=$(tool -v $N-snap-a:/d $IMG df -B1 --output=used /d | tail -1)",
+        "t=$(now)",
+        "docker stop -t 120 $N-standby >/dev/null; ts=$(since $t)",
+        "t2=$(now)",
+        "tool -v $N-standby:/s:ro -v $N-snap-a:/d $IMG cp -a --reflink=always /s/18 /d/",
+        "tc=$(since $t2)",
+        "fs1=$(tool -v $N-snap-a:/d $IMG df -B1 --output=used /d | tail -1)",
+        "docker start $N-standby >/dev/null; waitready $N-standby",
+        "log \"snapA_stop_seconds=$ts snapA_reflink_copy_seconds=$tc snapA_total_with_restart_seconds=$(since $t) snapA_fs_used_delta_bytes=$((fs1-fs0))\"",
+        "",
+        "# Replica stopped for 60 s while writes continue: slot retention and catch-up",
+        "docker exec -u postgres -d $N-primary pgbench -T 150 -c 2 -j 1 -N -R ${RATE:-150} postgres",
+        "docker stop -t 120 $N-standby >/dev/null; sleep 60",
+        "log \"slot_retained_bytes_after_60s_down=$(psqlp \"select pg_wal_lsn_diff(pg_current_wal_lsn(),restart_lsn) from pg_replication_slots where slot_name='standby1'\")\"",
+        "target=$(psqlp \"select pg_current_wal_lsn()\")",
+        "t=$(now); docker start $N-standby >/dev/null; waitready $N-standby",
+        "until [ \"$(psqls \"select pg_last_wal_replay_lsn() >= '$target'::pg_lsn\")\" = t ]; do sleep 0.5; done",
+        "log \"catchup_seconds_after_60s_down=$(since $t)\"",
+        "sleep 95",
+        "",
+        "# --- C2. Online snapshot of the running standby: backup API plus reflink copy ---",
+        "docker exec -u postgres -d $N-primary pgbench -T 60 -c 2 -j 1 -N -R ${RATE:-150} postgres",
+        "t=$(now)",
+        "docker exec -u postgres $N-standby sh -c \"mkdir -p /snap/b && psql -XAtq -v ON_ERROR_STOP=1 <<'SQL'",
+        "select pg_backup_start('mfbench', true);",
+        "\\\\! cp -a --reflink=always $PGD/. /snap/b/ && rm -f /snap/b/postmaster.pid",
+        "select labelfile from pg_backup_stop(true) \\\\g (format=unaligned tuples_only=on) /snap/b/backup_label",
+        "SQL\"",
+        "log \"snapB_online_seconds=$(since $t) standby_kept_running=$(psqls 'select pg_is_in_recovery()')\"",
+        "sleep 62",
+        "",
+        "# Isolated read-only verification of each snapshot: no network, hot standby from archive only.",
+        "for x in a b; do",
+        "  vol=$N-snap-$x; [ $x = a ] && pre=\"mkdir -p /v/18 && \" || pre=\"\"",
+        "  t=$(now)",
+        "  if [ $x = a ]; then",
+        "    docker run -d --name $N-verify-a --network none --memory 512m -v $vol:/var/lib/postgresql -v $N-archive:/archive:ro $IMG \\",
+        "      sh -c \"sed -i '/primary_conninfo/d;/primary_slot_name/d' $PGD/postgresql.auto.conf; touch $PGD/standby.signal; \\",
+        "        exec gosu postgres postgres -c shared_buffers=128MB -c hot_standby=on -c archive_mode=off -c 'restore_command=cp /archive/%f %p'\" >/dev/null",
+        "  else",
+        "    docker run -d --name $N-verify-b --network none --memory 512m -v $vol:/snap -v $N-archive:/archive:ro $IMG \\",
+        "      sh -c \"sed -i '/primary_conninfo/d;/primary_slot_name/d' /snap/b/postgresql.auto.conf; touch /snap/b/standby.signal; \\",
+        "        exec gosu postgres postgres -D /snap/b -c shared_buffers=128MB -c hot_standby=on -c archive_mode=off -c 'restore_command=cp /archive/%f %p'\" >/dev/null",
+        "  fi",
+        "  waitready $N-verify-$x || { log \"snap${x}_verify=FAILED\"; docker logs $N-verify-$x 2>&1 | tail -5 >>\"$OUT\"; continue; }",
+        "  r=$(docker exec -u postgres $N-verify-$x psql -XAtq -c \"select pg_is_in_recovery()||','||(select count(*) from pgbench_accounts)||','||(select system_identifier from pg_control_system())\")",
+        "  log \"snap${x}_verify_ready_seconds=$(since $t) snap${x}_verify=$r\"",
+        "  t=$(now); docker exec -u postgres $N-verify-$x psql -XAtq -c \"select count(*) from pgbench_accounts\" >/dev/null",
+        "  docker rm -f $N-verify-$x >/dev/null",
+        "done",
+        "",
+        "# --- F. Durable encrypted copy of the physical snapshots (Restic outside the VM disk) ---",
+        "RESTIC=$WORKSPACE/.tools/bin/restic",
+        "export RESTIC_REPOSITORY=$SCRATCH/restic-repo",
+        "export RESTIC_PASSWORD=$(openssl rand -hex 24)",
+        "rm -rf \"$RESTIC_REPOSITORY\"; $RESTIC init -q >/dev/null",
+        "rsize() { du -sk \"$RESTIC_REPOSITORY\" | awk '{print $1*1024}'; }",
+        "t=$(now)",
+        "docker run --rm -v $N-snap-a:/s:ro $IMG tar -C /s/18/docker -cf - . | $RESTIC backup -q --stdin --stdin-filename pg.tar --tag a >/dev/null",
+        "log \"restic_first_physical_seconds=$(since $t) repo_bytes=$(rsize)\"",
+        "t=$(now)",
+        "docker run --rm -v $N-snap-b:/s:ro $IMG tar -C /s/b -cf - . | $RESTIC backup -q --stdin --stdin-filename pg.tar --tag b >/dev/null",
+        "log \"restic_second_physical_seconds=$(since $t) repo_bytes_after_second=$(rsize)\"",
+        "t=$(now); $RESTIC check -q --read-data >/dev/null 2>&1 && r=PASS || r=FAIL",
+        "log \"restic_check_read_data_seconds=$(since $t) result=$r\"",
+        "docker volume create $N-rr >/dev/null",
+        "t=$(now)",
+        "$RESTIC dump -q latest --tag b pg.tar | docker run --rm -i -v $N-rr:/d $IMG sh -c 'mkdir -p /d/b && tar -C /d/b -xf - && chown -R postgres:postgres /d && chmod 700 /d/b'",
+        "log \"restic_restore_physical_seconds=$(since $t)\"",
+        "t=$(now)",
+        "docker run -d --name $N-rrv --network none --memory 512m -v $N-rr:/d -v $N-archive:/archive:ro $IMG \\",
+        "  sh -c \"sed -i '/primary_conninfo/d;/primary_slot_name/d' /d/b/postgresql.auto.conf; touch /d/b/standby.signal; \\",
+        "    exec gosu postgres postgres -D /d/b -c shared_buffers=128MB -c hot_standby=on -c archive_mode=off -c 'restore_command=cp /archive/%f %p'\" >/dev/null",
+        "waitready $N-rrv && log \"restic_restored_boot_seconds=$(since $t) rows=$(docker exec -u postgres $N-rrv psql -h 127.0.0.1 -XAtq -c 'select count(*) from pgbench_accounts')\" || log \"restic_restored_boot=FAILED\"",
+        "t=$(now); docker exec -u postgres $N-rrv sh -c 'command -v pg_amcheck >/dev/null && pg_amcheck -h 127.0.0.1 --heapallindexed -d postgres' >>\"$OUT\" 2>&1 && log \"amcheck_seconds=$(since $t) amcheck=PASS\" || log \"amcheck=FAIL_OR_UNAVAILABLE seconds=$(since $t)\"",
+        "docker rm -f $N-rrv >/dev/null; docker volume rm $N-rr >/dev/null",
+        "rm -rf \"$RESTIC_REPOSITORY\"; unset RESTIC_PASSWORD",
+        "",
+        "# --- D. PITR from the standby-archived WAL and the online standby snapshot ---",
+        "before=$(psqlp \"select count(*) from pgbench_branches\")",
+        "psqlp \"select pg_create_restore_point('mfbench_before_delete')\" >/dev/null",
+        "psqlp \"delete from pgbench_branches\" >/dev/null",
+        "psqlp \"select pg_switch_wal()\" >/dev/null",
+        "sleep 10",
+        "tool -v $N-snap-b:/s:ro -v $N-pitr:/d $IMG cp -a --reflink=always /s/b /d/b",
+        "t=$(now)",
+        "docker run -d --name $N-pitr --network none --memory 512m -v $N-pitr:/d -v $N-archive:/archive:ro $IMG \\",
+        "  sh -c \"sed -i '/primary_conninfo/d;/primary_slot_name/d' /d/b/postgresql.auto.conf; rm -f /d/b/standby.signal; touch /d/b/recovery.signal; \\",
+        "    exec gosu postgres postgres -D /d/b -c shared_buffers=128MB -c archive_mode=off -c 'restore_command=cp /archive/%f %p' \\",
+        "    -c recovery_target_name=mfbench_before_delete -c recovery_target_action=pause -c hot_standby=on\" >/dev/null",
+        "waitready $N-pitr",
+        "until [ \"$(docker exec -u postgres $N-pitr psql -XAtq -c 'select pg_get_wal_replay_pause_state()')\" = paused ]; do sleep 0.5; done",
+        "log \"pitr_seconds=$(since $t) pitr_branches=$(docker exec -u postgres $N-pitr psql -XAtq -c 'select count(*) from pgbench_branches') expected=$before primary_now=$(psqlp 'select count(*) from pgbench_branches')\"",
+        "docker rm -f $N-pitr >/dev/null",
+        "log \"archive_files=$(tool -v $N-archive:/a $IMG sh -c 'ls /a | wc -l') archive_bytes=$(tool -v $N-archive:/a $IMG du -sb /a | cut -f1)\"",
+        "",
+        "# --- E. Incremental physical backup taken from the standby ---",
+        "t=$(now)",
+        "tool -u postgres -v $N-bk:/bk $IMG pg_basebackup -h $N-standby -U postgres -D /bk/full -c fast",
+        "log \"standby_full_backup_seconds=$(since $t) full_bytes=$(tool -v $N-bk:/bk $IMG du -sb /bk/full | cut -f1)\"",
+        "docker exec -u postgres $N-primary pgbench -T 90 -c 2 -j 1 -N -R ${RATE:-150} postgres >/dev/null 2>&1",
+        "sleep 5",
+        "t=$(now)",
+        "tool -u postgres -v $N-bk:/bk $IMG pg_basebackup -h $N-standby -U postgres -D /bk/incr -c fast --incremental=/bk/full/backup_manifest \\",
+        "  >>\"$OUT\" 2>&1 && log \"standby_incr_backup_seconds=$(since $t) incr_bytes=$(tool -v $N-bk:/bk $IMG du -sb /bk/incr | cut -f1)\" \\",
+        "  || { log \"standby_incr_backup_first_attempt=FAILED_NO_NEW_RESTARTPOINT\"; tool -u postgres -v $N-bk:/bk $IMG rm -rf /bk/incr;",
+        "         psqlp \"checkpoint\" >/dev/null; sleep 3; psqls \"checkpoint\" >/dev/null; t=$(now);",
+        "         tool -u postgres -v $N-bk:/bk $IMG pg_basebackup -h $N-standby -U postgres -D /bk/incr -c fast --incremental=/bk/full/backup_manifest >>\"$OUT\" 2>&1 \\",
+        "           && log \"standby_incr_backup_seconds=$(since $t) incr_bytes=$(tool -v $N-bk:/bk $IMG du -sb /bk/incr | cut -f1) after=primary_checkpoint_and_standby_restartpoint\" \\",
+        "           || log \"standby_incr_backup=FAILED\"; }",
+        "t=$(now)",
+        "tool -u postgres -v $N-bk:/bk $IMG pg_combinebackup /bk/full /bk/incr -o /bk/combined --clone >>\"$OUT\" 2>&1 \\",
+        "  && log \"combine_clone_seconds=$(since $t)\" \\",
+        "  || { t=$(now); tool -u postgres -v $N-bk:/bk $IMG pg_combinebackup /bk/full /bk/incr -o /bk/combined >>\"$OUT\" 2>&1 && log \"combine_copy_seconds=$(since $t)\"; }",
+        "tool -u postgres -v $N-bk:/bk $IMG pg_verifybackup -n /bk/combined >>\"$OUT\" 2>&1 && log \"combined_verify=PASS\" || log \"combined_verify=FAIL\"",
+        "log \"DONE\""
+      ]
+    }
+  }
+}

@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 
 _SCHEMA_PATH = (
     Path(__file__).resolve().parents[5] / "schemas/contracts/rivalry-registry-v1.schema.json"

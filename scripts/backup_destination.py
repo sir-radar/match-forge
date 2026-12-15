@@ -479,7 +479,10 @@ class Restic:
                     "status": "RECOVERY_DIAGNOSTIC",
                     "private_restic_command": arguments[0] if arguments else None,
                     "private_restic_exit_code": exit_code,
-                    "private_restic_stderr": stderr[-2000:],
+                    # The cause is near the start; a Go stack trace fills the end.
+                    "private_restic_stderr": stderr
+                    if len(stderr) <= 4000
+                    else f"{stderr[:2000]}\n…\n{stderr[-2000:]}",
                 }
             ),
             file=sys.stderr,

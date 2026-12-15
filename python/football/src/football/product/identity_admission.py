@@ -30,6 +30,24 @@ from football.storage.transactions import require_idle_connection
 # a provider's team and competition crosswalks (see ``schedule_corroboration``).
 SCHEDULE_CORROBORATION = "schedule_corroborated_crosswalk_v1"
 
+
+def origin_country(connection: Connection[Any], entity_type: str, alias: str) -> str:
+    """SQL for the country an entity's ID was derived from, for the table aliased ``alias``.
+
+    A team's displayed country may be corrected after its ID was derived; the derivation
+    country stays in product_teams.origin_country (migration 20261214124406). Earlier
+    schemas, which upgrade tests still exercise, have only country."""
+    if entity_type == "team":
+        row = connection.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = "
+            "to_regclass('football.product_teams') AND attname = 'origin_country' "
+            "AND NOT attisdropped)"
+        ).fetchone()
+        if row and row[0]:
+            return f"coalesce({alias}.origin_country, {alias}.country)"
+    return f"{alias}.country"
+
+
 TABLES = {
     "competition": (
         "competition_provider_mappings",
@@ -185,7 +203,8 @@ def classify_mapping(
     elif target_id is not None:
         _, canonical_column, _, product_table = TABLES[entity_type]
         context = connection.execute(
-            f"SELECT country FROM football.{product_table} WHERE {canonical_column} = %s",
+            f"SELECT {origin_country(connection, entity_type, 'p')} "
+            f"FROM football.{product_table} p WHERE p.{canonical_column} = %s",
             (target_id,),
         ).fetchone()
         context_verified = bool(
@@ -452,6 +471,7 @@ def mapping_rows(
     if include_closed and (mapping_id is None or entity_type != "team"):
         raise ValueError("closed team review requires one exact mapping ID")
     table, canonical, identifier, product = TABLES[entity_type]
+    origin = origin_country(connection, entity_type, "product")
     corrected = connection.execute(
         "SELECT to_regprocedure('football.product_team_identity_at(uuid,timestamptz)') IS NOT NULL"
     ).fetchone()
@@ -468,7 +488,7 @@ def mapping_rows(
     closure = ", mapping.valid_to" if include_closed else ""
     return connection.execute(
         f"""SELECT mapping.id, mapping.{canonical}, provider.code, mapping.{identifier},
-                   mapping.mapping_method, mapping.mapping_confidence, product.country,
+                   mapping.mapping_method, mapping.mapping_confidence, {origin},
                    mapping.source_snapshot_id, snapshot.acquired_at {correction} {closure}
             FROM football.{table} mapping
             JOIN football.providers provider ON provider.id = mapping.provider_id

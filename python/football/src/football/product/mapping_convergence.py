@@ -60,6 +60,8 @@ changed AS (
          WHERE valid_to IS NULL),
         (SELECT max(checked_at) FROM football.product_provider_competition_alignments
          WHERE provider_code=%(provider)s),
+        (SELECT max(recorded_at) FROM football.canonical_competition_aliases
+         WHERE provider_code IS NULL OR provider_code=%(provider)s),
         (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
          WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
@@ -363,6 +365,8 @@ WITH changed AS (
          WHERE valid_to IS NULL),
         (SELECT max(checked_at) FROM football.product_provider_competition_alignments
          WHERE provider_code=%(provider)s),
+        (SELECT max(recorded_at) FROM football.canonical_competition_aliases
+         WHERE provider_code IS NULL OR provider_code=%(provider)s),
         (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
          WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
@@ -380,18 +384,19 @@ latest AS MATERIALIZED (
       AND o.provider_away_team_name IS NOT NULL
     ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
 ),
+-- Days with an external prediction still waiting for a fixture.
+unmatched_days AS MATERIALIZED (
+    SELECT DISTINCT prediction_date FROM football.external_prediction_effective
+    WHERE effective_fixture_id IS NULL
+),
 eligible AS (
     SELECT l.*,
         CASE
             WHEN l.canonical_status IN ('LIVE', 'HALF_TIME', 'INTERRUPTED') THEN 1
             WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date = CURRENT_DATE THEN 2
             WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date > CURRENT_DATE THEN 3
-            WHEN EXISTS (
-                SELECT 1 FROM football.external_prediction_effective ep
-                WHERE ep.effective_fixture_id IS NULL
-                  AND ep.kickoff_at BETWEEN l.kickoff_at - interval '2 hours'
-                                        AND l.kickoff_at + interval '2 hours'
-            ) THEN 4
+            WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date
+                 IN (SELECT prediction_date FROM unmatched_days) THEN 4
             WHEN l.kickoff_at >= CURRENT_DATE - interval '30 days' THEN 5
             ELSE 6
         END AS priority_tier

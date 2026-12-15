@@ -295,6 +295,27 @@ migrations. New manifests include the Next.js build ID alongside the Go
 binaries and build timestamp. An invalid candidate is rebuilt while the
 serving release stays in place.
 
+Between releases, the agent removes release directories that nothing still
+needs, then frees the shared web and Python artifacts that only those
+directories referenced (#1241). A directory is kept if it is any of these:
+
+- the target of `current` or `previous`;
+- the running or previous running release;
+- a release that has not reached a terminal state;
+- a release whose post-deployment operations are still open;
+- named in the command line of a running process.
+
+Of the rest, the ten newest are kept, and no directory younger than two days
+is removed. `.superseded` and `.incomplete` builds are untouched.
+`state.json` records each pass under `release_dir_gc`.
+
+Pruning gives way to deployment (#1244). Between directories it stops once it
+has run for three minutes in a cycle, or as soon as the remote branch has a
+merge newer than the fetched head. When a merge is waiting, the cycle also
+skips the rest of its maintenance, so the next cycle deploys first. Interrupted
+removals finish first on the next idle cycle, and `release_dir_gc` records
+`stopped` and `deferred_count` for the directories still waiting.
+
 Skipping final builds on documentation-only and component-only merges
 requires cross-commit reuse. The Go binary embeds the commit and dependency
 lock hash. The Next.js build ID and version route embed the commit too.
@@ -510,6 +531,32 @@ exceptions are versions the agent recorded as compatible with that build and
 reviewed dispositions. Both services report the commit, version, build time,
 release ID and launch time. The API also reports the migration version.
 
+#### Lock waits and cluster identity
+
+Goose runs with `lock_timeout` (`migration_lock_timeout_seconds`, 10 s) beside
+the `statement_timeout`, so a migration statement never queues behind a long
+reader, such as a `pg_dump` holding every table, while blocking every later
+query. Goose runs each file in one transaction and `NO TRANSACTION` files are
+refused, so a timeout rolls that file back; files before it stay applied and the
+release fails through the usual compatible-schema recovery. Before cutover the
+drain also waits for sessions holding a lock on a migration target table (any
+table when the targets are not fully known) or idle in a transaction for over
+30 s, and blocks with the previous API serving when they remain.
+PostgreSQL hides other roles' sessions, so this check uses the migration login,
+whose owner role has `pg_read_all_stats`, and blocks if it cannot see them. A
+running `pg_dump` blocks before the API is paused.
+
+`infrastructure/release/operating-cluster.json` pins the operating cluster's
+`system_identifier`. It is not a secret. Change it in a reviewed PR when the
+operating cluster is rebuilt (a logical restore gets a new identifier; a physical
+one keeps it). Before a release backup and
+before migrating, the read and migration connections must reach it; every
+backup capture checks the `pg_dump` source the same way; a restore rehearsal
+refuses a container that reaches it. An unset or different identifier blocks
+with nothing backed up or migrated. `make migrate` runs
+`python -m scripts.cluster_identity refuse-operating`, which refuses a
+`DATABASE_URL` that reaches the pinned cluster.
+
 ### Backups and recovery readiness
 
 Code-only releases need no new backup: application rollback restores code and
@@ -582,6 +629,8 @@ Restore reuse is not adopted. Treating a rehearsal of a point taken within the
 previous 24 hours as evidence for a new high-risk migration would prove only
 that an older point restores, not the fresh one that protects the migration.
 It stays disabled and unimplemented unless a reviewed recovery policy adopts it.
+A faster fresh point from a physical standby is proposed, not adopted, in the
+[replica-backed recovery investigation](replica-backed-recovery-investigation-2026-12-14.md).
 
 The point that preceded migration `202611200300` on 17 November 2026
 (release `r20261117T143145-64aff324`, 30.3 GB) took 1,854 s for the backup
@@ -695,14 +744,29 @@ the point:
   protects against database corruption and operational mistakes, **not**
   against disk failure or loss of the Mac.
 - `ENROLLED_DRIVE` reuses the NTC drive enrollment. With `"copy": true` it is a
-  secondary. The existing idle maintenance cycle copies verified points when
-  the enrolled drive is attached. The agent reads back each new copy from NTC,
+  secondary. Idle maintenance cycles copy every verified point missing from
+  the attached drive, newest first and one point at a time, so the latest state
+  is protected off the Mac before older points. Busy cycles copy only the newest
+  pending point, at most hourly, once the oldest has waited `copy_overdue_hours`
+  (6). The order is fixed when a batch starts; a running batch is not reordered. Without this,
+  merges arriving faster than the agent became idle left eight points
+  (12–14 December 2026) on the internal SSD alone. A point counts as copied only after the agent reads back its new copy from NTC,
   checks its full SHA-256 against the primary record and lists the archive to
-  confirm it contains the Goose ledger. Interrupted or failed copies retry
-  automatically. Restic skips copies already present and the agent records each
-  verified copy before moving to the next. Admin → Releases shows Pending,
-  Running, Completed or Failed. A disconnected drive stays Pending and the
-  optional copy runs outside the release backup gate.
+  confirm it contains the Goose ledger. Before copying it runs `restic unlock`,
+  which removes only locks Restic judges stale (no refresh for 30 minutes, or a
+  dead process on this host). A failed attempt keeps its cause (the Restic error
+  line, not a stack trace) and retries after 15 minutes, 1 hour, then every
+  4 hours. Restic skips copies already present and the agent records each
+  verified copy before moving to the next. The copy runs outside the release
+  backup gate and never blocks a release.
+
+  Admin → Releases shows the copy state with its reason:
+  `WAITING_FOR_DESTINATION` (drive not attached or not identified),
+  `WAITING_FOR_IDLE` (with the time the newest point is copied anyway), `DUE`,
+  `RETRY_SCHEDULED` (last error and next attempt) or `COMPLETED`. It also shows
+  the number of uncopied points, the oldest, and whether the newest verified
+  point has a verified copy. While it has none, the page says the point exists
+  only on the Mac's internal disk.
 - `RESTIC_REPOSITORY` destinations (SFTP, S3 or REST) must be marked
   independent, match their enrolled ID and must not share a filesystem with the
   workspace.
@@ -735,9 +799,14 @@ Between releases the agent also:
   `integrity_check_days` (7) with `restic check --read-data-subset`;
 - records each point in `.local/release-agent/backup-catalog.json`.
 
-Admin → Releases shows each destination: availability, latest point and its
-rehearsal, retained points, usage against the allocation and floor, the
-retention policy and what the store does not protect against.
+Admin → Releases shows each destination: availability, where it physically
+writes (path, volume name and UUID, internal or external storage, filesystem,
+bus and free space, as `diskutil` reports them), whether the enrolled drive's
+UUID matched, latest point and its rehearsal, retained points, usage against
+the allocation and floor, the retention policy and what the store does not
+protect against. A drive whose mount point is not mounted is shown as not
+mounted. It is never described from the internal disk that an empty `/Volumes`
+directory sits on.
 
 Keep a copy of the local repository password
 (`~/.config/matchforge/release-backup-password`) in the owner's password
@@ -748,8 +817,10 @@ Each cycle samples the WAL position, archive counters and the latest governed
 recovery point, and publishes the measured WAL rate. Archive mode is not
 changed by the agent.
 
-PITR is a separately governed enhancement and never blocks a release. Enabling
-it still needs:
+PITR is a separately governed enhancement, and no release relies on it. Once it is
+enabled, a migration waits while recovery storage is at its critical threshold; nothing
+else about the archive blocks a release
+([activation](../recovery.md#pitr-activation-not-approved)). Enabling it still needs:
 
 1. a WAL archive destination independent of the database disk, sized from the
    measured WAL rate at peak;
@@ -1413,6 +1484,36 @@ Each release compares the deployed commit against the candidate commit (`scripts
 - **Risk-based backup classification (`scripts/release_agent.py`):**
   - **NONE (no migrations):** no deployment backup required.
   - **LOW (`ADDITIVE_MIGRATION` / compatible `BEHAVIOR_CHANGE` without immediate data mutation):** reuses a verified routine recovery point captured within `backup_schedule_hours` (24h); automatically escalates to a full checksum-verified backup if stale.
-  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected and every write is accounted for; otherwise runs a full verified backup. Function calls, `DO` blocks, unqualified names, a new trigger beside a data change, and targets that are missing, partitioned, inherited or have triggers or rules all count as unaccounted. A targeted point is recorded only after the stored archive, read back from Restic, lists the rows of every expected table.
+  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected and every write is accounted for; otherwise runs a full verified backup. Function calls, `DO` blocks, unqualified names, a new trigger beside a data change, and targets that are missing, partitioned, inherited or have rules all count as unaccounted. Existing triggers are followed instead of escalating (`scripts/trigger_closure.py`): the backup adds every table that a trigger function, a function called by a column default or CHECK constraint, or any project function they call writes, then follows those tables' foreign key actions and triggers until no table is added (at most 20 rounds). Dynamic SQL (`EXECUTE`), a language other than SQL or PL/pgSQL, a write whose table depends on the caller's `search_path`, and a write whose table cannot be read still fall back to a full backup. A targeted point is recorded only after its [restore rehearsal](#restoring-a-targeted-point) passes; if the rehearsal fails, the archive is forgotten and a full backup is taken instead, and if that fails too the backup gate blocks the release.
   - **HIGH (`DESTRUCTIVE` or `irreversible`):** requires `VERIFIED_RESTORE` (reusing an identical `VERIFIED_RESTORE` point within `high_risk_backup_reuse_minutes` if available).
 - **Background retention and priority:** Restic retention (`forget` / `prune` / `check`) runs in `maintain(idle=True)` between releases, and background operation backups yield the `release-backups` lock when a release is active.
+
+### Restoring a targeted point
+
+A targeted point (`TARGETED_TABLES`) holds the rows of the tables a migration writes, the tables their triggers and foreign key actions reach, and `public.goose_db_version`. It does not hold the schema, other tables, roles or extensions, so it can only put those rows back into an existing database whose schema is the pre-migration one. To recover the whole database, use a complete point (`DATABASE_ONLY` or `CLUSTER`); scheduled complete points and NTC copies continue alongside targeted ones.
+
+**How the agent proves it restores.** The agent:
+
+1. Starts a disposable rehearsal server first: the operating image, `--network none`, a random password and the agent's rehearsal label. The cluster-identity guard refuses to check a server that is the operating cluster.
+2. Opens a read-only `REPEATABLE READ` transaction on the operating database and exports its snapshot. In that snapshot it counts every targeted table's rows and lists the sequences the tables own (serial and identity).
+3. Dumps the targeted tables with `pg_dump --snapshot` into Restic. It also streams a schema-only dump of the same snapshot into the rehearsal server.
+4. Reads the stored archive back from Restic: checksum and table of contents.
+5. Restores its rows with `pg_restore --data-only --disable-triggers --single-transaction`, as a rollback would.
+6. Checks the restore:
+   - every table's row count against the snapshot, and the migration ledger against the applied migrations;
+   - each owned sequence is at or above its column's maximum;
+   - every foreign key between restored tables is re-added (which re-checks every row);
+   - every dependent view can be queried and every dependent materialized view refreshes.
+
+The point's `restore_rehearsal` records the result, what was checked and how long it took. Admin shows the point as "Targeted · N tables" or "Complete", with the rehearsal result. Targeted points taken before this rehearsal existed show "Restore not rehearsed".
+
+**Procedure, after a failed or reverted migration:**
+
+1. Pause deployment in Admin and stop writers to the affected tables (the operations worker and API writes to them).
+2. Return the schema to the point's `applied_migrations` with the migration's down step. If the schema cannot be returned exactly, use a complete point instead.
+3. In one transaction, truncate every table in the point's `target_tables`, without `CASCADE`. This includes `public.goose_db_version`, which the point restores to the ledger of step 2, as the rehearsal does. If `TRUNCATE` refuses because another table references one of them, stop and use a complete point. Then restore. Here `<snapshot>` and `<file>` are the point's `snapshot_id` and `filename`; `--data-only --disable-triggers` needs a superuser:
+
+   ```bash
+   restic --repo <repository> dump <snapshot> /<file> | pg_restore --data-only --disable-triggers --single-transaction --dbname football
+   ```
+4. Run the same checks as the rehearsal: row counts, sequences, foreign keys and views. Then resume deployment.

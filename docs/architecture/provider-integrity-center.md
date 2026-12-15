@@ -175,7 +175,7 @@ clears or changes `approved_revision`.
 | From (current row at the key) | To | Allowed when |
 | --- | --- | --- |
 | None: a provider registered after rollout | `RESTRICTED`, cause `NEW_PROVIDER`, canonical `STAGING_ONLY`, model input `NONE` | Written by a trigger on `football.providers` insert, whichever code registers the provider |
-| `RESTRICTED` with cause `NEW_PROVIDER` | A raise | For `official_<publisher>`: the first owner-approved activation of one of its official-source scopes. For any other provider: owner approval and a completed assessment of its staged data |
+| `RESTRICTED` with cause `NEW_PROVIDER` | A raise | For `official_<publisher>`: the first owner-approved activation of one of its official-source scopes. For any other provider: `CONDITIONAL` with canonical `FULL`, cause `OPERATIONAL`, the owner's decision in `evidence.owner_decision`, and the `assessment_id` of a completed `FULL` assessment of it: under the current policy, at most 7 days old, at least 100 records verified by independent providers, and no `CONFIRMED`, `SUSPECTED` or `DISPUTED` finding (`football.new_provider_assessed()`) |
 | Any | A lower level, `RESTRICTED` or `SUSPENDED` | Reason and evidence. `AUTOMATED` also needs `policy_version` and `incident_id`. From PR 13, cause `INTEGRITY` needs an incident |
 | `CONDITIONAL`; `RESTRICTED` or `SUSPENDED` with cause `BASELINE`, `LICENSING` or `OPERATIONAL` | A raise | Reason and evidence. `TRUSTED` needs the `assessment_id` of a completed assessment under the current policy that covers the scope and classified it `HEALTHY` |
 | Any with `approved_revision` set | `approved_revision` cleared or changed | A completed `TRIAL` assessment of the new revision with no `CONFIRMED` or `SUSPECTED` finding. Under an `INTEGRITY` hold it is a reinstatement |
@@ -188,8 +188,8 @@ owner confirmation, receipt). The trigger checks that they exist and are in the
 required state, so free text cannot lift a hold.
 
 PR 4 ships these rules before assessments and incidents exist. Until PRs 5 and 13
-land, it refuses every raise that needs them: `TRUSTED`, a `NEW_PROVIDER` raise
-other than official-source activation, and any revision change. It refuses every
+land, it refuses every raise that needs them: `TRUSTED` and any revision change. A
+`NEW_PROVIDER` raise citing an assessment is accepted since migration `20261213114007`. It refuses every
 lift of an `INTEGRITY` hold until PR 22. The missing pieces only cause refusals,
 so R14 never waits on R15.
 
@@ -405,8 +405,42 @@ attribution, a snapshot of another provider, and a provider below `CANONICAL`
 from the snapshot holds every changed value. It records `UNMATCHED` when such rows
 exist but none holds the values, and `SNAPSHOT` when the snapshot stored no such
 row: API-Football and football-data.org keep the value only in the raw resource.
-PR 11 refuses `UNMATCHED` and unattributed changes, using the journal's counts to
-confirm no writer still depends on them.
+**Enforcement (PR 11, `20261214082708`).** The database refuses a creation or change
+of a fixture's status, kickoff, scores or score basis unless it names exactly one
+source. The rule sits in table triggers, so it also binds direct SQL, routines,
+release operations and the superuser:
+
+| Source named | Setting | Accepted when | Journaled as |
+| --- | --- | --- | --- |
+| Provider snapshot | `source_provider`, `source_snapshot_id` | The snapshot is that provider's, the provider is at `CANONICAL` `FULL`, and no row from the snapshot contradicts the values | `OBSERVED`, or `SNAPSHOT` when the snapshot has no row for the fixture |
+| Kickoff correction | `source_correction_id` | The `fixture_kickoff_corrections` row records exactly this change for this fixture | `CORRECTION` |
+| Reversed decision | `undoes_effect_id` | The change restores exactly the status and result that the named journal entry replaced, and the fixture still shows what that entry wrote | `UNDO` |
+
+Rows journaled before the migration stay `UNATTRIBUTED`: their source is unknown and
+is never filled in. A static check (`python/football/tests/test_fixture_attribution.py`)
+refuses a writer that names no source, including rare paths that no test reaches.
+
+A kickoff correction never supplies a score or a played status, and its evidence comes
+only from providers at `CANONICAL` `FULL`.
+
+Kept evidence:
+
+- A provider observation's reported values never change and the row is never deleted.
+  Freshness, the canonical fixture link and missing names may be filled in.
+- A history row's score, kickoff and snapshot are guarded like its provider (pathway
+  15), except a row that takes its canonical fixture's own kickoff. Every change
+  appends a `product_match_history_decisions` row with the values, provider, snapshot
+  and writer. Decisions older than the migration have no writer recorded.
+- A fixture or history row is deleted only after its `deleted_fixtures` tombstone.
+- Observations, history and fixtures cannot be truncated.
+- Accepted external predictions and their bindings were already immutable, and
+  `provider_mapping_history` already records every mapping change.
+
+The previous build has writers that name no source, so the migration is not compatible
+with it: the release fences writers, requires a verified backup and recovers forward.
+
+Two limits remain. `SNAPSHOT` proves the provider and its permission, not the value. A
+superuser can still disable a trigger; the runtime roles cannot.
 
 ### Pathway inventory
 
@@ -430,9 +464,9 @@ confirm no writer still depends on them.
 | 13 | Schedule corroboration | `product/schedule_corroboration.py:731` (update at `:782`) | `product_fixtures` kickoff | None | Attribution; `CANONICAL` (`SCHEDULE`) |
 | 14 | Result supersession | `product/result_supersession.py:107` (`:134`) | `product_fixtures` scores | None | Attribution; `CANONICAL` (`RESULT`) |
 | 15 | History corrections | `product/history_corrections.py:28` (`:62`) | history scores, snapshot | None (only `UPDATE OF source_provider_code` is guarded) | Guard `UPDATE OF home_goals, away_goals, kickoff_at, source_snapshot_id` |
-| 16 | History-derived fixtures | `product/sync_history.py:613` (`:640`, `:659`) | `product_fixtures` | PROVIDER `SUSPENDED` predicate (`:632`, `:670`) | `provider_permission()` predicate |
+| 16 | History-derived fixtures | `product/sync_history.py:613` (`:640`, `:659`) | `product_fixtures` | PROVIDER `SUSPENDED` predicate (`:632`, `:670`) | `provider_may_write_fixture()` predicate (full scope, from `provider_permission()`) and attribution per history snapshot |
 | 17 | Fixture requalification | `product/fixture_requalification.py:133` (`:154`) | `product_fixtures` | None | Attribution |
-| 18 | Reviewed kickoff script | `scripts/reviewed_fixture_kickoffs.py:107` (`:132`) | `product_fixtures` kickoff | None | Attribution to its incident or provider |
+| 18 | Reviewed kickoff script | `scripts/reviewed_fixture_kickoffs.py:107` (`:132`) | `product_fixtures` kickoff | None | Attribution to its `fixture_kickoff_corrections` row |
 | 19 | Model-input admission | `record_product_history_decisions()` (`20261127104415`, line 195) | `product_match_history_decisions` | Quarantines, identity trust | `MODEL_INPUT` level |
 | 20 | Go dispatch and schedules | `admin_sync.go:314`, `:1839`; `app.go:262`, `:314`, `:344`, `:374`, `:454`; routes `app.go:127`–`167` | Starts Python CLI jobs | None | Pre-start check, `Eligibility` reasons, stop on control events |
 | 21 | Work claims | `work/storage.py:67`; `product/history_worker.py:39` | Claims | None | `BLOCKED` with `PROVIDER_NOT_PERMITTED` |

@@ -1,0 +1,382 @@
+"""Canonical team, competition and season of a stored or provider identity.
+
+The one read path for identity in MatchForge. It reads only decisions already
+recorded: provider mappings (with operator corrections), provider aliases, team
+merges, competition redirects and season redirects. It never compares names and
+never writes, so it is safe on any read path.
+
+A competition and its seasons stay separate: a competition resolves through
+competition redirects, a season row through season redirects, and neither stands
+for the other. Teams resolve to the team, never to the club: a club's women's,
+youth and reserve sides are different teams.
+
+Results are cached per resolver. Create one per unit of work (a sync run, a
+transaction, a request); a resolver never outlives the decisions it read, so a
+later merge or reversal is seen by the next one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from psycopg import Connection, Cursor
+from psycopg.rows import tuple_row
+
+from football.identity.decisions import Basis, Decision, Outcome
+from football.identity.names import normalize_team_name
+
+# Bindings an operator made or corrected; a sync never replaces them.
+OPERATOR_METHODS = frozenset({"manual"})
+_TEAM_BINDINGS_SQL = """SELECT DISTINCT ON (m.provider_team_id)
+       m.provider_team_id, m.id, m.team_id, m.effective_team_id,
+       football.product_team_merge_at(
+           m.effective_team_id, coalesce(%(at)s::timestamptz, statement_timestamp())),
+       m.mapping_method, m.mapping_confidence,
+       football.product_mapping_trusted('team', m.id, m.effective_team_id)
+FROM football.product_effective_team_mappings m
+JOIN football.providers p ON p.id = m.provider_id
+WHERE p.code = %(provider)s AND m.provider_team_id = ANY(%(natives)s) AND m.valid_to IS NULL
+ORDER BY m.provider_team_id, m.mapping_confidence DESC, m.first_seen_at"""
+# Every identity of each team: itself, the team it is merged into, and every team merged
+# into that one, with their stored names and provider aliases.
+_TEAM_NAMES_SQL = """WITH wanted AS (
+    SELECT t, football.product_team_merge_at(t, statement_timestamp()) AS root
+    FROM unnest(%s::uuid[]) t
+), members AS (
+    SELECT t, t AS member FROM wanted
+    UNION SELECT t, root FROM wanted
+    UNION SELECT w.t, d.absorbed_team_id FROM wanted w
+    JOIN football.product_team_merge_decisions d ON d.survivor_team_id = w.root
+    WHERE football.product_team_merge_at(d.absorbed_team_id, statement_timestamp()) = w.root
+), aliases AS (
+    -- Each member's own aliases and those of provider teams an admission moved to it;
+    -- an alias counts for the team its provider team is now (identity corrections),
+    -- as product_effective_team_aliases decides, through indexed lookups.
+    SELECT m.t, m.member, a.* FROM members m
+    JOIN football.product_team_aliases a ON a.team_id = m.member
+    UNION
+    SELECT m.t, m.member, a.* FROM members m
+    JOIN football.product_identity_admissions ad
+      ON ad.entity_type = 'team' AND ad.canonical_id = m.member
+    JOIN football.team_provider_mappings tm ON tm.id = ad.mapping_id AND tm.valid_to IS NULL
+    JOIN football.providers p ON p.id = tm.provider_id
+    JOIN football.product_team_aliases a
+      ON a.provider_code = p.code AND a.provider_team_id = tm.provider_team_id
+)
+SELECT m.t, pt.name FROM members m JOIN football.product_teams pt ON pt.team_id = m.member
+UNION
+SELECT a.t, a.normalized_name FROM aliases a
+LEFT JOIN football.providers p ON p.code = a.provider_code
+LEFT JOIN football.team_provider_mappings tm
+  ON tm.provider_id = p.id AND tm.provider_team_id = a.provider_team_id AND tm.valid_to IS NULL
+WHERE COALESCE(football.product_team_identity_at(tm.id, statement_timestamp()), tm.team_id,
+               a.team_id) = a.member"""
+_TEAM_ALIAS_SQL = """SELECT football.product_team_merge_at(
+           team_id, coalesce(%(at)s::timestamptz, statement_timestamp())), team_id
+FROM football.product_team_aliases
+WHERE provider_code = %(provider)s AND provider_team_id = %(native)s"""
+_COMPETITION_BINDINGS_SQL = """SELECT m.id, m.competition_id,
+       football.product_competition_root(m.competition_id), m.provider_competition_scope,
+       m.mapping_method, m.mapping_confidence,
+       football.product_mapping_trusted('competition', m.id, m.competition_id)
+FROM football.competition_provider_mappings m
+JOIN football.providers p ON p.id = m.provider_id
+WHERE p.code = %(provider)s AND m.provider_competition_id = %(native)s
+  AND m.valid_to IS NULL
+  AND (%(scope)s::text IS NULL OR m.provider_competition_scope IN ('', %(scope)s))
+ORDER BY m.mapping_confidence DESC, m.first_seen_at, m.id"""
+
+
+@dataclass(frozen=True)
+class TeamBinding:
+    """A provider team ID's mapping in force.
+
+    ``effective_team_id`` is the team the mapping binds after identity corrections: what
+    a new fixture row stores, so reversing a later merge still restores it.
+    ``canonical_id`` is that team through merges in force: what comparisons use.
+    """
+
+    native_id: str
+    mapping_id: UUID
+    team_id: UUID
+    effective_team_id: UUID
+    canonical_id: UUID
+    method: str
+    confidence: float
+    trusted: bool
+
+    @property
+    def full(self) -> bool:
+        """Full confidence and admitted: what ingestion may act on."""
+        return self.confidence == 1 and self.trusted
+
+    @property
+    def operator(self) -> bool:
+        return self.method in OPERATOR_METHODS or self.effective_team_id != self.team_id
+
+    def decision(self, provider: str) -> Decision:
+        return Decision(
+            "team",
+            f"{provider}:{self.native_id}",
+            Outcome.CONFIRMED if self.operator else Outcome.RESOLVED,
+            self.canonical_id,
+            Basis.ADMIN_DECISION if self.operator else Basis.PROVIDER_MAPPING,
+            evidence={
+                "mapping_id": str(self.mapping_id),
+                "mapped_team_id": str(self.team_id),
+                "effective_team_id": str(self.effective_team_id),
+                "mapping_method": self.method,
+                "mapping_confidence": self.confidence,
+                "trusted": self.trusted,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class CompetitionBinding:
+    """One mapping in force of a provider competition ID (one per scope it carries)."""
+
+    mapping_id: UUID
+    competition_id: UUID
+    canonical_id: UUID
+    scope: str
+    method: str
+    confidence: float
+    trusted: bool
+
+    @property
+    def full(self) -> bool:
+        return self.confidence == 1 and self.trusted
+
+
+class IdentityResolver:
+    def __init__(self, connection: Connection[Any]) -> None:
+        self._connection = connection
+        self._teams: dict[tuple[UUID, datetime | None], UUID] = {}
+        self._competitions: dict[UUID, UUID] = {}
+        self._seasons: dict[UUID, UUID] = {}
+        self._team_names: dict[UUID, frozenset[str]] = {}
+        self._team_bindings: dict[tuple[str, datetime | None], dict[str, TeamBinding | None]] = {}
+        self._competition_bindings: dict[
+            tuple[str, str, str | None], tuple[CompetitionBinding, ...]
+        ] = {}
+
+    # --- stored identities --------------------------------------------------------
+
+    def _execute(self, query: str, params: Any = None) -> Cursor[tuple[Any, ...]]:
+        """Run on the caller's connection with tuple rows, whatever its row factory."""
+        return self._connection.cursor(row_factory=tuple_row).execute(query, params)
+
+    def teams(self, team_ids: Iterable[UUID], at: datetime | None = None) -> dict[UUID, UUID]:
+        """The team each ID stands for, through merges in force at ``at`` (now if None)."""
+        ids = set(team_ids)
+        missing = [team for team in ids if (team, at) not in self._teams]
+        if missing:
+            for team, root in self._execute(
+                """SELECT t, football.product_team_merge_at(t, coalesce(%s, statement_timestamp()))
+                   FROM unnest(%s::uuid[]) t""",
+                (at, missing),
+            ):
+                self._teams[(team, at)] = root
+        return {team: self._teams[(team, at)] for team in ids}
+
+    def team_names(self, team_ids: Iterable[UUID]) -> dict[UUID, frozenset[str]]:
+        """The names each team is known by, normalized (``normalize_team_name``).
+
+        Every stored name and provider alias of every identity of the team as merges in
+        force make it: the team, the team it is merged into, and every team merged into
+        that one. A provider alias counts for the team its provider team is now, after
+        identity corrections (``product_effective_team_aliases``).
+        Names only propose candidates; they never decide that two identities
+        are one team.
+        """
+        wanted = set(team_ids)
+        missing = [team for team in wanted if team not in self._team_names]
+        if missing:
+            found: dict[UUID, set[str]] = {team: set() for team in missing}
+            for team, name in self._execute(_TEAM_NAMES_SQL, (missing,)):
+                if name and (form := normalize_team_name(name)):
+                    found[team].add(form)
+            self._team_names.update({team: frozenset(names) for team, names in found.items()})
+        return {team: self._team_names[team] for team in wanted}
+
+    def team(self, team_id: UUID, at: datetime | None = None) -> UUID:
+        return self.teams((team_id,), at)[team_id]
+
+    def competitions(self, competition_ids: Iterable[UUID]) -> dict[UUID, UUID]:
+        """The competition each ID is a copy of, through redirects in force."""
+        return self._roots(competition_ids, self._competitions, "football.product_competition_root")
+
+    def competition(self, competition_id: UUID) -> UUID:
+        return self.competitions((competition_id,))[competition_id]
+
+    def seasons(self, season_ids: Iterable[UUID]) -> dict[UUID, UUID]:
+        """The season row each season ID is an equivalent of (``CanonicalSeasonIdentityV1``)."""
+        return self._roots(season_ids, self._seasons, "football.product_season_root")
+
+    def _roots(
+        self, ids: Iterable[UUID], cache: dict[UUID, UUID], function: str
+    ) -> dict[UUID, UUID]:
+        wanted = set(ids)
+        missing = [item for item in wanted if item not in cache]
+        if missing:
+            cache.update(
+                self._execute(
+                    f"SELECT i, {function}(i) FROM unnest(%s::uuid[]) i",  # noqa: S608 - fixed names
+                    (missing,),
+                ).fetchall()
+            )
+        return {item: cache[item] for item in wanted}
+
+    # --- provider identities ------------------------------------------------------
+
+    def provider_team_bindings(
+        self, provider: str, native_ids: Iterable[str | None], *, at: datetime | None = None
+    ) -> dict[str, TeamBinding]:
+        """The mapping in force of each provider team ID that has one (batched)."""
+        natives = sorted({native for native in native_ids if native})
+        cache = self._team_bindings.setdefault((provider, at), {})
+        missing = [native for native in natives if native not in cache]
+        if missing:
+            found = {
+                row[0]: TeamBinding(
+                    row[0], row[1], row[2], row[3], row[4], row[5], float(row[6]), bool(row[7])
+                )
+                for row in self._execute(
+                    _TEAM_BINDINGS_SQL, {"provider": provider, "natives": missing, "at": at}
+                )
+            }
+            for native in missing:
+                cache[native] = found.get(native)
+        return {native: binding for native in natives if (binding := cache[native]) is not None}
+
+    def provider_competition_bindings(
+        self, provider: str, native_id: str, *, scope: str | None = None
+    ) -> Sequence[CompetitionBinding]:
+        """Every mapping in force of a provider competition ID, strongest first.
+
+        ``scope`` keeps unscoped mappings and those carrying that scope; None keeps all.
+        """
+        key = (provider, native_id, scope)
+        if key not in self._competition_bindings:
+            self._competition_bindings[key] = tuple(
+                CompetitionBinding(
+                    row[0], row[1], row[2], row[3], row[4], float(row[5]), bool(row[6])
+                )
+                for row in self._execute(
+                    _COMPETITION_BINDINGS_SQL,
+                    {"provider": provider, "native": native_id, "scope": scope},
+                )
+            )
+        return self._competition_bindings[key]
+
+    def provider_team(
+        self,
+        provider: str,
+        native_id: str,
+        *,
+        at: datetime | None = None,
+        origin_id: UUID | None = None,
+    ) -> Decision:
+        """The team a provider's team ID stands for.
+
+        Order: the provider mapping in force (an operator binding or identity correction
+        is ``CONFIRMED``), then the provider's own alias record, then ``origin_id``, the
+        ID the provider's deterministic origin rule gives, when that team exists. Every
+        answer follows merges in force at ``at``.
+        """
+        subject = f"{provider}:{native_id}"
+        params = {"provider": provider, "native": native_id, "at": at}
+        binding = self.provider_team_bindings(provider, (native_id,), at=at).get(native_id)
+        if binding is not None:
+            return binding.decision(provider)
+        alias = self._execute(_TEAM_ALIAS_SQL, params).fetchone()
+        if alias is not None:
+            return Decision(
+                "team",
+                subject,
+                Outcome.RESOLVED,
+                alias[0],
+                Basis.PROVIDER_ALIAS,
+                evidence={"alias_team_id": str(alias[1])},
+            )
+        if origin_id is not None:
+            found = self._execute(
+                """SELECT football.product_team_merge_at(
+                       id, coalesce(%s::timestamptz, statement_timestamp()))
+                   FROM football.teams WHERE id = %s""",
+                (params["at"], origin_id),
+            ).fetchone()
+            if found is not None:
+                return Decision(
+                    "team",
+                    subject,
+                    Outcome.RESOLVED,
+                    found[0],
+                    Basis.PROVIDER_ORIGIN,
+                    evidence={"origin_team_id": str(origin_id)},
+                )
+        return Decision("team", subject, Outcome.NO_MATCH, reason="NO_PROVIDER_IDENTITY")
+
+    def provider_competition(
+        self,
+        provider: str,
+        native_id: str,
+        *,
+        scope: str | None = None,
+        full_confidence: bool = False,
+        origin_id: UUID | None = None,
+    ) -> Decision:
+        """The competition a provider's competition ID stands for, through redirects.
+
+        ``scope`` is the normalized provider name for providers that reuse one native
+        ID for several competitions (``competition_identity.competition_scope``); None
+        reads every mapping of the ID. Mappings naming two competitions conflict and
+        resolve to nothing.
+        """
+        subject = f"{provider}:{native_id}" + (f"|{scope}" if scope else "")
+        bindings = [
+            binding
+            for binding in self.provider_competition_bindings(provider, native_id, scope=scope)
+            if not full_confidence or binding.confidence == 1
+        ]
+        roots = sorted({binding.canonical_id for binding in bindings}, key=str)
+        if len(roots) > 1:
+            return Decision(
+                "competition",
+                subject,
+                Outcome.CONFLICTING,
+                reason="MAPPINGS_NAME_SEVERAL_COMPETITIONS",
+                evidence={"competition_ids": [str(root) for root in roots]},
+            )
+        if roots:
+            methods = {binding.method for binding in bindings}
+            operator = bool(methods & OPERATOR_METHODS)
+            return Decision(
+                "competition",
+                subject,
+                Outcome.CONFIRMED if operator else Outcome.RESOLVED,
+                roots[0],
+                Basis.ADMIN_DECISION if operator else Basis.PROVIDER_MAPPING,
+                evidence={"mapping_methods": sorted(methods)},
+            )
+        if origin_id is not None and (
+            root := self._execute(
+                """SELECT football.product_competition_root(id)
+                   FROM football.competitions WHERE id = %s""",
+                (origin_id,),
+            ).fetchone()
+        ):
+            return Decision(
+                "competition",
+                subject,
+                Outcome.RESOLVED,
+                root[0],
+                Basis.PROVIDER_ORIGIN,
+                evidence={"origin_competition_id": str(origin_id)},
+            )
+        return Decision("competition", subject, Outcome.NO_MATCH, reason="NO_PROVIDER_IDENTITY")

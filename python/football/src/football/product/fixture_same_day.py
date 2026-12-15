@@ -41,6 +41,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -51,6 +52,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product import pair_failures
 from football.product.domain import sha256_json
 from football.product.fixture_lineage import canonical_pairing as _canonical
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -76,15 +78,39 @@ SERVED = """NOT EXISTS (
         WHERE q.fixture_id={f}.fixture_id AND q.released_at IS NULL
         OFFSET 0)"""
 
+# An inactive duplicate decision was reversed, not only superseded by a newer one (a chain
+# re-pointed at its final survivor). A recorded reversal names the decision's request;
+# without one, a later active duplicate decision of the copy shows it was superseded, as
+# does one that hides the old survivor behind the copy. A reversal that restores an
+# earlier decision keeps that decision's creation time.
+WITHDRAWN = """(NOT EXISTS (
+                   SELECT 1 FROM football.fixture_identity_resolutions later
+                   WHERE later.active AND later.resolution_status='DUPLICATE_RESOLVED'
+                     AND later.representative_fixture_id<>later.member_fixture_id
+                     AND ((later.member_fixture_id={d}.member_fixture_id
+                           AND later.created_at>{d}.created_at)
+                          OR (later.member_fixture_id={d}.representative_fixture_id
+                              AND later.representative_fixture_id={d}.member_fixture_id)))
+               OR EXISTS (
+                   SELECT 1 FROM football.resolution_review_events undone
+                   WHERE undone.action='CORRECT'
+                     AND undone.detail->>'reverses_request_id'
+                         =split_part({d}.resolution_version,':',2)))"""
+
 # The fixture was hidden by a governed duplicate decision that was later reversed.
-REVERSED = """EXISTS (
+REVERSED = (
+    """EXISTS (
         SELECT 1 FROM football.fixture_identity_resolutions reversed
         WHERE reversed.member_fixture_id={f} AND NOT reversed.active
           AND reversed.resolution_status='DUPLICATE_RESOLVED'
           AND reversed.representative_fixture_id<>reversed.member_fixture_id
           AND (reversed.resolution_version='ProductFixtureSameDayV1'
                OR reversed.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
-               OR reversed.resolution_version LIKE 'FixtureCrossKickoffV1:%%'))"""
+               OR reversed.resolution_version LIKE 'FixtureCrossKickoffV1:%%')
+          AND """
+    + WITHDRAWN.format(d="reversed")
+    + ")"
+)
 
 # Served copies of one pairing on one UTC day with more than one kickoff. Grouping every
 # fixture first is cheap (~1.5 s for 320k fixtures); served checks run only inside the
@@ -335,13 +361,16 @@ def resolve_same_day(
     end: datetime | None = None,
     competition_root: UUID | None = None,
     apply: bool = True,
+    failures: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve eligible same-day clusters; returns one record per cluster.
 
     The scan runs without locks; each eligible cluster is re-assessed and written in its
     own transaction (a savepoint of a caller's) under the identity locks, with the
     dependents backstop checked at once, so a refusal is recorded for that cluster and
-    the others still resolve.
+    the others still resolve. With ``failures``, any other containable failure of one
+    cluster (a lock timeout, a provider permission refusal) is classified there instead
+    of raised (``pair_failures``) and the cluster gets no record.
     """
     with connection.transaction():
         decisions = assess(
@@ -361,14 +390,25 @@ def resolve_same_day(
     # One cluster per locked transaction: a batch of 100 held the identity locks for
     # about 50 seconds and stalled ingestion and convergence behind it (#931).
     for item in eligible:
-        with connection.transaction():
-            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-            current = assess_cluster(connection, item.members)
-            if current is None or current.representative is None:
-                records.append(_record(current or item, 0))
-                continue
-            records.append(_apply(connection, current))
+        if failures is None:
+            records.append(_resolve_cluster(connection, item))
+            continue
+        done, record = pair_failures.contain(
+            connection, failures, "same_day", item.members,
+            partial(_resolve_cluster, connection, item),
+        )  # fmt: skip
+        if done and record is not None:
+            records.append(record)
     return records
+
+
+def _resolve_cluster(connection: Connection[Any], item: Decision) -> dict[str, Any]:
+    with connection.transaction():
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        current = assess_cluster(connection, item.members)
+        if current is None or current.representative is None:
+            return _record(current or item, 0)
+        return _apply(connection, current)
 
 
 def _settle_kickoff(connection: Connection[Any], decision: Decision) -> dict[str, Any] | None:

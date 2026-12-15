@@ -47,8 +47,11 @@ PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
 # Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
 DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
 GLOBAL_RECONCILIATION_HANDLER = "global-fixture-reconciliation@1"
+DUPLICATE_SWEEP_HANDLER = "duplicate-history-sweep@1"
 # Reviewed wrong provider kickoffs, in config/provider-integrity/<operation id>.json.
 PROVIDER_KICKOFF_HANDLER = "provider-kickoff-corrections@1"
+# The owner's decision on a new provider, in config/provider-integrity/<operation id>.json.
+PROVIDER_ADMISSION_HANDLER = "provider-assessed-admission@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -247,6 +250,24 @@ HANDLERS = {
         " a retry opens only the missing holds.",
         execution="COOPERATIVE",
     ),
+    # Runs the provider's FULL assessment, then records the owner's reviewed decision that
+    # cites it. The decision ledger refuses anything but a clean, sufficient assessment.
+    PROVIDER_ADMISSION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261213114007",),
+        "football",
+        (
+            "config/provider-integrity/",
+            "python/football/src/football/product/provider_assessed_admission.py",
+            "python/football/src/football/product/provider_integrity/",
+        ),
+        1,
+        "The provider's current decision is the manifest's, recorded by this operation and"
+        " citing a COMPLETED FULL assessment without open findings.",
+        "Nothing is admitted while a finding is open: the operation waits and assesses again."
+        " To undo an admission record a new provider decision; history is kept.",
+        execution="BOUNDED_STEP",
+    ),
     PROVIDER_KICKOFF_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
         ("20261206120004",),
@@ -351,6 +372,26 @@ HANDLERS = {
         follows_release=True,
         execution="BOUNDED_STEP",
     ),
+    # AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 history sweep: Resolve Duplicates on every
+    # candidate day every 24 hours and on the days R08 merges settle, independent of
+    # R08's own state. Standing: it never completes, it waits for the next sweep.
+    DUPLICATE_SWEEP_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/fixture_matchday_duplicates.py",
+            "python/football/src/football/product/pair_failures.py",
+        ),
+        1,
+        "Every candidate day was reassessed this sweep; each held or failed pair is in"
+        " duplicate-unresolved.json with its reason until it settles.",
+        "Committed days stay resolved. A failed day or pair is retried by the next sweep;"
+        " investigate a recurring one from the register.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="COOPERATIVE",
+    ),
 }
 
 
@@ -369,7 +410,7 @@ check_handler_contract(HANDLERS)
 
 
 def provider_hold_manifest(operation: dict[str, Any]) -> str:
-    """The reviewed manifest a provider hold or kickoff declaration names by its ID."""
+    """The reviewed manifest a provider hold, kickoff or admission names by its ID."""
     return f"config/provider-integrity/{operation['id']}.json"
 
 
@@ -980,6 +1021,7 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
                     if entry["handler"] in {
                         DECLARED_PROVIDER_HOLD_HANDLER,
                         PROVIDER_KICKOFF_HANDLER,
+                        PROVIDER_ADMISSION_HANDLER,
                     }:
                         manifest = provider_hold_manifest(entry)
                         listed = run("ls-tree", "--name-only", head, "--", manifest)

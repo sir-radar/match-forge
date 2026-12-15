@@ -37,20 +37,26 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
+from scripts import maintenance_budget, pitr_archive
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
+from scripts.cluster_identity import operating_identifier
 from scripts.pr_assessment import REPOSITORY
 from scripts.pr_ci_window import Verification
 from scripts.pr_policy import GitTree
 from scripts.release_backup_store import (
+    COPY_OVERDUE_INTERVAL_MINUTES,
     LOCAL_DOES_NOT_PROTECT_AGAINST,
     LOCAL_PROTECTS_AGAINST,
     StorePolicy,
     capacity_problem,
+    copy_retry_delay,
     directory_bytes,
     location_problem,
+    restic_error_line,
     retention_plan,
+    volume_identity,
 )
 from scripts.release_environment import (
     CONTRACT_PATH,
@@ -61,6 +67,14 @@ from scripts.release_environment import (
     validate,
 )
 from scripts.release_impact import analyze_impact
+from scripts.release_physical import (
+    FORMAT as PHYSICAL_FORMAT,
+)
+from scripts.release_physical import (
+    PhysicalPoints,
+    require_isolated_clone,
+    verify_physical_copy,
+)
 from scripts.release_risk import SHA, classify, merge_review, migration_blobs
 
 # Seconds a release waits in one cycle for a running operation step to yield.
@@ -75,6 +89,15 @@ EXEMPTABLE_DECLARATION_CODES = {
 }
 BACKUP_CAPTURE_TIMEOUT_SECONDS = 3600
 HISTORY_LIMIT = 100
+# Release directories beyond the protected set: keep this many newest, and never
+# remove one younger than the minimum age (#1241).
+RELEASE_DIR_KEEP = 10
+RELEASE_DIR_MIN_AGE = timedelta(days=2)
+# Pruning yields to deployment: it stops after this long in one cycle, or as soon
+# as a merge newer than the fetched branch head is waiting, and resumes next idle
+# cycle. One directory can take minutes under memory pressure (#1244).
+RELEASE_DIR_PRUNE_BUDGET = timedelta(minutes=3)
+RELEASE_DIR_MERGE_CHECK_SECONDS = 20.0
 WAL_SAMPLE_SECONDS = 900
 WAL_SAMPLE_LIMIT = 96
 APPLIED_ONLY_PATH = "infrastructure/release/applied-only-migrations.json"
@@ -363,10 +386,24 @@ class Config:
     migration_budget_seconds: int = 300
     migration_rehearsal_factor: float = 2.0
     migration_statement_timeout_seconds: int = 900
+    # A migration statement waits at most this long for a lock, so it can never queue
+    # behind a long reader (a pg_dump holds every table) while blocking all later
+    # queries. Goose runs each file in one transaction, so a timeout rolls the file back.
+    migration_lock_timeout_seconds: int = 10
+    # pg_control_system().system_identifier of the operating cluster, pinned in
+    # infrastructure/release/operating-cluster.json. Every migration and backup
+    # connection must reach it; unset, migrations and backups are blocked.
+    database_system_identifier: str | None = None
     backup_destinations: tuple[dict[str, Any], ...] = ()
     backup_role_env: Path | None = None
     protected_paths: tuple[Path, ...] = ()
+    # The point-in-time archive (scripts/pitr_archive.py); inactive unless enabled here.
+    pitr: dict[str, Any] | None = None
     backup_schedule_hours: int = 24
+    # Once the oldest point missing from a copy destination is this old, busy
+    # cycles copy the newest pending point (at most hourly) instead of waiting
+    # for an idle cycle that a steady stream of merges may never leave.
+    copy_overdue_hours: int = 6
     restore_rehearsal_days: int = 7
     integrity_check_days: int = 7
     ci_window: Path | None = None
@@ -400,10 +437,16 @@ class Config:
             if value.get("backup_role_env")
             else None,
             protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
+            pitr=value.get("pitr"),
             backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
+            copy_overdue_hours=max(1, int(value.get("copy_overdue_hours", 6))),
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
             integrity_check_days=int(value.get("integrity_check_days", 7)),
             ci_window=Path(value["ci_window"]) if value.get("ci_window") else None,
+            migration_lock_timeout_seconds=max(
+                1, int(value.get("migration_lock_timeout_seconds", 10))
+            ),
+            database_system_identifier=operating_identifier(),
             moderate_backup_reuse_minutes=max(
                 0,
                 int(
@@ -741,6 +784,14 @@ class Git:
         except (OSError, subprocess.SubprocessError) as error:
             raise Retry("The Git remote is unreachable; merges will be fetched again.") from error
 
+    def new_merge_waiting(self) -> bool:
+        """Whether the remote branch head differs from the fetched one.
+
+        An unreachable remote or a missing mirror reports no waiting merge, so a
+        network fault never stops maintenance; the next fetch decides.
+        """
+        return maintenance_budget.merge_waiting(self.mirror, self.remote_url, self.branch)
+
     def merged_since(self, base: str) -> list[str]:
         """First-parent commits on the branch after ``base``, oldest first."""
         head = self.run("rev-parse", f"refs/heads/{self.branch}")
@@ -845,6 +896,112 @@ class IncompleteTargets(Exception):
 TABLE_DATA = re.compile(r"^\d+; \d+ \d+ TABLE DATA (\S+) (\S+) ", re.MULTILINE)
 
 
+# A targeted rehearsal restores at most the targeted tables; this bounds each step.
+REHEARSAL_TIMEOUT = 3 * 3600
+SNAPSHOT_COUNT_TIMEOUT = 3600
+# Sequences owned by (serial) or attached to (identity) the targeted tables.
+OWNED_SEQUENCES = """
+SELECT 'sequence|' || sn.nspname || '.' || s.relname || '|' || tn.nspname || '.' || t.relname
+    || '|' || a.attname
+FROM pg_depend d
+JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+JOIN pg_namespace sn ON sn.oid = s.relnamespace
+JOIN pg_class t ON t.oid = d.refobjid
+JOIN pg_namespace tn ON tn.oid = t.relnamespace
+JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+    AND d.deptype IN ('a', 'i') AND tn.nspname || '.' || t.relname = ANY(%(tables)s)
+ORDER BY 1;
+"""
+# Foreign keys whose both sides were restored.
+TARGETED_FOREIGN_KEYS = """
+SELECT n.nspname || '.' || c.relname || '|' || k.conname || '|' || pg_get_constraintdef(k.oid)
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class f ON f.oid = k.confrelid JOIN pg_namespace fn ON fn.oid = f.relnamespace
+WHERE k.contype = 'f' AND n.nspname || '.' || c.relname = ANY(%(tables)s)
+    AND fn.nspname || '.' || f.relname = ANY(%(tables)s)
+ORDER BY 1;
+"""
+# Views and materialized views that read the restored tables, directly or through
+# other views, innermost first.
+TARGETED_VIEWS = """
+WITH RECURSIVE base(oid) AS (
+    SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname || '.' || c.relname = ANY(%(tables)s)
+), dependent(oid, depth) AS (
+    SELECT r.ev_class, 1 FROM pg_rewrite r
+    JOIN pg_depend d ON d.objid = r.oid AND d.classid = 'pg_rewrite'::regclass
+        AND d.refclassid = 'pg_class'::regclass
+    WHERE d.refobjid IN (SELECT oid FROM base) AND r.ev_class NOT IN (SELECT oid FROM base)
+    UNION
+    SELECT r.ev_class, dependent.depth + 1 FROM pg_rewrite r
+    JOIN pg_depend d ON d.objid = r.oid AND d.classid = 'pg_rewrite'::regclass
+        AND d.refclassid = 'pg_class'::regclass
+    JOIN dependent ON d.refobjid = dependent.oid
+    WHERE r.ev_class <> dependent.oid AND dependent.depth < 20
+)
+SELECT c.relkind::text || '|' || n.nspname || '.' || c.relname
+FROM dependent JOIN pg_class c ON c.oid = dependent.oid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('v', 'm')
+GROUP BY c.relkind, n.nspname, c.relname
+ORDER BY max(dependent.depth), 1;
+"""
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def quote_table(name: str) -> str:
+    schema, _, table = name.partition(".")
+    return f"{quote_ident(schema)}.{quote_ident(table)}"
+
+
+def sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def sql_array(values: Iterable[str]) -> str:
+    return "ARRAY[" + ",".join(sql_literal(v) for v in values) + "]::text[]"
+
+
+def snapshot_script(tables: list[str]) -> str:
+    """psql input that exports a snapshot and reads every fact the rehearsal checks in it."""
+    counts = "".join(
+        f"SELECT 'rows|' || {sql_literal(t)} || '|' || count(*) FROM {quote_table(t)};\n"
+        for t in tables
+    )
+    return (
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+        "SET LOCAL statement_timeout = 0;\n"
+        "SELECT 'snapshot|' || pg_export_snapshot();\n"
+        + counts
+        + OWNED_SEQUENCES.replace("%(tables)s", sql_array(tables))
+        + "SELECT 'end';\n"
+    )
+
+
+def parse_snapshot(lines: list[str], tables: list[str]) -> dict[str, Any]:
+    facts: dict[str, Any] = {"snapshot": "", "rows": {}, "sequences": []}
+    for line in lines:
+        kind, _, rest = line.partition("|")
+        if kind == "snapshot":
+            facts["snapshot"] = rest
+        elif kind == "rows":
+            table, _, count = rest.rpartition("|")
+            facts["rows"][table] = int(count)
+        elif kind == "sequence":
+            sequence, table, column = rest.split("|", 2)
+            facts["sequences"].append((sequence, table, column))
+    if not re.fullmatch(r"[0-9A-F]+-[0-9A-F]+-[0-9]+", facts["snapshot"]):
+        raise Retry("The operating database did not export a snapshot.")
+    if missing := sorted(set(tables) - set(facts["rows"])):
+        raise Retry(f"Rows of {', '.join(missing)} were not counted in the snapshot.")
+    return facts
+
+
 def missing_table_data(listing: str, expected: Iterable[str]) -> list[str]:
     """Tables in ``expected`` whose rows ``pg_restore --list`` does not show."""
     stored = {f"{schema}.{table}" for schema, table in TABLE_DATA.findall(listing)}
@@ -859,15 +1016,19 @@ class Database(Protocol):
     def object_problems(self, release: Path | None = None) -> list[str]: ...
     def observe(self) -> dict[str, Any]: ...
     def backup_tables(self, tables: list[str]) -> list[str]: ...
+    def lock_holders(self, tables: list[str] | None) -> list[str]: ...
+    def system_identifiers(self) -> dict[str, str]: ...
 
 
-def with_statement_timeout(url: str, seconds: int) -> str:
-    """Add a server-side statement_timeout to a URL or key=value connection string."""
+def with_statement_timeout(url: str, seconds: int, lock_seconds: int = 0) -> str:
+    """Add a server-side statement_timeout, and lock_timeout when given, to a connection."""
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
     params = conninfo_to_dict(url)
     options = str(params.get("options") or "").strip()
     setting = f"-c statement_timeout={int(seconds) * 1000}"
+    if lock_seconds > 0:
+        setting += f" -c lock_timeout={int(lock_seconds) * 1000}"
     params["options"] = f"{options} {setting}".strip()
     return make_conninfo("", **params)
 
@@ -901,20 +1062,81 @@ SELECT n.nspname || '.' || c.relname AS name,
         AND NOT EXISTS (SELECT FROM pg_inherits i WHERE c.oid IN (i.inhparent, i.inhrelid))
         AS plain,
     EXISTS (SELECT FROM changed WHERE changed.oid = c.oid) AS changed,
-    EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal)
-        OR EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class = c.oid) AS triggers
+    EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class = c.oid) AS rules,
+    c.oid AS oid
 FROM related JOIN pg_class c ON c.oid = related.oid JOIN pg_namespace n ON n.oid = c.relnamespace
 """
+# Functions that run when rows of the given tables change: user triggers, and the
+# functions their column defaults and CHECK constraints call.
+CHANGE_FUNCTIONS = """
+SELECT t.tgfoid AS oid FROM pg_trigger t WHERE t.tgrelid = ANY(%(oids)s) AND NOT t.tgisinternal
+UNION
+SELECT d.refobjid FROM pg_depend d JOIN pg_attrdef a ON a.oid = d.objid
+WHERE d.classid = 'pg_attrdef'::regclass AND d.refclassid = 'pg_proc'::regclass
+    AND a.adrelid = ANY(%(oids)s)
+UNION
+SELECT d.refobjid FROM pg_depend d JOIN pg_constraint k ON k.oid = d.objid
+WHERE d.classid = 'pg_constraint'::regclass AND d.refclassid = 'pg_proc'::regclass
+    AND k.conrelid = ANY(%(oids)s)
+"""
+# Every function outside the system schemas, and whether an extension ships it.
+PROJECT_FUNCTIONS = """
+SELECT p.oid, n.nspname AS schema, p.proname AS name, l.lanname AS language,
+    COALESCE(pg_get_function_sqlbody(p.oid), p.prosrc, '') AS source, p.proconfig AS config,
+    EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+            AND d.objid = p.oid AND d.deptype = 'e') AS extension
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+JOIN pg_language l ON l.oid = p.prolang
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+"""
+RELATIONS = """
+SELECT n.nspname AS schema, c.relname AS name FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    AND n.nspname NOT IN ('information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+"""
+# Sessions a migration's locks would queue behind: any lock on a target table (any table
+# when the targets are unknown), and transactions left idle for over %(idle)s seconds.
+LOCK_HOLDERS = """
+SELECT DISTINCT a.pid, a.application_name, a.state,
+    EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start) AS age_seconds,
+    n.nspname || '.' || c.relname AS relation, l.mode
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE l.locktype = 'relation' AND l.granted AND a.pid <> pg_backend_pid()
+    AND a.datname = current_database() AND a.backend_type = 'client backend'
+    AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+    AND (%(any_table)s OR n.nspname || '.' || c.relname = ANY(%(tables)s))
+UNION
+SELECT a.pid, a.application_name, a.state,
+    EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start), NULL, NULL
+FROM pg_stat_activity a
+WHERE a.pid <> pg_backend_pid() AND a.datname = current_database()
+    AND a.backend_type = 'client backend' AND a.state LIKE 'idle in transaction%%'
+    AND a.state_change < clock_timestamp() - make_interval(secs => %(idle)s)
+ORDER BY 1
+"""
+IDLE_TRANSACTION_SECONDS = 30
+# Application names of dumps. Stopping the API never ends one, so a release does not
+# pause the API to wait for it.
+DUMP_APPLICATIONS = ("pg_dump", "matchforge-release-backup")
+# Rounds of "triggers write more tables" before the closure is declared unknown.
+MAX_TRIGGER_ROUNDS = 20
 
 
 class PostgresDatabase:
     """Read-only observations plus Goose for the migrations a release carries."""
 
     def __init__(
-        self, environment: dict[str, str], tools: Path, statement_timeout_seconds: int = 900
+        self,
+        environment: dict[str, str],
+        tools: Path,
+        statement_timeout_seconds: int = 900,
+        lock_timeout_seconds: int = 10,
     ) -> None:
         self.environment, self.tools = environment, tools
         self.statement_timeout_seconds = statement_timeout_seconds
+        self.lock_timeout_seconds = lock_timeout_seconds
 
     def connect(self) -> Any:
         import psycopg
@@ -958,6 +1180,7 @@ class PostgresDatabase:
                         self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
                         or self.environment["DATABASE_URL"],
                         self.statement_timeout_seconds,
+                        self.lock_timeout_seconds,
                     ),
                     "up",
                 ],
@@ -967,7 +1190,14 @@ class PostgresDatabase:
                 timeout=3600,
             )
         except subprocess.CalledProcessError as error:
-            detail = (error.stderr or error.stdout or "").strip().splitlines()
+            output = error.stderr or error.stdout or ""
+            detail = output.strip().splitlines()
+            if "lock timeout" in output:
+                raise Fail(
+                    f"Migration stopped after waiting {self.lock_timeout_seconds} s for a lock;"
+                    " Goose rolled that file back. Earlier files of this release stay applied."
+                    " Find the session holding the lock before retrying."
+                ) from error
             raise Fail(
                 "Migration failed: " + (detail[-1][:300] if detail else "no output")
             ) from error
@@ -1063,30 +1293,148 @@ class PostgresDatabase:
             "governed_point": dict(governed) if governed else None,
         }
 
-    def backup_tables(self, tables: list[str]) -> list[str]:
-        """Return ``tables``, every table a foreign key action can change, and their FK relatives.
+    def lock_holders(self, tables: list[str] | None) -> list[str]:
+        """Other sessions a migration on ``tables`` would queue behind. Read-only.
 
-        Raises ``IncompleteTargets`` when a write could reach a table this cannot name: an
-        unknown table, a trigger or rule, or a partitioned or inherited table.
+        A session holding any lock on a target table, and any session idle in a
+        transaction for over IDLE_TRANSACTION_SECONDS. ``None`` means the targets could
+        not all be named, so a lock on any table counts. PostgreSQL hides other roles'
+        sessions from the read role, so this uses the migration connection and blocks
+        when that one cannot see them either.
+        """
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(
+            with_statement_timeout(
+                self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+                or self.environment["DATABASE_URL"],
+                15,
+            ),
+            row_factory=dict_row,
+            connect_timeout=5,
+            application_name="matchforge-release-agent-locks",
+        ) as conn:
+            conn.read_only = True
+            seen = conn.execute(
+                "SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS visible"
+            ).fetchone()
+            if seen is None or not seen["visible"]:
+                raise Block(
+                    "The migration login cannot see other sessions (pg_read_all_stats), so the"
+                    " locks a migration would wait for are unknown."
+                )
+            rows = conn.execute(
+                LOCK_HOLDERS,
+                {
+                    "tables": tables or [],
+                    "any_table": tables is None,
+                    "idle": IDLE_TRANSACTION_SECONDS,
+                },
+            ).fetchall()
+        return [
+            f"pid {row['pid']} ({row['application_name'] or 'unnamed'}, {row['state']},"
+            f" transaction {int(row['age_seconds'] or 0)} s)"
+            + (f" holds {row['mode']} on {row['relation']}" if row["relation"] else "")
+            for row in rows
+        ]
+
+    def system_identifiers(self) -> dict[str, str]:
+        """The cluster each operating connection reaches, by connection role. Read-only."""
+        import psycopg
+
+        from scripts.cluster_identity import IDENTITY_SQL
+
+        urls = {
+            "read": self.environment.get("MATCHFORGE_RELEASE_READ_DATABASE_URL")
+            or self.environment["DATABASE_URL"],
+            "migration": self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+            or self.environment["DATABASE_URL"],
+        }
+        found: dict[str, str] = {}
+        for role, url in urls.items():
+            try:
+                with psycopg.connect(
+                    url,
+                    connect_timeout=5,
+                    options="-c default_transaction_read_only=on -c statement_timeout=15000",
+                    application_name="matchforge-release-agent-identity",
+                ) as conn:
+                    row = conn.execute(IDENTITY_SQL).fetchone()
+            except psycopg.Error as error:
+                raise Retry(
+                    f"Could not read the {role} connection's cluster identity: {str(error)[:200]}"
+                ) from error
+            found[role] = str(row[0]) if row else ""
+        return found
+
+    def backup_tables(self, tables: list[str]) -> list[str]:
+        """Return ``tables``, every table their writes can reach, and their FK relatives.
+
+        Writes are followed through foreign key actions, user triggers, and the functions
+        triggers, column defaults and CHECK constraints call (``scripts.trigger_closure``),
+        until no new table appears. Raises ``IncompleteTargets`` when a write could reach a
+        table this cannot name: an unknown table, a rule, dynamic SQL, an unreadable function
+        body, a partitioned or inherited table, or a closure that does not settle.
         """
         import psycopg
 
         try:
             with self.connect() as conn:
-                rows = conn.execute(BACKUP_TABLES, {"tables": tables}).fetchall()
+                return self._backup_closure(conn, tables)
         except psycopg.Error as error:
             raise IncompleteTargets(
                 f"Could not read the tables this migration affects: {str(error)[:200]}"
             ) from error
-        if unknown := sorted(set(tables) - {row["name"] for row in rows}):
-            raise IncompleteTargets(f"Not existing tables: {', '.join(unknown)}.")
-        if unsafe := sorted(row["name"] for row in rows if not row["plain"]):
-            raise IncompleteTargets(f"Not plain tables: {', '.join(unsafe)}.")
-        if active := sorted(row["name"] for row in rows if row["changed"] and row["triggers"]):
-            raise IncompleteTargets(
-                f"Triggers or rules may write other tables from {', '.join(active)}."
+
+    @staticmethod
+    def _backup_closure(conn: Any, tables: list[str]) -> list[str]:
+        from scripts import trigger_closure
+
+        functions = {
+            row["oid"]: trigger_closure.Function(
+                oid=row["oid"],
+                schema=row["schema"],
+                name=row["name"],
+                language=row["language"],
+                source=row["source"],
+                search_path=trigger_closure.search_path(row["config"]),
+                extension=row["extension"],
             )
-        return sorted(row["name"] for row in rows)
+            for row in conn.execute(PROJECT_FUNCTIONS).fetchall()
+        }
+        relations: dict[str, set[str]] = {}
+        for row in conn.execute(RELATIONS).fetchall():
+            relations.setdefault(row["schema"], set()).add(row["name"])
+        frozen = {schema: frozenset(names) for schema, names in relations.items()}
+        targets = list(dict.fromkeys(tables))
+        for _ in range(MAX_TRIGGER_ROUNDS):
+            rows = conn.execute(BACKUP_TABLES, {"tables": targets}).fetchall()
+            if unknown := sorted(set(targets) - {row["name"] for row in rows}):
+                raise IncompleteTargets(f"Not existing tables: {', '.join(unknown)}.")
+            changed = [row for row in rows if row["changed"]]
+            if ruled := sorted(row["name"] for row in changed if row["rules"]):
+                raise IncompleteTargets(f"Rules may write other tables from {', '.join(ruled)}.")
+            roots = [
+                row["oid"]
+                for row in conn.execute(
+                    CHANGE_FUNCTIONS, {"oids": [row["oid"] for row in changed]}
+                ).fetchall()
+            ]
+            found = trigger_closure.closure(roots, functions, frozen)
+            if found.gaps:
+                raise IncompleteTargets(
+                    "Triggers may write tables that cannot be named: " + found.gaps[0]
+                )
+            new = sorted(found.tables - set(targets))
+            if not new:
+                if unsafe := sorted(row["name"] for row in rows if not row["plain"]):
+                    raise IncompleteTargets(f"Not plain tables: {', '.join(unsafe)}.")
+                return sorted(row["name"] for row in rows)
+            targets += new
+        raise IncompleteTargets(
+            f"Trigger writes did not settle within {MAX_TRIGGER_ROUNDS} rounds."
+        )
 
 
 class Services(Protocol):
@@ -1296,8 +1644,15 @@ class ResticBackups:
                 check=True,
                 timeout=timeout,
             ).stdout
-        except (BackupError, OSError, subprocess.SubprocessError) as error:
-            raise Block(f"{target.name}: repository is unreachable.") from error
+        except BackupError as error:
+            raise Block(f"{target.name}: {error.code} — {error}") from error
+        except subprocess.CalledProcessError as error:
+            cause = restic_error_line(error.stderr or "")
+            raise Block(f"{target.name}: Restic exited {error.returncode}: {cause}") from error
+        except subprocess.TimeoutExpired as error:
+            raise Block(f"{target.name}: Restic {args[0]} timed out after {timeout}s.") from error
+        except OSError as error:
+            raise Block(f"{target.name}: repository is unreachable ({error.strerror}).") from error
 
     def reachable(self) -> tuple[list[ResticDestination], dict[str, str]]:
         found, reasons = [], {}
@@ -1521,6 +1876,93 @@ class ResticBackups:
         point["retention_result"] = {"status": "DEFERRED_TO_MAINTENANCE"}
         return point
 
+    def physical(self) -> PhysicalPoints | None:
+        """Standby points, when infrastructure/replica/production.json enables them."""
+        try:
+            target, _ = self.available()
+        except (Block, Retry, OSError, ValueError):
+            return None
+        if target.kind != "LOCAL_REPOSITORY":
+            return None
+        try:
+            return PhysicalPoints.for_agent(
+                self.config.state_dir,
+                self.environment,
+                target.repository,
+                target.environment["RESTIC_PASSWORD_FILE"],
+                self.config.database_system_identifier,
+                tools=self.config.workspace / ".tools",
+            )
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def physical_release_point(
+        self,
+        record: dict[str, Any],
+        migrations: list[Path],
+        progress: Callable[[str], None],
+    ) -> tuple[dict[str, Any] | None, str]:
+        """A verified physical release point, or None and why the logical one is taken."""
+        physical = self.physical()
+        if physical is None:
+            return None, "Physical release points are off."
+        opened, reason = physical.gate()
+        if not opened:
+            return None, reason
+        target, _ = self.available()
+        user = self.environment.get("POSTGRES_USER", "postgres")
+        database = self.environment.get("POSTGRES_DB", "football")
+
+        def rehearse(name: str) -> dict[str, Any] | None:
+            if not migrations:
+                return None
+            return self.rehearse_migrations(
+                name,
+                user,
+                database,
+                migrations,
+                guard=lambda: require_isolated_clone(name, physical.settings.primary_container),
+            )
+
+        try:
+            point = physical.release_point(
+                record,
+                self.database.applied(),
+                rehearse,
+                {"name": target.name, "kind": target.kind, "repository_id": target.repository_id},
+                progress,
+            )
+        except Exception as error:  # noqa: BLE001 - any failure falls back to the logical point
+            return None, f"Physical point failed ({type(error).__name__}: {str(error)[:300]})."
+        catalog = self.catalog()
+        catalog["points"].append({**point, "copies": {}})
+        self.save_catalog(catalog)
+        return point, "Physical point verified."
+
+    def maintain_physical(self, idle: bool) -> dict[str, Any] | None:
+        physical = self.physical()
+        if physical is None:
+            return None
+        catalog = self.catalog()
+        referenced = {
+            p["snapshot_id"]
+            for p in catalog["points"]
+            if p.get("format") == PHYSICAL_FORMAT and not p.get("forgotten_at")
+        }
+        newest_releases = [
+            p["snapshot_id"]
+            for p in catalog["points"]
+            if p.get("format") == PHYSICAL_FORMAT and not p.get("forgotten_at")
+        ][-physical.settings.keep_archives :]
+        status = physical.maintain(idle, keep=set(newest_releases))
+        dropped = set(status.pop("forgotten_ids", []))
+        if dropped & referenced:
+            for point in catalog["points"]:
+                if point.get("snapshot_id") in dropped:
+                    point["forgotten_at"] = iso(self.clock())
+            self.save_catalog(catalog)
+        return status
+
     def recent_verified_point(
         self,
         *,
@@ -1533,7 +1975,8 @@ class ResticBackups:
         for point in reversed(self.catalog().get("points", [])):
             if not point.get("verified_at") or point.get("forgotten_at"):
                 continue
-            if point.get("scope", "DATABASE_ONLY") != "DATABASE_ONLY":
+            # A physical point holds the whole cluster, so it covers the database too.
+            if point.get("scope", "DATABASE_ONLY") not in {"DATABASE_ONLY", "CLUSTER"}:
                 continue
             if require_restore and (point.get("restore_rehearsal") or {}).get("status") != "PASS":
                 continue
@@ -1556,7 +1999,14 @@ class ResticBackups:
         tables: list[str],
         progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Capture and verify a targeted table-level backup for moderate-risk migrations."""
+        """Capture a targeted table-level backup for moderate-risk migrations, and record
+        it only after it has been restored in isolation and checked.
+
+        The dump, the row counts and a schema-only dump share one exported snapshot, so
+        concurrent writes cannot make them disagree. Raises ``IncompleteTargets`` when the
+        tables cannot all be named or the restore rehearsal fails, so the caller takes a
+        full backup instead; nothing is added to the catalogue in that case.
+        """
         phase = progress or (lambda _: None)
         dump_tables = sorted({"public.goose_db_version", *self.database.backup_tables(tables)})
         target, skipped = self.available()
@@ -1564,28 +2014,69 @@ class ResticBackups:
         phase("CLEANUP")
         self.clean_up(target)
         timings: dict[str, Any] = {"cleanup_seconds": elapsed(started)}
-        table_args = ["--strict-names"]
-        for table in dump_tables:
-            table_args.extend(["--table", table])
         filename = f"matchforge-targeted-{record['release_id']}.dump"
         database = self.environment.get("POSTGRES_DB", "football")
         applied = self.database.applied()
-        captured_at = utcnow()
-        started = time.monotonic()
-        phase("DUMP_AND_UPLOAD")
-        digest, size, snapshot = self.capture(
-            target,
-            database,
-            filename,
-            record["release_id"],
-            extra_dump_args=tuple(table_args),
-            extra_tags=("scope:targeted",),
+        name = f"matchforge-release-rehearsal-{secrets.token_hex(4)}"
+        try:
+            started = time.monotonic()
+            phase("REHEARSAL_START")
+            if not self.launch_rehearsal(name, self.rehearsal_image(), []):
+                raise Retry("The isolated restore container could not start.")
+            timings["rehearsal_start_seconds"] = elapsed(started)
+            captured_at = utcnow()
+            with self.exported_snapshot(database, dump_tables) as (snapshot_id, facts):
+                table_args = ["--strict-names", f"--snapshot={snapshot_id}"]
+                for table in dump_tables:
+                    table_args.extend(["--table", table])
+                timings["snapshot_count_seconds"] = facts["seconds"]
+                started = time.monotonic()
+                phase("DUMP_AND_UPLOAD")
+                digest, size, snapshot = self.capture(
+                    target,
+                    database,
+                    filename,
+                    record["release_id"],
+                    extra_dump_args=tuple(table_args),
+                    extra_tags=("scope:targeted",),
+                )
+                timings["dump_and_upload_seconds"] = elapsed(started)
+                started = time.monotonic()
+                phase("REHEARSAL_SCHEMA")
+                self.load_rehearsal_schema(name, database, snapshot_id)
+                timings["rehearsal_schema_seconds"] = elapsed(started)
+            try:
+                started = time.monotonic()
+                phase("CHECKSUM_READ")
+                toc_entries = self.verify(target, snapshot, filename, digest, dump_tables)
+                timings["checksum_read_seconds"] = elapsed(started)
+                started = time.monotonic()
+                phase("REHEARSAL_RESTORE")
+                self.restore_targeted(name, target, snapshot, filename, database)
+                timings["rehearsal_restore_seconds"] = elapsed(started)
+                started = time.monotonic()
+                phase("REHEARSAL_VERIFY")
+                checked = self.check_targeted(name, database, dump_tables, facts, applied)
+                timings["rehearsal_verify_seconds"] = elapsed(started)
+            except (Retry, Block, OSError, subprocess.SubprocessError, ValueError) as error:
+                with contextlib.suppress(Retry, Block, OSError, subprocess.SubprocessError):
+                    self.run(target, "forget", snapshot, timeout=300)
+                raise IncompleteTargets(
+                    f"The targeted backup did not pass its restore rehearsal: {str(error)[:300]}"
+                ) from error
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", "--volumes", name], capture_output=True, check=False
+            )
+        rehearsal_seconds = sum(
+            timings[key]
+            for key in (
+                "rehearsal_start_seconds",
+                "rehearsal_schema_seconds",
+                "rehearsal_restore_seconds",
+                "rehearsal_verify_seconds",
+            )
         )
-        timings["dump_and_upload_seconds"] = elapsed(started)
-        started = time.monotonic()
-        phase("CHECKSUM_READ")
-        toc_entries = self.verify(target, snapshot, filename, digest, dump_tables)
-        timings["checksum_read_seconds"] = elapsed(started)
         point: dict[str, Any] = {
             "kind": "RELEASE",
             "destination": target.name,
@@ -1606,7 +2097,14 @@ class ResticBackups:
             "captured_at": iso(captured_at),
             "verified_at": iso(utcnow()),
             "toc_entries": toc_entries,
-            "restore_rehearsal": None,
+            "restore_rehearsal": {
+                "status": "PASS",
+                "mode": "TARGETED_DATA_INTO_SCHEMA",
+                "network_isolated": True,
+                "applied_migrations_match": True,
+                "duration_seconds": round(rehearsal_seconds, 3),
+                **checked,
+            },
             "retention": "POLICY_PROTECTS_NEWEST_VERIFIED"
             if target.policy
             else "NO_AUTOMATIC_EXPIRY",
@@ -1617,6 +2115,203 @@ class ResticBackups:
         catalog["points"].append({**point, "release_id": record["release_id"], "copies": {}})
         self.save_catalog(catalog)
         return point
+
+    @contextlib.contextmanager
+    def exported_snapshot(
+        self, database: str, tables: list[str]
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Hold a read-only REPEATABLE READ transaction on the operating database and
+        export its snapshot. Yields the snapshot id and, read in that snapshot, each
+        table's row count and the sequences the tables own."""
+        command, environment = self.database_command(
+            "psql",
+            ("--dbname", database, "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+             "--set", "ON_ERROR_STOP=1"),
+        )  # fmt: skip
+        started = time.monotonic()
+        with self.scratch() as errors:
+            session = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                env=environment,
+                text=True,
+                start_new_session=True,
+            )
+            assert session.stdin is not None and session.stdout is not None
+            # A count that never returns must not hold the release forever.
+            deadline = threading.Timer(SNAPSHOT_COUNT_TIMEOUT, session.kill)
+            deadline.start()
+            try:
+                session.stdin.write(snapshot_script(tables))
+                session.stdin.flush()
+                lines = []
+                for line in session.stdout:
+                    if line.strip() == "end":
+                        break
+                    lines.append(line.rstrip("\n"))
+                else:
+                    errors.seek(0)
+                    reason = errors.read().decode(errors="replace").strip()[-300:]
+                    raise Retry(f"Could not export a snapshot of the release tables. {reason}")
+                deadline.cancel()
+                facts = parse_snapshot(lines, tables)
+                facts["seconds"] = elapsed(started)
+                yield facts.pop("snapshot"), facts
+            finally:
+                deadline.cancel()
+                with contextlib.suppress(OSError, ValueError):
+                    session.stdin.write("COMMIT;\n")
+                    session.stdin.close()
+                try:
+                    session.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    session.kill()
+                    session.wait(timeout=60)
+
+    def load_rehearsal_schema(self, name: str, database: str, snapshot_id: str) -> None:
+        """Copy the operating database's schema, read in the dump's snapshot, into the
+        rehearsal server: the targeted data is restored into it as a rollback would."""
+        dump_command, dump_environment = self.release_dump(
+            database, extra_dump_args=("--schema-only", f"--snapshot={snapshot_id}")
+        )
+        user = self.environment["POSTGRES_USER"]
+        restore = [
+            "docker", "exec", "-i", name, "pg_restore", "--username", user,
+            "--dbname", "postgres", "--create", "--no-owner", "--no-acl", "--exit-on-error",
+        ]  # fmt: skip
+        with self.scratch() as dump_errors, self.scratch() as restore_errors:
+            dump = subprocess.Popen(
+                dump_command,
+                cwd=ROOT,
+                stdout=subprocess.PIPE,
+                stderr=dump_errors,
+                env=dump_environment,
+                start_new_session=True,
+            )
+            loaded = subprocess.run(
+                restore, stdin=dump.stdout, stdout=subprocess.DEVNULL, stderr=restore_errors,
+                timeout=1800, check=False,
+            )  # fmt: skip
+            if dump.stdout is not None:
+                dump.stdout.close()
+            dumped = dump.wait(timeout=600)
+            if dumped != 0 or loaded.returncode != 0:
+                restore_errors.seek(0)
+                dump_errors.seek(0)
+                reason = (restore_errors.read() or dump_errors.read()).decode(errors="replace")
+                raise Retry(f"The schema did not load into the rehearsal: {reason.strip()[-300:]}")
+
+    def restore_targeted(
+        self, name: str, target: ResticDestination, snapshot: str, filename: str, database: str
+    ) -> None:
+        """Restore the stored targeted archive's rows, read back from Restic, into the
+        rehearsal schema. Triggers are off as in a rollback restore; foreign keys are
+        checked afterwards."""
+        user = self.environment["POSTGRES_USER"]
+        reader = self.read_back(target, snapshot, filename)
+        with self.scratch() as errors:
+            try:
+                loaded = subprocess.run(
+                    [
+                        "docker", "exec", "-i", name, "pg_restore", "--username", user,
+                        "--dbname", database, "--data-only", "--disable-triggers",
+                        "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction",
+                    ],
+                    stdin=reader.stdout, stdout=subprocess.DEVNULL, stderr=errors,
+                    timeout=REHEARSAL_TIMEOUT, check=False,
+                )  # fmt: skip
+            finally:
+                if reader.stdout is not None:
+                    reader.stdout.close()
+                if reader.poll() is None:
+                    reader.kill()
+                reader.wait(timeout=60)
+            if loaded.returncode != 0:
+                errors.seek(0)
+                reason = errors.read().decode(errors="replace").strip()[-300:]
+                raise Retry(f"The targeted rows did not restore: {reason}")
+
+    def check_targeted(
+        self,
+        name: str,
+        database: str,
+        tables: list[str],
+        facts: dict[str, Any],
+        applied: list[int],
+    ) -> dict[str, Any]:
+        """Compare the rehearsal with the snapshot: rows, the migration ledger, owned
+        sequences, foreign keys among the restored tables, and dependent views."""
+        user = self.environment["POSTGRES_USER"]
+
+        def sql(query: str) -> list[str]:
+            result = subprocess.run(
+                ["docker", "exec", "-i", name, "psql", "-X", "-q", "-At", "-v",
+                 "ON_ERROR_STOP=1", "-U", user, "-d", database],
+                input=query, capture_output=True, text=True, timeout=REHEARSAL_TIMEOUT,
+                check=False,
+            )  # fmt: skip
+            if result.returncode != 0:
+                raise Retry(f"Rehearsal check failed: {result.stderr.strip()[-300:]}")
+            return [line for line in result.stdout.splitlines() if line]
+
+        self.require_rehearsal_cluster(name, user, database)
+        restored = dict(
+            line.split("|", 1)
+            for line in sql(
+                "".join(
+                    f"SELECT {sql_literal(t)} || '|' || count(*) FROM {quote_table(t)};\n"
+                    for t in tables
+                )
+            )
+        )
+        rows = {t: int(restored[t]) for t in tables}
+        if differ := sorted(t for t in tables if rows[t] != facts["rows"][t]):
+            raise Retry(
+                "Restored rows differ from the snapshot: "
+                + ", ".join(f"{t} {rows[t]} != {facts['rows'][t]}" for t in differ[:5])
+            )
+        ledger = sql(
+            "SELECT version_id FROM (SELECT DISTINCT ON (version_id) version_id, is_applied"
+            " FROM public.goose_db_version ORDER BY version_id, id DESC) v"
+            " WHERE is_applied AND version_id <> 0 ORDER BY version_id;"
+        )
+        if [int(v) for v in ledger] != applied:
+            raise Retry("The restored migration ledger differs from the operating database.")
+        for sequence, table, column in facts["sequences"]:
+            value, called, highest = sql(
+                f"SELECT last_value, is_called, coalesce((SELECT max({quote_ident(column)})"
+                f" FROM {quote_table(table)})::text, '') FROM {quote_table(sequence)};"
+            )[0].split("|")
+            if highest and (called != "t" or int(value) < int(highest)):
+                raise Retry(
+                    f"Sequence {sequence} restored at {value} below {table}.{column}"
+                    f" maximum {highest}."
+                )
+        keys = sql(TARGETED_FOREIGN_KEYS.replace("%(tables)s", sql_array(tables)))
+        for key in keys:
+            table, constraint, definition = key.split("|", 2)
+            # Rows were loaded with triggers off: re-adding the constraint checks every row.
+            relation, key_name = quote_table(table), quote_ident(constraint)
+            sql(
+                f"BEGIN; ALTER TABLE {relation} DROP CONSTRAINT {key_name};"
+                f" ALTER TABLE {relation} ADD CONSTRAINT {key_name} {definition}; ROLLBACK;"
+            )
+        views = sql(TARGETED_VIEWS.replace("%(tables)s", sql_array(tables)))
+        for view in views:
+            kind, relation = view.split("|", 1)
+            if kind == "m":
+                sql(f"REFRESH MATERIALIZED VIEW {quote_table(relation)};")
+            else:
+                sql(f"SELECT count(*) FROM (SELECT * FROM {quote_table(relation)} LIMIT 1) v;")
+        return {
+            "rows": rows,
+            "sequences_checked": len(facts["sequences"]),
+            "foreign_keys_checked": len(keys),
+            "views_checked": len(views),
+        }
 
     # -- restore rehearsal -----------------------------------------------------
 
@@ -1815,9 +2510,17 @@ class ResticBackups:
         idle: bool,
         publish_copy: Callable[[str, str], None],
     ) -> dict[str, str]:
-        """Replicate verified points only during maintenance. Persist each verified copy."""
+        """Copy verified points to each attached copy destination and verify each copy.
+
+        Idle cycles copy everything pending. Busy cycles copy only the newest pending
+        point, at most hourly, once the oldest has waited ``copy_overdue_hours``: a
+        steady stream of merges must not leave the newest point on one disk for days.
+        A failed attempt is recorded with its cause and retried after a backoff.
+        """
         catalog = self.catalog()
+        now = self.clock()
         sources = {d.repository_id: d for d in destinations}
+        attempts = catalog.setdefault("copy_attempts", {})
         results: dict[str, str] = {}
         for spec in self.config.backup_destinations:
             if spec.get("copy") is not True:
@@ -1828,33 +2531,166 @@ class ResticBackups:
             if target is None:
                 continue
             pending = self.pending_copies(catalog, target)
+            record = attempts.setdefault(name, {})
             if not pending:
                 results[name] = "COMPLETED"
                 continue
             available = [point for point in pending if point["repository_id"] in sources]
-            if not idle or not available:
+            batch = self.copy_batch(available, record, idle, now)
+            if not batch:
                 continue
             publish_copy(name, "RUNNING")
-            try:
-                self.copy_and_verify(catalog, target, sources, available)
-            except (Block, Retry, KeyError, OSError, ValueError, subprocess.SubprocessError):
-                results[name] = "FAILED"
-            else:
-                if len(available) == len(pending):
-                    results[name] = "COMPLETED"
+            done = self.attempt_copy(catalog, target, sources, batch, record, idle)
+            results[name] = (
+                "FAILED" if not done else "COMPLETED" if len(batch) == len(pending) else "PENDING"
+            )
+            self.save_catalog(catalog)
             publish_copy(name, results[name])
         return results
 
+    def attempt_copy(
+        self,
+        catalog: dict[str, Any],
+        target: ResticDestination,
+        sources: dict[str, ResticDestination],
+        batch: list[dict[str, Any]],
+        record: dict[str, Any],
+        idle: bool,
+    ) -> bool:
+        """Copy and verify one batch; record the cause and the next retry on failure."""
+        now = self.clock()
+        record["last_attempt_at"] = iso(now)
+        if not idle:
+            record["last_busy_attempt_at"] = iso(now)
+        try:
+            # Only locks Restic itself judges stale (no refresh for 30 minutes, or a
+            # dead process on this host) are removed; locks of live processes stay.
+            self.run(target, "unlock", timeout=300)
+            self.copy_and_verify(catalog, target, sources, batch)
+        except (Block, Retry, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+            failures = int(record.get("failures") or 0) + 1
+            record.update(
+                failures=failures,
+                error=str(error)[:400] or type(error).__name__,
+                failed_at=iso(now),
+                next_attempt_at=iso(now + timedelta(minutes=copy_retry_delay(failures))),
+            )
+            return False
+        for key in ("failures", "error", "failed_at", "next_attempt_at"):
+            record.pop(key, None)
+        record["last_success_at"] = iso(self.clock())
+        return True
+
+    def copy_batch(
+        self,
+        available: list[dict[str, Any]],
+        record: dict[str, Any],
+        idle: bool,
+        now: datetime,
+    ) -> list[dict[str, Any]]:
+        """Points to copy this cycle, newest first: the latest state gets off the Mac first.
+
+        The order is fixed when a batch starts; a running batch is never reordered.
+        """
+        if not available:
+            return []
+        retry = record.get("next_attempt_at")
+        if retry and parse_time(retry) > now:
+            return []
+        newest_first = sorted(available, key=lambda p: parse_time(p["captured_at"]), reverse=True)
+        if idle:
+            return newest_first
+        oldest = parse_time(newest_first[-1]["captured_at"])
+        if now - oldest < timedelta(hours=self.config.copy_overdue_hours):
+            return []
+        busy = record.get("last_busy_attempt_at")
+        if busy and now - parse_time(busy) < timedelta(minutes=COPY_OVERDUE_INTERVAL_MINUTES):
+            return []
+        return newest_first[:1]
+
     @staticmethod
-    def pending_copies(catalog: dict[str, Any], target: ResticDestination) -> list[dict[str, Any]]:
+    def pending_copies(
+        catalog: dict[str, Any], target: ResticDestination | str
+    ) -> list[dict[str, Any]]:
+        name = target if isinstance(target, str) else target.name
+        own = None if isinstance(target, str) else target.repository_id
         return [
             p
             for p in catalog["points"]
             if p.get("verified_at")
             and not p.get("forgotten_at")
-            and p.get("repository_id") != target.repository_id
-            and (p.get("copies") or {}).get(target.name) != "COPIED"
+            and p.get("repository_id") != own
+            and (p.get("copies") or {}).get(name) != "COPIED"
         ]
+
+    def copy_status(
+        self, spec: dict[str, Any], available: bool, reason: str | None, idle: bool
+    ) -> dict[str, Any]:
+        """Why points are or are not on a copy destination, and what happens next."""
+        catalog = self.catalog()
+        now = self.clock()
+        name = spec["name"]
+        record = (catalog.get("copy_attempts") or {}).get(name) or {}
+        pending = self.pending_copies(catalog, name)
+        copied = [
+            p
+            for p in catalog["points"]
+            if not p.get("forgotten_at") and (p.get("copies") or {}).get(name) == "COPIED"
+        ]
+        newest = [
+            p for p in catalog["points"] if p.get("verified_at") and not p.get("forgotten_at")
+        ]
+        status: dict[str, Any] = {
+            "pending_points": len(pending),
+            "pending_logical_bytes": sum(int(p.get("bytes") or 0) for p in pending),
+            "pending_since": pending[0]["captured_at"] if pending else None,
+            "newest_copied_point": copied[-1]["captured_at"] if copied else None,
+            "newest_point_copied": bool(newest)
+            and (newest[-1].get("copies") or {}).get(name) == "COPIED",
+        } | {
+            key: record[key]
+            for key in (
+                "failures",
+                "error",
+                "failed_at",
+                "next_attempt_at",
+                "last_attempt_at",
+                "last_success_at",
+            )
+            if record.get(key) is not None
+        }
+        overdue_at = (
+            parse_time(pending[0]["captured_at"]) + timedelta(hours=self.config.copy_overdue_hours)
+            if pending
+            else None
+        )
+        retry = record.get("next_attempt_at")
+        if not pending:
+            state, detail = "COMPLETED", "Every retained verified point has a verified copy."
+        elif not available:
+            state = "WAITING_FOR_DESTINATION"
+            detail = (
+                f"{len(pending)} verified point(s) exist only on the primary repository"
+                f" (oldest {pending[0]['captured_at']})."
+                f" {reason or 'The destination is unavailable.'}"
+                " Copies start automatically once it is attached and identified."
+            )
+        elif retry and parse_time(retry) > now:
+            state = "RETRY_SCHEDULED"
+            detail = (
+                f"Attempt {record.get('failures')} failed at {record.get('failed_at')}:"
+                f" {record.get('error')} Next attempt at {retry}."
+            )
+        elif idle or (overdue_at is not None and now >= overdue_at):
+            state = "DUE"
+            detail = "Copying starts in the next agent cycle that holds the backup lock."
+        else:
+            state = "WAITING_FOR_IDLE"
+            detail = (
+                "Copies run between releases; if releases keep the agent busy, the newest"
+                f" point is copied anyway from {iso(overdue_at) if overdue_at else 'soon'}."
+            )
+        return status | {"state": state, "detail": detail}
 
     def copy_and_verify(
         self,
@@ -1863,9 +2699,15 @@ class ResticBackups:
         sources: dict[str, ResticDestination],
         pending: list[dict[str, Any]],
     ) -> None:
-        for repository_id in dict.fromkeys(p["repository_id"] for p in pending):
-            source = sources[repository_id]
-            points = [p for p in pending if p["repository_id"] == repository_id]
+        """Copy and verify one point at a time, in the order given.
+
+        Each point is marked ``COPIED`` and saved only after its copy passes the
+        read-back SHA-256 and archive check, so an interruption or a failure keeps
+        every point already verified and the next batch carries on from there.
+        Restic skips data the destination already holds.
+        """
+        for point in pending:
+            source = sources[point["repository_id"]]
             self.run(
                 target,
                 "copy",
@@ -1873,24 +2715,32 @@ class ResticBackups:
                 source.repository,
                 "--from-password-file",
                 source.environment["RESTIC_PASSWORD_FILE"],
-                *(point["snapshot_id"] for point in points),
+                point["snapshot_id"],
                 timeout=7200,
             )
-            snapshots = json.loads(self.run(target, "snapshots", "--json", "--tag", self.TAG))
+            snapshots = json.loads(self.run(target, "snapshots", "--json"))
             copied = {
                 snapshot.get("original") or snapshot["id"]: snapshot["id"] for snapshot in snapshots
             }
-            for point in points:
-                snapshot = copied[point["snapshot_id"]]
+            if point.get("format") == PHYSICAL_FORMAT:
+                # The root tree ID binds every file's content; the full read-back proves
+                # every blob on the drive decrypts and matches its hash.
+                trees = {snapshot["id"]: snapshot.get("tree") for snapshot in snapshots}
+                if trees.get(copied[point["snapshot_id"]]) != point["sha256"]:
+                    raise ValueError("The copied physical point's tree differs from the source.")
+                verify_physical_copy(
+                    self.read_back(target, copied[point["snapshot_id"]], point["filename"])
+                )
+            else:
                 self.verify(
                     target,
-                    snapshot,
+                    copied[point["snapshot_id"]],
                     point["filename"],
                     point["sha256"],
                     point.get("target_tables") or (),
                 )
-                point.setdefault("copies", {})[target.name] = "COPIED"
-                self.save_catalog(catalog)
+            point.setdefault("copies", {})[target.name] = "COPIED"
+            self.save_catalog(catalog)
 
     def scheduled_point(self, now: datetime) -> None:
         points = [
@@ -1944,6 +2794,14 @@ class ResticBackups:
             publish(status)
 
         status["copies"] = self.copy_points(destinations, idle, publish_copy)
+        available = {d.name for d in destinations}
+        status["copy_status"] = {
+            spec["name"]: self.copy_status(
+                spec, spec["name"] in available, reasons.get(spec["name"]), idle
+            )
+            for spec in self.config.backup_destinations
+            if spec.get("copy") is True
+        }
         if idle:
             try:
                 self.check_integrity(destinations)
@@ -1972,6 +2830,7 @@ class ResticBackups:
                 "role": "COPY" if spec.get("copy") else "PRIMARY",
                 "available": target is not None,
                 "reason": reasons.get(spec["name"]),
+                "location": self.location(spec, target),
             }
             if target is not None:
                 mine = [
@@ -1997,6 +2856,38 @@ class ResticBackups:
             entries.append(entry)
         return entries
 
+    def location(self, spec: dict[str, Any], target: ResticDestination | None) -> dict[str, Any]:
+        """Where a destination physically writes: path, volume, internal or external."""
+        if target is not None and target.path is not None:
+            path: Path | None = target.path
+        elif spec["kind"] == "ENROLLED_DRIVE":
+            mount = self.environment.get("MATCHFORGE_BACKUP_MOUNT") or os.environ.get(
+                "MATCHFORGE_BACKUP_MOUNT"
+            )
+            path = Path(mount) / "MatchForgeBackup" if mount else None
+        else:
+            repository = str(spec.get("repository", ""))
+            path = Path(repository) if repository.startswith("/") else None
+        if path is None:
+            return {"path": None, "mounted": False, "storage": "UNKNOWN"}
+        if target is None and spec["kind"] == "ENROLLED_DRIVE" and not os.path.ismount(path.parent):
+            # Never describe the internal disk under an unmounted /Volumes path.
+            entry: dict[str, Any] = {"path": str(path), "mounted": False, "storage": "UNKNOWN"}
+        else:
+            entry = volume_identity(path if path.exists() else path.parent)
+            entry["path"] = str(path)
+        if spec["kind"] == "ENROLLED_DRIVE":
+            expected = self.environment.get("MATCHFORGE_BACKUP_VOLUME_UUID") or os.environ.get(
+                "MATCHFORGE_BACKUP_VOLUME_UUID"
+            )
+            entry["expected_volume_uuid"] = expected
+            entry["identity_verified"] = (
+                target is not None
+                and entry.get("storage") == "EXTERNAL"
+                and entry.get("volume_uuid") == expected
+            )
+        return entry
+
     def check_integrity(self, destinations: list[ResticDestination]) -> None:
         """Read a twentieth of each primary repository's data at the configured interval."""
         catalog = self.catalog()
@@ -2016,9 +2907,54 @@ class ResticBackups:
         self, database: str, extra_dump_args: tuple[str, ...] = ()
     ) -> tuple[list[str], dict[str, str]]:
         dump_args = ("--dbname", database, "--format=custom", "--compress=0", *extra_dump_args)
+        return self.database_command("pg_dump", dump_args)
+
+    def dump_cluster(self, database: str) -> str:
+        """The cluster pg_dump would read, through the same container, role and port."""
+        from scripts.cluster_identity import IDENTITY_SQL
+
+        command, environment = self.database_command(
+            "psql",
+            (
+                "--dbname",
+                database,
+                "--no-psqlrc",
+                "--tuples-only",
+                "--no-align",
+                "--command",
+                IDENTITY_SQL,
+            ),
+        )
+        try:
+            result = subprocess.run(
+                command,
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Retry("Could not read the cluster identity of the backup source.") from error
+        return result.stdout.strip()
+
+    def require_dump_cluster(self, database: str) -> None:
+        from scripts.cluster_identity import IdentityMismatch, require
+
+        try:
+            require({"backup": self.dump_cluster(database)}, self.config.database_system_identifier)
+        except IdentityMismatch as error:
+            raise Block(f"{error} Nothing was backed up.") from None
+
+    def database_command(
+        self, program: str, args: tuple[str, ...]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Run ``program`` against the operating database as the backup role."""
+        dump_args = args
         environment = {**os.environ, **self.environment}
         if self.config.backup_role_env is None:
-            return self.compose("pg_dump", *dump_args), environment
+            return self.compose(program, *dump_args), environment
 
         from scripts.capture_architecture_v2_baseline import compose_command
 
@@ -2033,7 +2969,7 @@ class ResticBackups:
 
         environment.update(PGPASSWORD=password, PGAPPNAME="matchforge-release-backup")
         command = compose_command(
-            "pg_dump",
+            program,
             "--host",
             "127.0.0.1",
             "--port",
@@ -2054,6 +2990,7 @@ class ResticBackups:
         extra_dump_args: tuple[str, ...] = (),
         extra_tags: tuple[str, ...] = (),
     ) -> tuple[str, int, str]:
+        self.require_dump_cluster(database)
         dump_command, dump_environment = self.release_dump(
             database, extra_dump_args=extra_dump_args
         )
@@ -2224,6 +3161,55 @@ class ResticBackups:
             "migrations": rehearsed,
         }
 
+    def launch_rehearsal(self, name: str, image: str, volume: list[str]) -> bool:
+        """Start a disposable, network-less rehearsal server and wait for it to accept
+        TCP connections. False when Docker refuses to start it."""
+        user = self.environment["POSTGRES_USER"]
+        started_container = subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--rm",
+                "--network",
+                "none",
+                "--label",
+                self.rehearsal_label,
+                "--name",
+                name,
+                *volume,
+                "-e",
+                f"POSTGRES_USER={user}",
+                "-e",
+                # Only the maintenance database exists, so --create restores the original.
+                "POSTGRES_DB=postgres",
+                "-e",
+                f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
+                "--shm-size",
+                REHEARSAL_SHM,
+                image,
+                *REHEARSAL_SERVER_SETTINGS,
+            ],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if started_container.returncode != 0:
+            return False
+        # The image's initialization server listens only on its Unix socket.
+        # Wait for the final server so it cannot shut down during pg_restore.
+        for _ in range(60):
+            if (
+                subprocess.run(
+                    ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", user],
+                    capture_output=True,
+                ).returncode
+                == 0
+            ):
+                return True
+            time.sleep(2)
+        raise Retry("The isolated restore database did not become ready.")
+
     def rehearse_once(
         self,
         target: ResticDestination,
@@ -2241,53 +3227,10 @@ class ResticBackups:
         mounted = "/rehearsal/archive.dump"
         volume = ["--volume", f"{archive}:{mounted}:ro"] if parallel else []
         try:
-            started_container = subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "-d",
-                    "--rm",
-                    "--network",
-                    "none",
-                    "--label",
-                    self.rehearsal_label,
-                    "--name",
-                    name,
-                    *volume,
-                    "-e",
-                    f"POSTGRES_USER={user}",
-                    "-e",
-                    # Only the maintenance database exists, so --create restores the original.
-                    "POSTGRES_DB=postgres",
-                    "-e",
-                    f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
-                    "--shm-size",
-                    REHEARSAL_SHM,
-                    image,
-                    *REHEARSAL_SERVER_SETTINGS,
-                ],
-                capture_output=True,
-                timeout=120,
-                check=False,
-            )
-            if started_container.returncode != 0:
+            if not self.launch_rehearsal(name, image, volume):
                 if parallel:
                     raise ParallelRestoreFailed("Docker refused parallel restore startup.")
                 raise Retry("The isolated restore container could not start.")
-            # The image's initialization server listens only on its Unix socket.
-            # Wait for the final server so it cannot shut down during pg_restore.
-            for _ in range(60):
-                if (
-                    subprocess.run(
-                        ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", user],
-                        capture_output=True,
-                    ).returncode
-                    == 0
-                ):
-                    break
-                time.sleep(2)
-            else:
-                raise Retry("The isolated restore database did not become ready.")
             free = container_free_bytes(name)
             needed = int(observed["database_bytes"]) + REHEARSAL_WAL_BYTES
             if free is not None and free < needed:
@@ -2335,14 +3278,58 @@ class ResticBackups:
             raise Retry("Isolated restore differs from the operating database.")
         return int(tables), rehearsed
 
+    def require_rehearsal_cluster(self, name: str, user: str, database: str) -> None:
+        from scripts.cluster_identity import IDENTITY_SQL
+
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                name,
+                "psql",
+                "-X",
+                "-At",
+                "-U",
+                user,
+                "-d",
+                database,
+                "-c",
+                IDENTITY_SQL,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        found = result.stdout.strip()
+        if result.returncode != 0 or not found:
+            raise Retry("Could not read the rehearsal server's cluster identity.")
+        if found == self.config.database_system_identifier:
+            raise Block(
+                f"The rehearsal container {name} reaches the operating cluster {found};"
+                " no migration was rehearsed."
+            )
+
     def rehearse_migrations(
-        self, name: str, user: str, database: str, migrations: list[Path]
+        self,
+        name: str,
+        user: str,
+        database: str,
+        migrations: list[Path],
+        guard: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Apply each migration's Up section to the restored copy, one transaction each.
 
         The copy is the release point itself, so row counts and triggers are production's.
-        A migration that does not finish within the budget is stopped there.
+        A migration that does not finish within the budget is stopped there. It refuses
+        a container that reaches the operating cluster.
         """
+        # A physical clone shares the operating cluster's identifier, so it brings its
+        # own isolation guard instead of the identity check.
+        if guard is not None:
+            guard()
+        else:
+            self.require_rehearsal_cluster(name, user, database)
         budget = self.config.migration_budget_seconds
         results: list[dict[str, Any]] = []
         status = "PASS"
@@ -2777,6 +3764,10 @@ class Agent:
                 or not any(r["state"] != "CI_FAILED" for r in self.open_records())
             )
             self.maintain_build_cache(idle)
+            pruning = self.maintain_release_dirs(idle)
+            if pruning.get("stopped") == maintenance_budget.DEPLOYMENT_WAITING:
+                # Deploy first: the next cycle releases the merge, then maintenance resumes.
+                return "OK"
             self.maintain_artifacts(idle)
             self.maintain_backups(idle)
             return "OK"
@@ -3624,6 +4615,121 @@ class Agent:
             self.save()
         return summary
 
+    def live_release_shas(self) -> set[str]:
+        """Return release SHAs named in any running process's command line."""
+        listing = subprocess.run(
+            ["ps", "-axww", "-o", "command="], capture_output=True, text=True, check=False
+        ).stdout
+        root = re.escape(str(self.config.releases_root))
+        return set(re.findall(rf"{root}/([0-9a-f]{{40}})", listing))
+
+    def _retained_release_shas(self) -> set[str]:
+        """SHAs whose directories release, rollback or operations may still need."""
+        root = self.config.releases_root
+        keep: set[str] = set()
+        for link_name in ("current", "previous"):
+            link = root / link_name
+            with contextlib.suppress(OSError):
+                if link.is_symlink() or link.exists():
+                    keep.add(link.resolve().name)
+        for key in ("running", "previous_running", "previous"):
+            if isinstance(sha := (self.state.get(key) or {}).get("sha"), str):
+                keep.add(sha)
+        for record in self.state.get("releases", []):
+            unfinished = record.get("state") not in TERMINAL
+            operations_open = record.get("operation_ids") and not record.get(
+                "operations_completed_at"
+            )
+            if (unfinished or operations_open) and isinstance(record.get("sha"), str):
+                keep.add(record["sha"])
+        return keep | self.live_release_shas()
+
+    def _release_dir_candidates(
+        self, retained: set[str]
+    ) -> tuple[list[tuple[float, Path]], list[Path]]:
+        """Unprotected SHA directories, newest first, and interrupted removals."""
+        candidates: list[tuple[float, Path]] = []
+        leftovers: list[Path] = []
+        for entry in self.config.releases_root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name.startswith(".pruning-release-"):
+                leftovers.append(entry)
+            elif SHA.fullmatch(entry.name) and entry.name not in retained:
+                with contextlib.suppress(OSError):
+                    candidates.append((entry.stat().st_mtime, entry))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates, leftovers
+
+    def _remove_release_dirs(
+        self, doomed: list[Path], leftovers: list[Path]
+    ) -> tuple[list[str], int, int, str | None]:
+        """Rename each directory aside, then delete it, until pruning must yield.
+
+        Interrupted removals finish first. Returns removed names, bytes freed, the
+        number of directories left for a later cycle and why pruning stopped.
+        """
+        removed: list[str] = []
+        freed = 0
+        queue = leftovers + doomed
+        budget = maintenance_budget.Budget(
+            RELEASE_DIR_PRUNE_BUDGET.total_seconds(),
+            self.git.new_merge_waiting,
+            RELEASE_DIR_MERGE_CHECK_SECONDS,
+        )
+        for index, path in enumerate(queue):
+            if index and (stopped := budget.stop_reason()):
+                return removed, freed, len(queue) - index, stopped
+            try:
+                size = directory_bytes(path)
+                target = path
+                if not path.name.startswith(".pruning-release-"):
+                    target = path.with_name(f".pruning-release-{path.name}-{secrets.token_hex(4)}")
+                    path.rename(target)
+                    removed.append(path.name)
+                remove_tree(target)
+            except OSError:
+                continue
+            freed += size
+        return removed, freed, 0, None
+
+    def maintain_release_dirs(self, idle: bool) -> dict[str, Any]:
+        """Remove old release directories nothing serves, rolls back to or runs from.
+
+        Runs only while idle, before artifact collection, so shared artifacts that
+        only the removed releases referenced are freed in the same cycle. It yields
+        to deployment (``stopped``) and resumes from the remaining directories.
+        """
+        previous = self.state.get("release_dir_gc") or {}
+        root = self.config.releases_root
+        if not idle or not root.is_dir():
+            return previous
+        retained = self._retained_release_shas()
+        candidates, leftovers = self._release_dir_candidates(retained)
+        cutoff = (self.clock() - RELEASE_DIR_MIN_AGE).timestamp()
+        doomed = [path for mtime, path in candidates[RELEASE_DIR_KEEP:] if mtime < cutoff]
+        removed, freed, deferred, stopped = self._remove_release_dirs(doomed, leftovers)
+        summary = {
+            "observed_at": iso(self.clock()),
+            "retained_count": len(candidates) - len(doomed),
+            "protected_count": len(retained),
+            "removed_count": len(removed),
+            "removed": removed[:50],
+            "freed_bytes": freed,
+            "deferred_count": deferred,
+            "stopped": stopped,
+        }
+        self.state["release_dir_gc"] = summary
+        if removed or leftovers or stopped or not previous:
+            self.save()
+            if removed:
+                self.event(
+                    None,
+                    "RELEASE_DIRS_PRUNED",
+                    f"Removed {len(removed)} old release directories.",
+                )
+        return summary
+
     def maintain_backups(self, idle: bool) -> None:
         """Scheduled points, integrity checks and copies run only between releases."""
         previous = self.state.get("backups") or {}
@@ -3635,9 +4741,20 @@ class Agent:
         try:
             with resource_lock(self.config.state_dir, "release-backups") as acquired:
                 status = self.backups.maintain(idle, publish) if acquired else previous
+                maintain_physical = getattr(self.backups, "maintain_physical", None)
+                if acquired and maintain_physical is not None:
+                    physical = maintain_physical(idle)
+                    if physical is not None:
+                        status = status | {"physical": physical}
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
         updated = status | {"activity": "IDLE"}
+        archive = self.archive_gate()
+        if archive.enabled:
+            # ``status`` may be the previous one, which already carries the archive's part.
+            own = str(status.get("message") or "").split("PITR: ")[0].strip()
+            part = f"PITR: {archive.message}" if archive.message else ""
+            updated["message"] = f"{own} {part}".strip()
         if updated != previous:
             self.state["backups"] = updated
             self.save()
@@ -4754,6 +5871,26 @@ class Agent:
                 return True, requirement
         return False, requirement
 
+    def archive_gate(self) -> pitr_archive.Gate:
+        try:
+            settings = pitr_archive.load_settings(self.config.pitr, self.config.state_dir)
+        except (KeyError, OSError, ValueError) as error:
+            detail = f"The PITR configuration is invalid: {type(error).__name__}."
+            return pitr_archive.Gate(True, False, (detail,), message=detail)
+        return pitr_archive.gate(settings, self.clock())
+
+    def consult_archive(self, record: dict[str, Any]) -> None:
+        """Record what the archive offers this release, and wait while its storage is critical.
+
+        The release's own backup is always taken as before; ``would_cover`` is evidence only.
+        """
+        archive = self.archive_gate()
+        if not archive.enabled:
+            return
+        record.setdefault("backup_decision", {})["pitr"] = archive.describe()
+        if archive.hold:
+            raise Block(archive.hold)
+
     def step_backup(self, record: dict[str, Any]) -> None:
         requirement = record["backup_requirement"]
         decision = record.setdefault(
@@ -4762,11 +5899,13 @@ class Agent:
         if requirement == "NOT_REQUIRED":
             record["gates"]["backup"] = "NOT_REQUIRED"
             return
+        self.consult_archive(record)
         if record.get("backup_point"):
             record["gates"]["backup"] = "PASS"
             return
         self.refresh_target(record)
         self.check_environment(record, {"runtime", "build"})
+        self.require_cluster("backed up")
 
         reused, requirement = self._try_reuse_backup_point(record, requirement, decision)
         if reused:
@@ -4830,11 +5969,24 @@ class Agent:
             else "VERIFIED_CHECKSUM"
         )
         decision["method"] = f"FULL_{full_req}"
+        migrations = self.rehearsal_migrations(record)
+        physical = getattr(self.backups, "physical_release_point", None)
+        if physical is not None:
+            outcome: tuple[dict[str, Any] | None, str] = physical(
+                record, migrations, lambda name: self.backup_phase(record, f"PHYSICAL_{name}")
+            )
+            point, reason = outcome
+            decision["physical"] = reason
+            if point is not None:
+                decision["method"] = "PHYSICAL_VERIFIED_RESTORE"
+                return point
+            if not reason.startswith("Physical release points are"):
+                self.event(record, "BACKUP_FALLBACK", f"{reason} Taking the logical point.")
         return self.backups.create(
             record,
             full_req,
             progress=lambda name: self.backup_phase(record, name),
-            migrations=self.rehearsal_migrations(record),
+            migrations=migrations,
         )
 
     def backup_phase(self, record: dict[str, Any], name: str | None) -> None:
@@ -4927,10 +6079,29 @@ class Agent:
             + ". The API keeps serving; a faster forward migration is needed."
         )
 
+    def require_cluster(self, action: str) -> None:
+        """Block unless every operating connection reaches the configured cluster."""
+        from scripts.cluster_identity import IdentityMismatch, require
+
+        try:
+            require(self.database.system_identifiers(), self.config.database_system_identifier)
+        except IdentityMismatch as error:
+            raise Block(f"{error} Nothing was {action}.") from None
+
     def apply_migrations(self, record: dict[str, Any], pending: list[int]) -> None:
+        # Before anything stops: a wrong cluster leaves the serving release untouched.
+        self.require_cluster("migrated")
+        holders = self.migration_lock_holders(record)
+        dumps = [h for h in holders if any(f"({name}," in h for name in DUMP_APPLICATIONS)]
+        if dumps and not record.get("api_stopped"):
+            raise Block(
+                f"A database dump holds locks the migration needs: {dumps[0]}."
+                " Migration retries next cycle."
+            )
         self.check_migration_rehearsal(record)
         self.check_ledger(record["sha"])
         self.check_objects(record["sha"])
+        self.consult_archive(record)
         try:
             self.check_runtime(record)
             # The exact commit and CI gates must pass before stopping writers.
@@ -4945,7 +6116,7 @@ class Agent:
             self.pause_api(
                 record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
             )
-        if self.database.busy():
+        if self.database.busy() or self.migration_lock_holders(record):
             self.drain_writers(record)
         try:
             self.begin_deployment(record, prefix)
@@ -4989,19 +6160,47 @@ class Agent:
         waited = 0.0
         intervals = iter((0.25, 0.5))
         while waited < budget:
-            if not self.database.busy():
+            if not self.database.busy() and not self.migration_lock_holders(record):
                 return
             interval = min(next(intervals, 1.0), budget - waited)
             self.sleep(interval)
             waited += interval
-        if self.database.busy():
+        busy = self.database.busy()
+        holders = self.migration_lock_holders(record)
+        if busy or holders:
             if not record["writers_fenced"]:
                 self.restore_previous_api(record)
+            if busy:
+                raise Block(
+                    "Database work outside the API is still active"
+                    f" {self.config.drain_timeout_seconds} s after pausing the API;"
+                    " migration retries next cycle."
+                )
             raise Block(
-                "Database work outside the API is still active"
-                f" {self.config.drain_timeout_seconds} s after pausing the API;"
-                " migration retries next cycle."
+                f"The migration would wait for locks {self.config.drain_timeout_seconds} s"
+                f" after pausing the API: {'; '.join(holders[:3])}. Migration retries next cycle."
             )
+
+    def migration_lock_holders(self, record: dict[str, Any]) -> list[str]:
+        """Sessions the pending migrations' locks would queue behind (empty if none).
+
+        Targets come from the release's own analysis; a migration without a complete
+        analysis makes a lock on any table count.
+        """
+        applied = set(self.database.applied())
+        pending = [v for v in record.get("added_migrations") or [] if v not in applied]
+        if not pending:
+            return []
+        analyses = record.get("migration_analysis") or {}
+        tables: list[str] | None = []
+        for version in pending:
+            analysis = analyses.get(str(version))
+            if not analysis or analysis.get("target_gaps") is None or analysis["target_gaps"]:
+                tables = None
+                break
+            assert tables is not None
+            tables += [t for t in analysis.get("target_tables") or [] if t not in tables]
+        return self.database.lock_holders(tables)
 
     def after_failed_migration(self, record: dict[str, Any]) -> None:
         """Goose applies each file in its own transaction; restore service on what remains."""
@@ -5233,6 +6432,8 @@ LAUNCHD_LABELS = {
     "operations": "com.matchforge.operations",
     "api": "com.matchforge.api",
     "web": "com.matchforge.web",
+    "pitr-monitor": "com.matchforge.pitr-monitor",
+    "pitr-maintain": "com.matchforge.pitr-maintain",
 }
 
 
@@ -5255,7 +6456,23 @@ def launchd_jobs(config: Config, config_path: Path) -> dict[str, dict[str, Any]]
         }
 
     service = {"KeepAlive": True, "ThrottleInterval": 10}
-    return {
+    archive = {
+        name: job(
+            name,
+            [
+                "-c",
+                'cd "$1" && exec ./.venv/bin/python -m scripts.pitr_archive "$2" "$3"',
+                "pitr",
+                str(current),
+                name.removeprefix("pitr-"),
+                str(config_path),
+            ],
+            StartInterval=seconds,
+        )
+        for name, seconds in (("pitr-monitor", 60), ("pitr-maintain", 900))
+        if (config.pitr or {}).get("enabled") is True
+    }
+    return archive | {
         "agent": job(
             "agent",
             [
@@ -5342,7 +6559,10 @@ def build_agent(config: Config) -> Agent:
     environment = load_environment(config.runtime_env)
     mirror = config.state_dir / "mirror.git"
     database = PostgresDatabase(
-        environment, config.workspace / ".tools", config.migration_statement_timeout_seconds
+        environment,
+        config.workspace / ".tools",
+        config.migration_statement_timeout_seconds,
+        config.migration_lock_timeout_seconds,
     )
     return Agent(
         config=config,

@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 
 
 def correspondence_blocker(pair: dict[str, Any]) -> str | None:

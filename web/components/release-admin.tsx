@@ -6,9 +6,10 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, backupScopeLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, rehearsalStatusLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPhysical, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
+const count = (value: number) => value.toLocaleString("en-GB");
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
 const BUILD_STAGES = [
@@ -106,6 +107,29 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
   </>;
 }
 
+// The duplicate history sweep's own numbers (#1197): this sweep, never a running total.
+function DuplicateSweep({ summary }: { summary: DuplicateSweepSummary }) {
+  const { days, pairs } = summary;
+  const listed = (record: Record<string, number>) => Object.entries(record).map(([name, value]) =>
+    <li key={name}><code>{name}</code>: {count(value)}</li>);
+  return <>
+    <dt>Duplicate sweep</dt>
+    <dd>{summary.completed_at ? `Completed ${date(summary.completed_at)}` : summary.started_at ? `Running since ${date(summary.started_at)}` : "Not started"}
+      {summary.next_sweep_at && ` · next ${date(summary.next_sweep_at)}`}</dd>
+    <dt>Days this sweep</dt>
+    <dd>{count(days.done)} of {count(days.scheduled)} swept ({count(days.discovered)} discovered, {count(days.left)} left) · {count(days.failed)} failed</dd>
+    <dt>Pairs this sweep</dt><dd>{count(pairs.resolved)} resolved · {count(pairs.dismissed)} dismissed as two matches</dd>
+    <dt>Pairs held now</dt>
+    <dd>{count(pairs.awaiting_evidence)} awaiting evidence · {count(pairs.owner_decision)} need your decision · {count(pairs.failed)} failed
+      ({count(pairs.permission_refused)} refused by provider permission{pairs.unconfirmed ? `, ${count(pairs.unconfirmed)} unconfirmed` : ""})</dd>
+    <dt>Recurring</dt>
+    <dd>{count(pairs.recurring)} held since an earlier sweep · {pairs.recreated === null ? "recreated not measured" : `${count(pairs.recreated)} recreated after a reversed decision`}</dd>
+    {Object.keys(summary.reasons).length > 0 && <><dt>Held reasons</dt><dd><ul>{listed(summary.reasons)}</ul></dd></>}
+    {Object.keys(summary.permission_refusals).length > 0 && <><dt>Permission refusals</dt><dd><ul>{listed(summary.permission_refusals)}</ul></dd></>}
+    {Object.keys(summary.failure_classes).length > 0 && <><dt>Failures by class</dt><dd><ul>{listed(summary.failure_classes)}</ul></dd></>}
+  </>;
+}
+
 const STAGE_LABELS: Record<string, string> = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", PENDING: "not started" };
 const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
 const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
@@ -162,6 +186,7 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
       {!operation.verification && operation.verification_requirement && <><dt>Required verification</dt><dd>{operation.verification_requirement}</dd></>}
       {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
       <CommandEvidence operation={operation} />
+      {operation.duplicate_sweep?.summary && <DuplicateSweep summary={operation.duplicate_sweep.summary} />}
     </dl>
     </details>
     <OperationOverview operation={operation} />
@@ -617,8 +642,12 @@ function RehearsalTiming({ rehearsal }: { rehearsal: NonNullable<ReleaseBackupPo
 
 function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
   const timings = point.timings ?? {}, rehearsal = point.restore_rehearsal, plan = timings.restore_plan;
+  const targeted = point.scope === "TARGETED_TABLES";
   return <div>
     <h3>Release point</h3>
+    <p>{backupScopeLabel(point)} · {rehearsalStatusLabel(point)}{targeted && point.target_tables && point.target_tables.length > 0 && <> · <code>{point.target_tables.join(", ")}</code></>}</p>
+    {targeted && <p>Restores only these tables into the existing schema. A complete point is still needed to recover the whole database.</p>}
+    {targeted && rehearsal?.status === "PASS" && <p>Checked after restore: row counts and the migration ledger, {rehearsal.sequences_checked ?? 0} owned sequence(s), {rehearsal.foreign_keys_checked ?? 0} foreign key(s), {rehearsal.views_checked ?? 0} dependent view(s).</p>}
     <dl className="grid gap-3 sm:grid-cols-3">
       <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
       <div><dt>{timings.checksum_read_seconds !== undefined && timings.archive_list_seconds === undefined ? "Checksum and archive listing" : "Checksum verification"}</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
@@ -734,29 +763,87 @@ function RecoveryReadiness({ view }: { view: ReleaseView }) {
 const PROTECTION: Record<string, string> = { DATABASE_CORRUPTION: "database corruption", OPERATIONAL_MISTAKE: "operational mistakes", DISK_FAILURE: "disk failure", DEVICE_LOSS: "device loss" };
 const protection = (values: string[] | undefined) => (values ?? []).map((value) => PROTECTION[value] ?? value).join(" and ");
 
-function copyStatus(copy: string | undefined, available: boolean) {
+function copyStatus(copy: string | undefined, available: boolean, status?: ReleaseBackupCopyStatus) {
+  if (copy === "RUNNING") return "Running · copying and verifying";
+  if (status) {
+    const pending = `${status.pending_points.toLocaleString("en-GB")} point${status.pending_points === 1 ? "" : "s"} not yet copied${status.pending_since ? ` (oldest ${date(status.pending_since)})` : ""}`;
+    switch (status.state) {
+      case "COMPLETED": return "Completed · every retained verified point has a verified copy";
+      case "WAITING_FOR_DESTINATION": return `Waiting for the drive · ${pending}`;
+      case "RETRY_SCHEDULED": return `Failed · ${pending}; retry ${status.next_attempt_at ? date(status.next_attempt_at) : "scheduled"}`;
+      case "DUE": return `Due · ${pending}; copying in the next agent cycle`;
+      case "WAITING_FOR_IDLE": return `Waiting for a quiet moment · ${pending}`;
+    }
+  }
   if (copy === "PENDING" || copy === "WAITING_FOR_DESTINATION") {
     return available ? "Pending · queued for backup maintenance" : "Pending · waiting for the drive";
   }
-  if (copy === "RUNNING") return "Running · copying and verifying";
   if (copy === "COMPLETED") return "Completed · copies are current";
   if (copy === "CURRENT") return "Current · checksums not recorded by this agent version";
   if (copy === "FAILED" || copy?.startsWith("COPY_FAILED:")) return "Failed · will retry automatically";
   return "Not yet observed";
 }
 
-function BackupDestination({ destination: d, copy }: { destination: ReleaseBackupDestination; copy?: string }) {
+const STORAGE: Record<ReleaseBackupLocation["storage"], string> = { INTERNAL: "internal storage of this Mac", EXTERNAL: "external drive", UNKNOWN: "storage not identified" };
+
+function Location({ location: l }: { location?: ReleaseBackupLocation }) {
+  if (!l) return null;
+  if (!l.mounted) return <p><strong>Not mounted</strong>{l.path && <> · expected at <code>{l.path}</code></>}{l.expected_volume_uuid && <> · enrolled volume <code>{l.expected_volume_uuid}</code></>}</p>;
+  return <p>
+    Writes to <code>{l.path}</code> on {l.volume_name ? <>volume <strong>{l.volume_name}</strong> </> : null}({STORAGE[l.storage]}{l.bus ? `, ${l.bus}` : ""}{l.filesystem ? `, ${l.filesystem}` : ""})
+    {l.volume_uuid && <> · UUID <code>{l.volume_uuid}</code></>}
+    {l.identity_verified !== undefined && (l.identity_verified ? " · identity verified" : <strong> · identity NOT verified</strong>)}
+    {l.free_bytes !== undefined && l.capacity_bytes !== undefined && ` · ${gb(l.free_bytes)} free of ${gb(l.capacity_bytes)}`}
+  </p>;
+}
+
+function BackupDestination({ destination: d, copy, status }: { destination: ReleaseBackupDestination; copy?: string; status?: ReleaseBackupCopyStatus }) {
   const point = d.latest_point;
   return <div>
     <dt>{d.name} · {d.role === "COPY" ? "copy destination" : "primary"}</dt>
     <dd>
       {d.available ? "Available" : <strong>Unavailable{d.role === "COPY" ? " — releases continue; copies catch up when it is attached" : ""}</strong>}{!d.available && d.reason && <> · {d.reason}</>}
+      <Location location={d.location} />
       {point && <p>Latest point <code>{shortSha(point.snapshot_id)}</code> · {point.kind.toLowerCase()} · verified {date(point.verified_at)}{point.restore_rehearsal && ` · restore rehearsal ${point.restore_rehearsal.toLowerCase()}`}</p>}
       {d.available && <p>{d.points.toLocaleString("en-GB")} retained points{d.last_integrity_check_at && ` · integrity checked ${date(d.last_integrity_check_at)}`}</p>}
       {d.max_repository_bytes !== undefined && d.repository_bytes !== undefined && <p>{gb(d.repository_bytes)} of {gb(d.max_repository_bytes)} allocation · {gb(d.free_bytes ?? 0)} free on disk, floor {gb(d.min_free_bytes ?? 0)} · keeps last {d.keep_last}, {d.keep_daily} daily, {d.keep_weekly} weekly and always the newest verified point</p>}
       {d.protects_against && <p>Protects against {protection(d.protects_against)}; not against {protection(d.does_not_protect_against)}.</p>}
-      {d.role === "COPY" && <p role="status">Copy status: {copyStatus(copy, d.available)}</p>}
+      {d.role === "COPY" && <p role="status">Copy status: {copyStatus(copy, d.available, status)}</p>}
+      {d.role === "COPY" && status && status.state !== "COMPLETED" && <p>{status.detail}{status.error && status.state !== "RETRY_SCHEDULED" && <> Last failure: {status.error}</>}</p>}
     </dd>
+  </div>;
+}
+
+function OffMachine({ backups }: { backups: ReleaseBackups }) {
+  const copies = Object.entries(backups.copy_status ?? {});
+  if (!copies.length) return null;
+  const protectedNow = copies.some(([, s]) => s.newest_point_copied);
+  return <p role="status">{protectedNow
+    ? <>The newest verified point has a verified copy off this Mac&apos;s internal disk ({copies.filter(([, s]) => s.newest_point_copied).map(([n]) => n).join(", ")}).</>
+    : <strong>The newest verified point exists only on this Mac&apos;s internal disk. It is not protected against disk failure or loss of the Mac until a copy is verified.</strong>}</p>;
+}
+
+const STANDBY_LABELS: Record<string, string> = {
+  HEALTHY: "streaming", LAGGING: "behind", DISCONNECTED: "disconnected", STANDBY_DOWN: "stopped",
+  UNREACHABLE: "unreachable", PRIMARY_UNAVAILABLE: "primary unavailable", SLOT_LOST: "slot lost, rebuilding",
+  NOT_REPLAYING: "not replaying", NOT_A_STANDBY: "not a standby", IDENTITY_MISMATCH: "a different cluster",
+};
+
+function PhysicalPoints({ physical: p }: { physical: ReleaseBackupPhysical }) {
+  if (p.mode === "OFF") return null;
+  const newest = p.newest_verified, last = p.last_attempt;
+  return <div role="group" aria-label="Standby snapshot points">
+    <h3>Standby snapshot points</h3>
+    <p role="status">{p.gate.open
+      ? <>Releases use a verified standby snapshot, with the logical backup as fallback.</>
+      : <>Releases use the logical backup. {p.gate.reason}</>}</p>
+    <dl className="grid gap-1 sm:grid-cols-2">
+      <dt>Standby</dt><dd>{STANDBY_LABELS[p.standby.state] ?? p.standby.state}{p.standby.lag_bytes !== undefined && p.standby.lag_bytes > 0 ? ` · ${p.standby.lag_bytes.toLocaleString("en-GB")} bytes behind` : ""}</dd>
+      <dt>Destination</dt><dd>internal repository, then copied to the enrolled drive</dd>
+      <dt>Newest restorable point</dt><dd>{newest ? <>{newest.finished_at ?? newest.point_id} · restored in isolation{newest.amcheck === "PASS" ? ", pg_amcheck passed" : ""}</> : "none yet"}</dd>
+      {last && last.state !== "VERIFIED" && <><dt>Last attempt</dt><dd>{last.state}{last.reason ? `: ${last.reason}` : ""}</dd></>}
+    </dl>
+    {p.error && <p role="alert">Standby maintenance failed: {p.error}</p>}
   </div>;
 }
 
@@ -765,7 +852,9 @@ function BackupStorage({ view }: { view: ReleaseView }) {
   return <section className={panel} aria-labelledby="release-backups">
     <h2 id="release-backups">Backup storage</h2>
     {!backups ? <p>Not yet observed by the release agent.</p> : <>
-      <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} />)}</dl>
+      <OffMachine backups={backups} />
+      <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} status={backups.copy_status?.[d.name]} />)}</dl>
+      {backups.physical && <PhysicalPoints physical={backups.physical} />}
       {backups.activity === "MAINTAINING" && <p role="status">Backup maintenance in progress.</p>}
       {backups.message && <p role="status">{backups.message}</p>}
     </>}
@@ -826,6 +915,7 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
         <td><GateList record={record} /></td>
         <td>{record.backup_requirement && <p>{backupRequirementLabel(record.backup_requirement)}</p>}
           {record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>
+            <p>{backupScopeLabel(record.backup_point)} · {rehearsalStatusLabel(record.backup_point)}</p>
             {record.backup_point.restore_rehearsal && <p><RehearsalTiming rehearsal={record.backup_point.restore_rehearsal} /></p>}
             <RestoreComparison comparison={record.restore_comparison} /></> : gateLabel(record.gates.backup)}</td>
         <td><HistoryOutcome record={record} showDetails={record.release_id !== latestId} /></td>

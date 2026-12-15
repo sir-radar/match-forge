@@ -10,12 +10,15 @@ from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from football.identity.names import normalize_team_name, similar_names
 from football.product.competition_identity import (
     CompetitionNameKey,
+    competition_alias_keys,
     competition_markers,
     competition_name_key,
+    country_slug,
 )
-from football.product.domain import normalize_team_name
+from football.product.competition_language import translated_names_agree
 from football.product.external_match_context import (
     CompetitionContext,
     CompetitionRelation,
@@ -29,8 +32,9 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V6"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V8"
 
+AliasScope = Literal["COMPETITION", "COUNTRY", "GLOBAL", "UNSCOPED"]
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
     "EXACT_KICKOFF",
@@ -101,7 +105,7 @@ class ScheduleChange:
 
 @dataclass(frozen=True, slots=True)
 class TeamAliasEntry:
-    """Provider-aware, validity-bounded canonical team alias."""
+    """A reviewed team name and the context it was verified for."""
 
     name: str
     provider_code: str | None = None
@@ -110,6 +114,13 @@ class TeamAliasEntry:
     confidence: str | None = None
     valid_from: date | None = None
     valid_to: date | None = None
+    scope: AliasScope = "UNSCOPED"
+    competition_id: UUID | None = None
+    country: str | None = None
+    # The team's category when the printed name omits it ("Futures" for a reserve side).
+    team_category: str | None = None
+    # Every surviving record reviewed as this one club, its own included.
+    club: frozenset[UUID] = frozenset()
 
     def applies_to(self, source_code: str, reference_date: date) -> bool:
         if self.provider_code is not None and self.provider_code != source_code:
@@ -117,6 +128,33 @@ class TeamAliasEntry:
         if self.valid_from is not None and reference_date < self.valid_from:
             return False
         return self.valid_to is None or reference_date <= self.valid_to
+
+
+class TeamIndex(dict[str, tuple[UUID, ...]]):
+    """Normalized names and aliases to the surviving teams holding them, with the names
+    the catalogue itself prints, each team's countries and every reviewed alias claim."""
+
+    def __init__(
+        self,
+        names: Mapping[str, tuple[UUID, ...]] | None = None,
+        *,
+        catalogued: Mapping[str, tuple[UUID, ...]] | None = None,
+        countries: Mapping[UUID, frozenset[str]] | None = None,
+        claims: Mapping[str, tuple[TeamAliasEntry, ...]] | None = None,
+    ) -> None:
+        super().__init__(names or {})
+        self.catalogued = catalogued or {}
+        self.countries = countries or {}
+        self.claims = claims or {}
+
+
+@dataclass(frozen=True, slots=True)
+class CompetitionAliasEntry:
+    """A verified name of the fixture's competition, for every source or one of them."""
+
+    normalized_name: str
+    provider_code: str | None
+    provenance: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +182,7 @@ class CandidateFixture:
     schedule_changes: tuple[ScheduleChange, ...] = ()
     home_aliases: tuple[TeamAliasEntry, ...] = ()
     away_aliases: tuple[TeamAliasEntry, ...] = ()
+    competition_aliases: tuple[CompetitionAliasEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +199,8 @@ class Assessment:
     schedule_change: ScheduleChange | None = None
     home_alias_provenance: str | None = None
     away_alias_provenance: str | None = None
+    competition_alias_provenance: str | None = None
+    competition_translated: bool = False
 
     @property
     def paired(self) -> bool:
@@ -206,6 +247,8 @@ class Assessment:
             tags.append("AWAY_CANONICAL_ALIAS")
         if self.competition in {"MATCH", "COMPATIBLE"}:
             tags.append(f"COMPETITION_{self.competition}")
+        tags += ["COMPETITION_CANONICAL_ALIAS"] * bool(self.competition_alias_provenance)
+        tags += ["COMPETITION_TRANSLATED"] * self.competition_translated
         if self.date in ACCEPTED_DATES:
             tags.append(f"DATE_{self.date}")
         if self.fixture.identity_status == "VERIFIED" and not self.unresolved:
@@ -272,6 +315,11 @@ class Assessment:
             **(
                 {"away_alias_provenance": self.away_alias_provenance}
                 if self.away_alias_provenance
+                else {}
+            ),
+            **(
+                {"competition_alias_provenance": self.competition_alias_provenance}
+                if self.competition_alias_provenance
                 else {}
             ),
             **(
@@ -353,7 +401,8 @@ def decide(
     for fixture in fixtures:
         scoped = concacaf and _is_concacaf(fixture)
         if _mentions(source, home, fixture, scoped) or _mentions(source, away, fixture, scoped):
-            assessments.append(_assess(source, home, away, context, fixture, scoped))
+            item = _assess(source, home, away, context, fixture, scoped, known_teams)
+            assessments.append(_infer_opponent(item, source, (home, away), known_teams))
     paired = _ranked(item for item in assessments if item.paired)
     if source.native_contradicted or source.conflicting_evidence:
         reason = (
@@ -372,7 +421,10 @@ def decide(
         named = source_key in {_PREMIER_LEAGUE_CUP, _CONCACAF_NATIONS_LEAGUE} or (
             bool(source_key.words)
             and any(
-                _competition_key(fixture.competition_name) == source_key
+                (
+                    _competition_key(fixture.competition_name) == source_key
+                    or _competition_alias(source, context, fixture) is not None
+                )
                 and competition_relation(
                     context,
                     name=fixture.competition_name,
@@ -603,12 +655,139 @@ def _season_relation(
     return "CONFLICT"
 
 
-def _eligible_alias_entries(
-    aliases: tuple[TeamAliasEntry, ...],
+# Catalogue geographies that name no single association.
+_NO_COUNTRY = frozenset(
+    {"", "world", "international", "unknown", "europe", "asia", "africa", "oceania"}
+    | {"south america", "north america", "north central america"}
+)
+_ALIAS_LEVELS: tuple[AliasScope, ...] = ("COMPETITION", "COUNTRY", "GLOBAL")
+
+
+def _alias_level(entry: TeamAliasEntry, fixture: CandidateFixture) -> int | None:
+    """How narrowly the alias was verified for this fixture's own competition; None when
+    it was not. A country alias says nothing about a cross-border competition."""
+    country = country_key(fixture.competition_country)
+    covered = {
+        "COMPETITION": entry.competition_id is not None
+        and entry.competition_id == fixture.competition_id,
+        "COUNTRY": country not in _NO_COUNTRY and country_key(entry.country or "") == country,
+        "GLOBAL": country != "" and fixture.competition_id is not None,
+        "UNSCOPED": False,
+    }
+    return _ALIAS_LEVELS.index(entry.scope) if covered[entry.scope] else None
+
+
+def _alias_resolves(
+    entry: TeamAliasEntry,
     source_code: str,
-    reference_date: date,
-) -> tuple[TeamAliasEntry, ...]:
-    return tuple(entry for entry in aliases if entry.applies_to(source_code, reference_date))
+    context: CompetitionContext,
+    fixture: CandidateFixture,
+    known_teams: Mapping[str, tuple[UUID, ...]] | None,
+) -> bool:
+    """The alias names its club, and only that club, in the fixture's competition.
+
+    The narrowest verified scope decides. A claim on the same name by another club at
+    that scope or a narrower one leaves the name ambiguous, and so does an unreviewed
+    club already holding the name where a country or global alias would apply.
+    """
+    day = fixture.kickoff_at.date()
+    level = _alias_level(entry, fixture)
+    if level is None or not entry.applies_to(source_code, day):
+        return False
+    broad = entry.scope != "COMPETITION"
+    if not isinstance(known_teams, TeamIndex):
+        return not broad
+    if broad and not context.known:
+        return False
+    label = normalize_team_name(entry.name)
+    for rival in known_teams.claims.get(label, ()):
+        if rival.club & entry.club or not rival.applies_to(source_code, day):
+            continue
+        rival_level = _alias_level(rival, fixture)
+        if entry.scope == "GLOBAL" or (rival_level is not None and rival_level <= level):
+            return False
+    if not broad:
+        return True
+    country = country_key(fixture.competition_country)
+    for holder in known_teams.catalogued.get(label, ()):
+        places = known_teams.countries.get(holder, frozenset()) - _NO_COUNTRY
+        elsewhere = entry.scope == "COUNTRY" and places and country not in places
+        if holder not in entry.club and not elsewhere:
+            return False
+    return True
+
+
+def _competition_alias(
+    source: SourcePrediction, context: CompetitionContext, fixture: CandidateFixture
+) -> str | None:
+    """Provenance of the verified alias the source printed for the fixture's competition."""
+    if not fixture.competition_aliases:
+        return None
+    printed = _printed_names(
+        source.competition, " ".join(context.name), _slug(fixture.competition_country)
+    )
+    return next(
+        (
+            alias.provenance
+            for alias in fixture.competition_aliases
+            if alias.normalized_name in printed
+            and alias.provider_code in {None, source.source_code}
+        ),
+        None,
+    )
+
+
+@lru_cache(maxsize=65536)
+def _printed_names(text: str, name: str, country: str) -> frozenset[str]:
+    return competition_alias_keys(text, country) | competition_alias_keys(name, country)
+
+
+@lru_cache(maxsize=1024)
+def _slug(country: str) -> str:
+    return country_slug(country)
+
+
+def _infer_opponent(
+    item: Assessment,
+    source: SourcePrediction,
+    forms: tuple[NameForm, NameForm],
+    known_teams: Mapping[str, tuple[UUID, ...]] | None,
+) -> Assessment:
+    """Read a differently spelled opponent from its exact team and named competition.
+
+    A club plays one match a day in a competition, so an exact team on the source day in
+    the competition the source names leaves one opponent. Its printed name must still
+    resemble that opponent, carry the same category, and belong to no other known club.
+    """
+    fixture = item.fixture
+    if (
+        known_teams is None
+        or item.reversed
+        or (item.home is None) == (item.away is None)
+        or "EXACT" not in (item.home, item.away)
+        or item.date not in {"EXACT_KICKOFF", "SAME_DAY"}
+        or not (item.competition == "MATCH" or item.competition_translated)
+        or item.season_relation in {"CONFLICT", "UNKNOWN"}
+        or item.unresolved
+        or fixture.identity_status != "VERIFIED"
+    ):
+        return item
+    at_home = item.home is None
+    printed = source.home_team if at_home else source.away_team
+    names = fixture.home_names if at_home else fixture.away_names
+    team = fixture.home_team_id if at_home else fixture.away_team_id
+    normalized = normalize_team_name(printed)
+    canonical = _team_forms(names, item.competition_markers, False)[0]
+    form = _with_markers(forms[0] if at_home else forms[1], item.competition_markers)
+    if (
+        any(owner != team for owner in known_teams.get(normalized, ()))
+        or form.markers != canonical.markers
+        or not similar_names({normalized}, {normalize_team_name(name) for name in names})
+    ):
+        return item
+    if at_home:
+        return replace(item, home="VARIANT", home_alias_provenance="COMPETITION_DAY_OPPONENT")
+    return replace(item, away="VARIANT", away_alias_provenance="COMPETITION_DAY_OPPONENT")
 
 
 def _assess(
@@ -618,6 +797,7 @@ def _assess(
     context: CompetitionContext,
     fixture: CandidateFixture,
     concacaf: bool,
+    known_teams: Mapping[str, tuple[UUID, ...]] | None,
 ) -> Assessment:
     relation = competition_relation(
         context,
@@ -625,6 +805,18 @@ def _assess(
         country=fixture.competition_country,
         competition_type=fixture.competition_type,
         division=fixture.division,
+    )
+    alias = _competition_alias(source, context, fixture) if relation != "CONFLICT" else None
+    if alias is not None:
+        relation = "MATCH"
+    translated = (
+        relation in {"COMPATIBLE", "UNKNOWN"}
+        and bool(context.name)
+        and (
+            translated_names_agree(
+                " ".join(context.name), fixture.competition_name, _slug(fixture.competition_country)
+            )
+        )
     )
     markers = competition_markers(fixture.competition_name)
     scoped_u21 = (
@@ -635,13 +827,18 @@ def _assess(
     )
     source_markers = context.markers or (frozenset({"U21"}) if scoped_u21 else frozenset())
     home, away = (_with_markers(form, source_markers) for form in (home, away))
-    ref_date = fixture.kickoff_at.date()
-    home_alias_entries = _eligible_alias_entries(fixture.home_aliases, source.source_code, ref_date)
-    away_alias_entries = _eligible_alias_entries(fixture.away_aliases, source.source_code, ref_date)
+    home_alias_entries, away_alias_entries = (
+        tuple(
+            entry
+            for entry in entries
+            if _alias_resolves(entry, source.source_code, context, fixture, known_teams)
+        )
+        for entries in (fixture.home_aliases, fixture.away_aliases)
+    )
     home_names = _team_forms(fixture.home_names, markers, concacaf)
     away_names = _team_forms(fixture.away_names, markers, concacaf)
-    home_alias_forms = _alias_forms(home_alias_entries, markers, concacaf)
-    away_alias_forms = _alias_forms(away_alias_entries, markers, concacaf)
+    home_alias_forms = _alias_forms(home_alias_entries, home_names[0], markers, concacaf)
+    away_alias_forms = _alias_forms(away_alias_entries, away_names[0], markers, concacaf)
 
     straight_home, straight_home_prov = _best_with_alias(home, home_names, home_alias_forms)
     straight_away, straight_away_prov = _best_with_alias(away, away_names, away_alias_forms)
@@ -680,6 +877,8 @@ def _assess(
         schedule_change=_schedule_change(source, fixture) if date_rel == "RESCHEDULED" else None,
         home_alias_provenance=home_prov,
         away_alias_provenance=away_prov,
+        competition_alias_provenance=alias,
+        competition_translated=translated,
     )
 
 
@@ -759,18 +958,23 @@ def _team_forms(
 
 
 def _alias_forms(
-    entries: tuple[TeamAliasEntry, ...], competition: frozenset[str], concacaf: bool
+    entries: tuple[TeamAliasEntry, ...],
+    team: NameForm,
+    competition: frozenset[str],
+    concacaf: bool,
 ) -> tuple[tuple[NameForm, str], ...]:
+    """Alias spellings of the team's own category. An alias that omits the category must
+    record it; otherwise the name may belong to the club's senior side."""
     forms: list[tuple[NameForm, str]] = []
     for entry in entries:
         form = scoped_name_form(entry.name, concacaf)
-        markers = form.markers or competition
-        provenance = (
-            f"{entry.alias_kind}:{entry.provenance}"
-            if entry.alias_kind and entry.provenance
-            else entry.alias_kind or entry.provenance or "CANONICAL_ALIAS"
+        printed = form.markers or competition
+        if printed != team.markers and team.markers != {entry.team_category}:
+            continue
+        provenance = ":".join(
+            part for part in (entry.scope, entry.alias_kind, entry.provenance) if part
         )
-        forms.append((_with_markers(form, markers), provenance))
+        forms.append((_with_markers(form, printed), provenance))
     return tuple(forms)
 
 
@@ -779,21 +983,14 @@ def _best_with_alias(
     names: tuple[NameForm, ...],
     alias_forms: tuple[tuple[NameForm, str], ...],
 ) -> tuple[NameRule | None, str | None]:
+    """The catalogue's own names first, then a reviewed alias printed in full."""
     base_rules = {match_name(source, name) for name in names}
     if "EXACT" in base_rules:
         return "EXACT", None
-    best_alias_rule: NameRule | None = None
-    best_alias_prov: str | None = None
-    for form, prov in alias_forms:
-        rule = match_name(source, form)
-        if rule == "EXACT":
-            return "EXACT", prov
-        if rule == "VARIANT" and best_alias_rule is None:
-            best_alias_rule = "VARIANT"
-            best_alias_prov = prov
-    if "VARIANT" in base_rules:
-        return "VARIANT", None
-    return best_alias_rule, best_alias_prov
+    for form, provenance in alias_forms:
+        if match_name(source, form) == "EXACT":
+            return "EXACT", provenance
+    return ("VARIANT", None) if "VARIANT" in base_rules else (None, None)
 
 
 def _same_base(source: NameForm, names: tuple[NameForm, ...]) -> bool:

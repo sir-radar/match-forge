@@ -15,10 +15,15 @@ export type ReleaseBackupTimings = {
   dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
   archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
   cleanup_seconds?: number; retention_seconds?: number; retention_and_copy_seconds?: number;
+  rehearsal_schema_seconds?: number; rehearsal_restore_seconds?: number; rehearsal_verify_seconds?: number;
 };
 export type ReleaseBackupPoint = {
   destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
-  restore_rehearsal: { status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null; server_settings?: string } | null;
+  target_tables?: string[];
+  restore_rehearsal: {
+    status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null; server_settings?: string;
+    sequences_checked?: number; foreign_keys_checked?: number; views_checked?: number;
+  } | null;
   timings?: ReleaseBackupTimings;
 };
 type RestoreSample = { sha: string; bytes: number; seconds: number; mode?: string };
@@ -58,6 +63,8 @@ export type ReleaseOperation = {
   stages?: Record<string, { status: string; started_at?: string; finished_at?: string; error?: string }>;
   measurements?: Record<string, { before: number | null; after: number | null }>;
   issue_reports?: Record<string, { report: string; url?: string }>;
+  /** The duplicate history sweep's latest report (#1197); other operations have none. */
+  duplicate_sweep?: { summary?: DuplicateSweepSummary };
   /** Times the step gave its lock to a waiting release, and how long that took (#929). */
   cutover_yields?: { count: number; last_at?: string; last_seconds?: number; max_seconds?: number; breaches?: number };
 };
@@ -70,6 +77,16 @@ export type OperationResumeReview = {
 type OperationJob = {
   job_id: string; pid: number; started_at: string; release_sha: string; log?: string;
   exit_code?: number | null; finished_at?: string; stopped_for_pause?: boolean; stopped_for_cutover?: boolean;
+};
+/** One duplicate history sweep's own numbers: this sweep's days and resolutions, and the
+ * register of held and failed pairs as it stands. Never added up across sweeps. */
+export type DuplicateSweepSummary = {
+  started_at: string | null; completed_at: string | null; next_sweep_at: string | null;
+  days: Record<"discovered" | "scheduled" | "done" | "left" | "failed", number>;
+  pairs: Record<"resolved" | "dismissed" | "awaiting_evidence" | "owner_decision" | "failed" |
+    "permission_refused" | "unconfirmed" | "recurring", number> & { recreated: number | null };
+  reasons: Record<string, number>; permission_refusals: Record<string, number>;
+  failure_classes: Record<string, number>;
 };
 /** The worker's last recorded problem: a plain summary, the raw reason and the failed stage. */
 export type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
@@ -251,6 +268,19 @@ export type ReleaseBackupDestination = {
   latest_point?: { snapshot_id: string; kind: string; captured_at: string; verified_at: string; bytes: number; restore_rehearsal: string | null };
   last_integrity_check_at?: string | null; repository_bytes?: number; free_bytes?: number; max_repository_bytes?: number; min_free_bytes?: number;
   keep_last?: number; keep_daily?: number; keep_weekly?: number; protects_against?: string[]; does_not_protect_against?: string[];
+  location?: ReleaseBackupLocation;
+};
+// Where a destination physically writes; storage is INTERNAL or EXTERNAL only when macOS reports it.
+export type ReleaseBackupLocation = {
+  path: string | null; mounted: boolean; storage: "INTERNAL" | "EXTERNAL" | "UNKNOWN";
+  mount_point?: string; volume_name?: string; volume_uuid?: string; filesystem?: string; bus?: string;
+  free_bytes?: number; capacity_bytes?: number; expected_volume_uuid?: string; identity_verified?: boolean;
+};
+export type ReleaseBackupCopyStatus = {
+  state: "COMPLETED" | "WAITING_FOR_DESTINATION" | "WAITING_FOR_IDLE" | "DUE" | "RETRY_SCHEDULED";
+  detail: string; pending_points: number; pending_logical_bytes: number; pending_since: string | null;
+  newest_copied_point: string | null; newest_point_copied: boolean;
+  failures?: number; error?: string; failed_at?: string; next_attempt_at?: string; last_attempt_at?: string; last_success_at?: string;
 };
 // Issue #465: the supervisor's record of the operation worker, current even during a long build.
 export type ReleaseOperationWorker = {
@@ -265,7 +295,15 @@ export type ReleaseBackupProgress = {
   started_at: string; phase: string | null; phase_started_at: string | null;
   completed: { phase: string; seconds: number }[]; finished_at?: string;
 };
-export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string> };
+// Standby physical release points: mode, standby health, verified points and whether a release may use one.
+export type ReleaseBackupPhysicalPoint = { point_id: string; state: string; reason?: string; started_at?: string; finished_at?: string; stop_lsn?: string; amcheck?: string };
+export type ReleaseBackupPhysical = {
+  mode: "OFF" | "STANDBY" | "GATE";
+  standby: { state: string; lag_bytes?: number; replay_age_seconds?: number; observed_at?: string };
+  newest_verified: ReleaseBackupPhysicalPoint | null; last_attempt: ReleaseBackupPhysicalPoint | null; real_data_evidence: ReleaseBackupPhysicalPoint | null;
+  gate: { open: boolean; reason: string }; error?: string;
+};
+export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string>; copy_status?: Record<string, ReleaseBackupCopyStatus>; physical?: ReleaseBackupPhysical };
 export type BuildCacheName = "uv" | "go-build" | "go-modules" | "cargo-target" | "next-build";
 export type BuildCacheRequest = { request_id: string; requested_at: string; caches: BuildCacheName[]; waiting_for?: string };
 export type ReleaseBuildCache = {
@@ -410,7 +448,24 @@ function isReleaseOperation(value: unknown): boolean {
     ["processed", "changed", "remaining", "retry_attempts", "max_attempts", "verified_decisions"].every((field) =>
       value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
     (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence)) &&
+    (value.duplicate_sweep === undefined || isObject(value.duplicate_sweep) &&
+      (value.duplicate_sweep.summary === undefined || validDuplicateSweep(value.duplicate_sweep.summary))) &&
     validCommandEvidence(value);
+}
+
+const DUPLICATE_DAYS = ["discovered", "scheduled", "done", "left", "failed"];
+const DUPLICATE_PAIRS = ["resolved", "dismissed", "awaiting_evidence", "owner_decision", "failed",
+  "permission_refused", "unconfirmed", "recurring"];
+const nonNegative = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const counts = (value: unknown) => isObject(value) && Object.values(value).every(nonNegative);
+
+export function validDuplicateSweep(value: unknown): value is DuplicateSweepSummary {
+  return isObject(value) && isObject(value.days) && isObject(value.pairs) &&
+    ["started_at", "completed_at", "next_sweep_at"].every((field) => value[field] === null || typeof value[field] === "string") &&
+    DUPLICATE_DAYS.every((field) => nonNegative((value.days as Record<string, unknown>)[field])) &&
+    DUPLICATE_PAIRS.every((field) => nonNegative((value.pairs as Record<string, unknown>)[field])) &&
+    (value.pairs.recreated === null || nonNegative(value.pairs.recreated)) &&
+    counts(value.reasons) && counts(value.permission_refusals) && counts(value.failure_classes);
 }
 
 function validResumeReview(value: unknown): boolean {
@@ -577,6 +632,13 @@ function isDeploymentPause(value: unknown): value is DeploymentPause {
 }
 
 /** Validates the API projection; an unexpected shape is reported, not rendered. */
+function isPhysical(value: unknown): value is ReleaseBackupPhysical {
+  const point = (p: unknown) => p === null || (isObject(p) && typeof p.point_id === "string" && typeof p.state === "string");
+  return isObject(value) && ["OFF", "STANDBY", "GATE"].includes(value.mode as string) &&
+    isObject(value.standby) && typeof value.standby.state === "string" &&
+    isObject(value.gate) && typeof value.gate.open === "boolean" && typeof value.gate.reason === "string" &&
+    point(value.newest_verified) && point(value.last_attempt) && point(value.real_data_evidence);
+}
 export function parseReleaseView(value: unknown): ReleaseView {
   if (!isObject(value) || typeof value.installed !== "boolean" || !Array.isArray(value.releases) || !isObject(value.agent) || !isObject(value.recovery)) {
     throw new ContractError("Invalid release view");
@@ -584,6 +646,15 @@ export function parseReleaseView(value: unknown): ReleaseView {
   if (isObject(value.backups) && value.backups.copies !== undefined &&
       (!isObject(value.backups.copies) || Object.values(value.backups.copies).some((copy) => typeof copy !== "string"))) {
     throw new ContractError("Invalid backup copy status");
+  }
+  if (isObject(value.backups) && value.backups.copy_status !== undefined &&
+      (!isObject(value.backups.copy_status) || Object.values(value.backups.copy_status).some((status) =>
+        !isObject(status) || typeof status.state !== "string" || typeof status.detail !== "string" ||
+        typeof status.pending_points !== "number" || typeof status.newest_point_copied !== "boolean"))) {
+    throw new ContractError("Invalid backup copy status");
+  }
+  if (isObject(value.backups) && value.backups.physical !== undefined && !isPhysical(value.backups.physical)) {
+    throw new ContractError("Invalid physical backup status");
   }
   if (value.deployment_pause !== undefined && !isDeploymentPause(value.deployment_pause)) {
     throw new ContractError("Invalid deployment pause status");
@@ -633,6 +704,21 @@ const EFFECT_LABELS: Record<string, string> = {
 export const effectLabel = (effect: string | undefined) => (effect && EFFECT_LABELS[effect]) ?? effect ?? "Not recorded";
 const RESTORE_MODES: Record<string, string> = {
   STAGED_PARALLEL: "Staged archive, parallel restore", STAGED_SERIAL: "Staged archive, serial restore", SERIAL_STREAM: "Serial streamed restore",
+  TARGETED_DATA_INTO_SCHEMA: "Targeted rows restored into the operating schema",
+};
+/** Whether a point can bring back the whole database or only some of its tables. */
+export const backupScopeLabel = (point: Pick<ReleaseBackupPoint, "scope" | "target_tables">) => {
+  if (point.scope === "TARGETED_TABLES") {
+    const count = point.target_tables?.length ?? 0;
+    return `Targeted · ${count} table${count === 1 ? "" : "s"}`;
+  }
+  return point.scope === "CLUSTER" ? "Complete · whole cluster" : "Complete · whole database";
+};
+/** A point is restore-verified only when its rehearsal passed; older targeted points never had one. */
+export const rehearsalStatusLabel = (point: Pick<ReleaseBackupPoint, "restore_rehearsal">) => {
+  const status = point.restore_rehearsal?.status;
+  if (!status) return "Restore not rehearsed";
+  return status === "PASS" ? "Restore rehearsal passed" : `Restore rehearsal ${status.toLowerCase()}`;
 };
 export const restoreModeLabel = (mode: string | undefined) => mode ? RESTORE_MODES[mode] ?? mode : "Serial streamed restore";
 const BACKUP_METHODS: Record<string, string> = {

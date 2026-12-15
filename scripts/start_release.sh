@@ -109,8 +109,7 @@ case "$service" in
         for name in $(env | sed -n 's/^\([A-Z0-9_]*DATABASE_URL\)=.*/\1/p'); do
             unset "$name"
         done
-        cd web
         # Keep the production server as the process the operator starts and stops.
-        exec ./node_modules/.bin/next start --hostname 127.0.0.1
+        exec scripts/release_web_start.sh web --hostname 127.0.0.1
         ;;
 esac

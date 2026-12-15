@@ -212,6 +212,60 @@ describe("release Admin", () => {
     expect(screen.getByText(/waiting for the drive/)).toBeVisible();
   });
 
+  it("names the physical destination and never presents an internal-only point as protected off the Mac", () => {
+    const backups = { observed_at: "2026-12-14T10:00:00Z", activity: "IDLE", message: "", copies: { ntc: "PENDING" }, destinations: [
+      { name: "internal-ssd", kind: "LOCAL_REPOSITORY", role: "PRIMARY", available: true, reason: null, points: 19,
+        location: { path: "/Users/x/Library/Application Support/MatchForge/release-backups/restic", mounted: true, storage: "INTERNAL", volume_name: "Data", volume_uuid: "65B0", filesystem: "apfs", bus: "Apple Fabric", free_bytes: 450_000_000_000, capacity_bytes: 994_000_000_000 } },
+      { name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: true, reason: null, points: 71,
+        location: { path: "/Volumes/NTC/MatchForgeBackup", mounted: true, storage: "EXTERNAL", volume_name: "NTC", volume_uuid: "988F", filesystem: "exfat", bus: "USB", free_bytes: 600_000_000_000, capacity_bytes: 1_000_000_000_000, expected_volume_uuid: "988F", identity_verified: true } },
+    ], copy_status: { ntc: { state: "RETRY_SCHEDULED", detail: "Attempt 2 failed at 2026-12-14T09:00:00Z: ntc: Restic exited 1: Fatal: no space left on device Next attempt at 2026-12-14T10:00:00Z.",
+      pending_points: 8, pending_logical_bytes: 575_000_000_000, pending_since: "2026-12-12T21:25:11Z", newest_copied_point: "2026-12-12T11:42:58Z", newest_point_copied: false,
+      failures: 2, error: "ntc: Restic exited 1: Fatal: no space left on device", next_attempt_at: "2026-12-14T10:00:00Z" } } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    const storage = within(screen.getByRole("region", { name: "Backup storage" }));
+    expect(storage.getByText(/internal storage of this Mac, Apple Fabric, apfs/)).toBeVisible();
+    expect(storage.getByText(/external drive, USB, exfat/)).toHaveTextContent("identity verified");
+    expect(storage.getByText(/exists only on this Mac.s internal disk/)).toBeVisible();
+    expect(storage.getByText(/Failed · 8 points not yet copied/)).toBeVisible();
+    expect(storage.getByText(/no space left on device Next attempt/)).toBeVisible();
+    expect(() => parseReleaseView({ ...view(), backups: { ...backups, copy_status: { ntc: { state: "DUE" } } } })).toThrow("Invalid backup copy status");
+  });
+
+  it("reports standby snapshot points and says when releases fall back to the logical backup", () => {
+    const destinations = [{ name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: true, reason: null, points: 3 }];
+    const physical = { mode: "GATE", standby: { state: "LAGGING", lag_bytes: 300_000_000 },
+      newest_verified: { point_id: "p1", state: "VERIFIED", finished_at: "2026-12-14T18:00:00Z", amcheck: "PASS" },
+      last_attempt: { point_id: "p2", state: "FAILED", reason: "WAL_MISSING: Restored snapshot lacks WAL 0000001E." },
+      real_data_evidence: { point_id: "p1", state: "VERIFIED" }, gate: { open: false, reason: "Standby is LAGGING." } };
+    const backups = { observed_at: "2026-12-14T19:00:00Z", activity: "IDLE", message: "", destinations, physical };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    const points = within(screen.getByRole("group", { name: "Standby snapshot points" }));
+    expect(points.getByText(/Releases use the logical backup. Standby is LAGGING./)).toBeVisible();
+    expect(points.getByText(/behind · 300,000,000 bytes behind/)).toBeVisible();
+    expect(points.getByText(/2026-12-14T18:00:00Z · restored in isolation, pg_amcheck passed/)).toBeVisible();
+    expect(points.getByText(/FAILED: WAL_MISSING/)).toBeVisible();
+    expect(() => parseReleaseView({ ...view(), backups: { ...backups, physical: { ...physical, mode: "ON" } } })).toThrow("Invalid physical backup status");
+  });
+
+  it("hides standby snapshot points while they are off", () => {
+    const physical = { mode: "OFF", standby: { state: "NOT_CONFIGURED" }, newest_verified: null, last_attempt: null, real_data_evidence: null, gate: { open: false, reason: "off" } };
+    const backups = { observed_at: "2026-12-14T19:00:00Z", activity: "IDLE", message: "", destinations: [], physical };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    expect(screen.queryByRole("group", { name: "Standby snapshot points" })).toBeNull();
+  });
+
+  it("shows an unmounted drive as not mounted rather than describing the internal disk", () => {
+    const backups = { observed_at: "2026-12-14T10:00:00Z", activity: "IDLE", message: "", copies: { ntc: "PENDING" }, destinations: [
+      { name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: false, reason: "ntc: DISCONNECTED — Connect the enrolled external drive and retry.", points: 0,
+        location: { path: "/Volumes/NTC/MatchForgeBackup", mounted: false, storage: "UNKNOWN", expected_volume_uuid: "988F", identity_verified: false } },
+    ], copy_status: { ntc: { state: "WAITING_FOR_DESTINATION", detail: "8 verified point(s) exist only on the primary repository.", pending_points: 8, pending_logical_bytes: 1, pending_since: "2026-12-12T21:25:11Z", newest_copied_point: null, newest_point_copied: false } } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    const storage = within(screen.getByRole("region", { name: "Backup storage" }));
+    expect(storage.getByText("Not mounted")).toBeVisible();
+    expect(storage.queryByText(/internal storage of this Mac/)).toBeNull();
+    expect(storage.getByText(/Waiting for the drive · 8 points not yet copied/)).toBeVisible();
+  });
+
   it("reports copy progress and recovery over the release event stream", () => {
     const { source, emit } = fakeSource();
     const backups = {
@@ -290,6 +344,25 @@ describe("release Admin", () => {
     expect(screen.getByText(/Backup policy: verified checksum ·/)).toBeVisible();
     expect(screen.getByText("Build: 5 min 12 s")).toBeVisible();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("tells targeted points from complete ones and shows what each rehearsal proved", () => {
+    const base = { destination: "internal-ssd", scope_note: "", captured_at: "2026-12-15T08:00:00Z", verified_at: "2026-12-15T08:02:00Z", bytes: 52_000_000 };
+    const targeted = { ...base, snapshot_id: "a".repeat(64), scope: "TARGETED_TABLES", target_tables: ["football.fixtures", "football.teams", "public.goose_db_version"],
+      restore_rehearsal: { status: "PASS", duration_seconds: 41, mode: "TARGETED_DATA_INTO_SCHEMA", sequences_checked: 2, foreign_keys_checked: 1, views_checked: 3 },
+      timings: { dump_and_upload_seconds: 12, checksum_read_seconds: 3, rehearsal_restore_seconds: 20 } };
+    const latest = { ...blocked, state: "SUCCEEDED", blocked_reason: null, outcome: "Started and verified API and web.", added_migrations: [202612150100], backup_requirement: "TARGETED_OR_REUSED",
+      backup_point: targeted, restore_comparison: { status: "NO_COMPARABLE_BASELINE", current: { sha: next, bytes: base.bytes, seconds: 41 } } };
+    const legacy = { ...latest, release_id: "r1", sha: "d".repeat(40), backup_point: { ...targeted, snapshot_id: "b".repeat(64), target_tables: ["football.fixtures"], restore_rehearsal: null }, restore_comparison: { status: "CURRENT_UNAVAILABLE" } };
+    const complete = { ...latest, release_id: "r0", sha: "c".repeat(40), backup_point: { ...base, snapshot_id: "c".repeat(64), scope: "DATABASE_ONLY", restore_rehearsal: { status: "PASS", duration_seconds: 700 } }, restore_comparison: { status: "CURRENT_UNAVAILABLE" } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: latest, releases: [legacy, complete], pagination: { page: 1, page_size: 20, total_items: 2, total_pages: 1 } })} createSource={() => fakeSource().source} />);
+    const details = within(screen.getByRole("region", { name: /Latest release/ }));
+    expect(details.getByText(/Targeted · 3 tables · Restore rehearsal passed/)).toHaveTextContent("football.fixtures, football.teams, public.goose_db_version");
+    expect(details.getByText(/A complete point is still needed to recover the whole database/)).toBeVisible();
+    expect(details.getByText(/2 owned sequence\(s\), 1 foreign key\(s\), 3 dependent view\(s\)/)).toBeVisible();
+    expect(details.getByText(/41 s · Targeted rows restored into the operating schema/)).toBeVisible();
+    expect(screen.getAllByText("Targeted · 1 table · Restore not rehearsed").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Complete · whole database · Restore rehearsal passed").length).toBeGreaterThan(0);
   });
 
   it("shows the server comparison on another page and updates it over SSE", () => {
@@ -378,6 +451,31 @@ it("shows a command operation's job, ledger stages, before/after gaps and issue 
   expect(screen.getByRole("link", { name: "#486" })).toHaveAttribute("href", "https://github.com/o/r/issues/486#c1");
   expect(screen.getByText(/#471 \(not posted yet\)/)).toBeInTheDocument();
   expect(() => parseReleaseView({ ...view(), active_operations: [{ ...operation, measurements: { x: { before: "1", after: 2 } } }] }))
+    .toThrow("Invalid release operations");
+});
+
+it("shows the duplicate sweep's own counts and rejects a malformed report", () => {
+  const summary = {
+    started_at: "2026-12-13T05:00:00Z", completed_at: null, next_sweep_at: "2026-12-14T05:00:00Z",
+    days: { discovered: 726, scheduled: 740, done: 300, left: 440, failed: 2 },
+    pairs: { resolved: 12, dismissed: 3, awaiting_evidence: 760, owner_decision: 69, failed: 4,
+      permission_refused: 1, unconfirmed: 1, recurring: 700, recreated: 0 },
+    reasons: { OCCURRENCE_UNPROVEN: 506 }, permission_refusals: { fotmob: 1 }, failure_classes: { PERMISSION_REFUSED: 1 },
+  };
+  const operation = {
+    id: "duplicate-history-sweep", handler: "duplicate-history-sweep@1", classification: "AUTOMATIC",
+    purpose: "Run the daily Resolve Duplicates history sweep", environment: "operating", database: "football",
+    source_pr: 1199, merge_sha: next, depends_on: [], status: "RUNNING", duplicate_sweep: { summary },
+  };
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [operation] })} createSource={() => source} />);
+  expect(screen.getByText("300 of 740 swept (726 discovered, 440 left) · 2 failed")).toBeInTheDocument();
+  expect(screen.getByText("12 resolved · 3 dismissed as two matches")).toBeInTheDocument();
+  expect(screen.getByText(/760 awaiting evidence · 69 need your decision · 4 failed\s+\(1 refused by provider permission, 1 unconfirmed\)/)).toBeInTheDocument();
+  expect(screen.getByText("700 held since an earlier sweep · 0 recreated after a reversed decision")).toBeInTheDocument();
+  expect(screen.getByText("fotmob").closest("li")).toHaveTextContent("fotmob: 1");
+  expect(() => parseReleaseView({ ...view(), active_operations: [{ ...operation,
+    duplicate_sweep: { summary: { ...summary, pairs: { ...summary.pairs, failed: -1 } } } }] }))
     .toThrow("Invalid release operations");
 });
 

@@ -460,13 +460,20 @@ def test_mapping_convergence_lookahead_and_held_replay(tmp_path: Any) -> None:
         [("sw_live_1", 1, 1)],  # _HELD_REPLAY_CANDIDATES
         [("sw_live_1", "comp_1", "h_1", "a_1", "Home", "Away")],  # _SOURCES
     ]
+    connection.execute.return_value.fetchone.return_value = (0,)  # exhausted natives
     sync = OperationalProviderSync(
         connection, tmp_path, provider_code="soccerway", season_calendar_inference=False
     )
     sync.reconcile_retained_observation = MagicMock(return_value=uuid4())  # type: ignore[method-assign]
 
     result = mapping_convergence.replay_held_observations(sync, limit=10)
-    assert result == {"due": 1, "attempted": 1, "bound": 1, "held": 0}
+    assert result == {
+        "due": 1,
+        "attempted": 1,
+        "bound": 1,
+        "held": 0,
+        "exhausted_count": 0,
+    }
     assert sync.season_calendar_inference is False
 
 
@@ -704,35 +711,6 @@ def test_discovery_dispositions_and_bounded_backoff() -> None:
     sql = str(cursor.executemany.call_args.args[0])
     assert "LEAST(" in sql
     assert "prior.reason = EXCLUDED.reason" in sql
-
-
-def test_select_unique_provider_candidate_prefers_soccerway() -> None:
-    from football.product.external_prediction_recovery import _select_unique_provider_candidate
-
-    sw = ("soccerway", "sw1")
-    fm = ("fotmob", "fm1")
-    assert _select_unique_provider_candidate([fm, sw], ["soccerway", "fotmob"]) == sw
-    assert (
-        _select_unique_provider_candidate([sw, ("soccerway", "sw2"), fm], ["soccerway", "fotmob"])
-        == fm
-    )
-    assert (
-        _select_unique_provider_candidate([sw, ("soccerway", "sw2")], ["soccerway", "fotmob"])
-        is None
-    )
-
-    sw_t = (
-        "soccerway",
-        "sw1",
-        None,
-        None,
-        None,
-        "A",
-        "B",
-        datetime(2026, 12, 9, 15, 0, tzinfo=UTC),
-    )
-    fm_t = ("fotmob", "fm1", None, None, None, "A", "B", datetime(2026, 12, 9, 18, 0, tzinfo=UTC))
-    assert _select_unique_provider_candidate([sw_t, fm_t], ["soccerway", "fotmob"]) is None
 
 
 def test_discovery_retry_cap_is_urgency_sensitive() -> None:

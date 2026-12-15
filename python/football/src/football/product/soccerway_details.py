@@ -20,7 +20,8 @@ from football.contracts.observations_v2 import (
     TeamStatisticObservationV2,
 )
 from football.contracts.observations_v3 import PlayerStatisticObservationV3
-from football.product.domain import fold, stable_id
+from football.identity.names import fold
+from football.product.domain import stable_id
 from football.product.history_requests import HistoryDeferred
 from football.product.live_resources import SAME_FEED
 from football.product.operational_provider_sync import OperationalProviderSync
@@ -632,7 +633,7 @@ def _verified_teams(sync: OperationalProviderSync, match: _Match) -> dict[str, s
            WHERE fixture_id=%s""",
         (match.target.fixture,),
     ).fetchone()
-    mapped = tuple(sync._mapped_or_scoped_team(key) for key in match.detail.teams)
+    mapped = tuple(sync._canonical_or_scoped_team(key) for key in match.detail.teams)
     if canonical is None or mapped != canonical:
         return None
     return dict(zip(match.detail.teams, map(str, mapped), strict=True))

@@ -343,9 +343,7 @@ def repair_provider_coverage_gaps(
         verified_recovered = int(after_p.get("recovered_count") or 0)
         comp_ids = discovery.get("competition_ids") or []
         requalified = (
-            _requalify_sibling_gaps(connection, provider, comp_ids)
-            if verified_recovered > 0
-            else 0
+            _requalify_sibling_gaps(connection, provider, comp_ids) if verified_recovered > 0 else 0
         )
 
         if verified_recovered > 0:

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "provider": "soccervital",
+  "owner_decision": "2026-12-13, repository owner: \"Admit, full model use\" (SoccerVital CONDITIONAL, canonical FULL, model input FULL, after a completed clean assessment; SoccerVital and API-Football never confirm each other).",
+  "reason": "Owner-approved admission of SoccerVital on its clean FULL assessment.",
+  "canonical_level": "FULL",
+  "model_input_level": "FULL"
+}

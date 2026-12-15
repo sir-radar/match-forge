@@ -23,6 +23,51 @@ Canonical identities exist for competitions, seasons, teams, players, matches, a
 
 Some providers reuse one native competition ID for several real competitions and tell them apart only by name (FotMob 147 carries Serie C Groups A–C). A competition mapping may therefore carry `provider_competition_scope`, the provider's competition name normalized by `football.product.competition_identity.competition_scope`. An empty scope covers every name under the native ID. One native ID is scoped or unscoped at any moment, never both, so a lookup by native ID and observed name matches at most one mapping. Scoped mappings are recommended by `identity-discovery` (`ProviderMappingEvidenceV2`: repeated exact-kickoff landings on verified fixtures with agreeing team names and scores) and applied only under an owner decision; competition-name similarity proposes candidates and never admits.
 
+## Shared identity resolver
+
+`football.identity` is the one implementation of identity rules for teams, competitions and seasons. It reads decisions already recorded and adds no identity table:
+
+| Module | Owns |
+| --- | --- |
+| `identity.names` | The one name fold, `normalize_team_name`, `similar_names` and `team_category` (senior, women's, youth, reserve). |
+| `identity.countries` | Country keys: spelling variants, UK nations, clubs in a neighbour's league. |
+| `identity.resolver` | `IdentityResolver`: batched provider bindings (`TeamBinding`, `CompetitionBinding`: mapped team, team after merges, confidence, admission); the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). `team_names`: the names a team is known by, every stored name and provider alias of every identity merges join to it, each alias on the team identity corrections now give its provider team. Batched and cached per resolver; create one per unit of work. |
+| `identity.evidence` | Rule `same-identity-v1`: whether two stored team IDs are one team, from a merge in force or settled duplicate fixtures, with the refusals below. |
+| `identity.decisions` | `Decision`: outcome, basis, reason, evidence and rule version. |
+| `identity.audit` | Read-only diagnostics, `uv run python -m scripts.identity_audit` on the operating database. |
+
+Evidence ranks, strongest first: operator decision (an Admin binding, a manual mapping or an identity correction), provider mapping, provider alias, provider origin ID, team merge, settled duplicate fixtures. A name is never a basis: similar names only propose candidates in background or Admin work. Outcomes are `CONFIRMED` (an operator decided), `RESOLVED` (evidence in force), `AMBIGUOUS` (held by a safety rule), `CONFLICTING` (equal evidence names several entities) and `NO_MATCH`. Only `CONFIRMED` and `RESOLVED` carry a canonical ID; an automatic decision records its rule, so a later run can withdraw it when its evidence goes.
+
+A team is never its club: a club's women's, youth and reserve sides are different teams, and `same-identity-v1` never joins different kinds of side, teams that played each other, teams whose known countries disagree, or a pair whose merge was reversed. A competition is never its season or stage: competitions resolve through `competition_identity_redirects`, season rows through `season_redirects`, and competition names are read by `product.competition_identity`, which keeps season labels, stages, markers and confederations apart.
+
+A new row stores a provider team's mapped team (after identity corrections, before merges), so reversing a merge restores it; comparisons with stored fixtures use the team after merges, as `product_effective_fixtures` does. A competition name proposes a candidate competition and binds only when the row's teams already play in it: a mapped team of the row, or both clubs by name or alias. One club's name or a shared kickoff time never does. The rule applies when a binding is made: a stored full-confidence mapping is read first and is never re-evaluated, retired or retargeted by it. Stored bindings made under the earlier rule are listed in the [13 December census](evidence/identity-competition-bindings-2026-12-13.json); those without enough evidence go to Admin review (stage 4), never to automatic retirement.
+
+Consumers move onto the resolver in stages ([plan and status](#identity-consumer-migration)).
+
+### Identity consumer migration
+
+| Stage | Consumers | Status |
+| --- | --- | --- |
+| 1 | Derby links (`rivalries.identity`, `bindings`, `linking`), API-Football and football-data.org sync (`product.sync_identity`) | On the resolver |
+| 2 | Operational provider sync (`operational_identity`, `operational_support`, `soccerway_details`): provider team and competition bindings, candidate comparison, name matching and competition corroboration | On the resolver |
+| 3 | Duplicate detection (`fixture_duplicate_reports`, `fixture_matchday_duplicates`, `schedule_corroboration`, `competition_redirects`) and standings: one team-names rule, trusted provider teams after merges, derived standings per merged team, provider standings served as the merged team. `fixture_same_event` and result recovery already compare through the database identity functions | On the resolver |
+| 4 | External predictions and recovery (`external_prediction_association`, `external_match_recovery`): candidate and held-row names from `team_names`, provider teams and competitions from bindings, reviewed aliases across merge members (`canonical_alias_entries`). Name rules are imported from `identity.names` everywhere; the `product.domain` re-exports are gone. Unadmitted name-bound competition mappings are listed in the Resolution Center identity view as `UNRESOLVED` | On the resolver |
+| 5 | Reconciliation of existing records (R08 team identity reconciliation): read-only dry run of the planned merges, reviewed by the owner before R08 resumes; pairs the owner excludes are held (see below) | Dry run reviewed; R08 resumes with two pairs held |
+
+Team statistics follow one path through merges and their reversals. Recording a merge or a `REVERSED` decision re-records the eligible history of both teams (`record_product_team_merge_change`). The new append-only decisions name each side's team as it is then, and readers take each fixture's latest decision. That history feeds:
+
+- form, results and goals in fixture context;
+- head-to-head, clean-sheet and other forecast inputs;
+- derived standings, which the re-recorded history queues for recalculation.
+
+So no total is split across a merged pair, none is counted twice, and a reversal returns each match to the team it was played under. Recent form (`product_official_team_results_at`) reads every member of a merged team directly. Fixture context lists each side's pending and next fixtures across its merge members too (`public_context_source_v2`, migration `20261214001000`); `public_context_source` is kept unchanged for earlier readers.
+
+### Owner-held team pairs
+
+`python/football/src/football/product/team_merge_holds.json` lists team pairs the owner has held. R08 treats each like a quarantined merge that never happened: every plan (`plan`, `targeted_plan`) holds a unit that would join the two teams into one club, directly or through other teams, with reason `OWNER_HELD_TEAM_PAIR`, and `apply` refuses such a merge on current roots (`REFUSED_OWNER_HOLD`), so a plan made before the hold is refused too. A malformed file stops planning instead of being ignored. Removing a pair from the file, in a reviewed change, lets the next plan judge it again under every gate.
+
+Every consumer imports name rules from `identity.names`. Searches that only propose candidates for review, such as the Resolution Center's mapping search (`resolution_identity`), keep their own queries: a match there never links.
+
 ## Dependency lineage
 
 `DependencyEdgeV1` records immutable directed links between source resources,

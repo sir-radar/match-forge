@@ -8,9 +8,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from football.identity.names import similar_names
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_matchday_duplicates as matchday
-from football.product.domain import similar_names
 from football.product.fixture_same_event import Facts, Member, TeamEvidence, markers_disagree
 from football.product.season_identity import season_key
 
@@ -358,6 +358,30 @@ def test_recommendation_prefers_the_final_history_holding_verified_copy() -> Non
     assert reports._recommend([plain, final, stranger]) is final
     assert reports._eligible([plain, stranger]) == [plain]
     assert reports._eligible([stranger]) == [stranger]
+
+
+def test_predictions_keep_the_verified_copy_over_an_unverified_history() -> None:
+    """Bulgarian Cup and Copa Chile, 10-12 December 2026 (#1184)."""
+    scored: dict[str, Any] = {"status": "FINISHED", "home_score": 1, "away_score": 0}
+    verified = _member(1, AWAY, "Brest", identity_status="VERIFIED", **scored)
+    copy = _member(2, AWAY, "Brest", has_history=True, **scored)
+    assert reports._recommend([verified, copy]) is copy
+    held: tuple[tuple[dict[str, Any], str], ...] = (
+        ({"has_forecasts": True}, "FORECASTS_NEED_VERIFIED_SURVIVOR"),
+        (
+            {"external_prediction_ids": (UUID(int=7),)},
+            "EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR",
+        ),
+    )
+    for changes, blocker in held:
+        holder = replace(verified, **changes)
+        assert reports._recommend([holder, copy]) is holder
+        evidence = _served(_evidence(holder, copy))
+        assert reports._survivor_blockers(holder, evidence) == []
+        assert reports._survivor_blockers(copy, evidence) == [blocker]
+    # An unverified copy's forecasts may follow an unverified survivor.
+    forecasted = _member(3, AWAY, "Brest", has_forecasts=True)
+    assert reports._survivor_blockers(copy, _served(_evidence(forecasted, copy))) == []
 
 
 def test_recommendation_upgrades_provisional_rep_to_verified_and_prefers_soccerway() -> None:

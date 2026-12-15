@@ -14,8 +14,9 @@ from typing import Any
 
 from psycopg import Connection
 
+from football.identity.names import fold
 from football.product.api_football import continent_for_country
-from football.product.domain import fold, stable_id
+from football.product.domain import stable_id
 from football.storage.raw import ImmutableFileStore
 
 # Football country codes used in retained FotMob daily/league responses and the

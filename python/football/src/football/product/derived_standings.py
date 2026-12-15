@@ -13,6 +13,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.identity.resolver import IdentityResolver
 from football.product.domain import stable_id
 from football.product.sync_support import _empty_standing
 
@@ -44,6 +45,9 @@ def calculate_standings(
         matches = cursor.fetchall()
     if not matches:
         return 0
+    # One row per team: results recorded under a merged-away ID count for its team.
+    teams = IdentityResolver(connection).teams({t for row in matches for t in row[:2]})
+    matches = [(teams[home], teams[away], *goals) for home, away, *goals in matches]
     table: dict[UUID, dict[str, int]] = {}
     for home_id, away_id, home_goals, away_goals in matches:
         home = table.setdefault(home_id, _empty_standing())

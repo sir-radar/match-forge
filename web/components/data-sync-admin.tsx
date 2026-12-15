@@ -70,7 +70,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
     <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} now={now} />
     <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Official sources">
-      <span>Official publishers: add or discover sources and admit them. Full Sync acquires the ones that are due.</span>
+      <span>Official publishers: add or discover sources, admit them and schedule acquisition.</span>
       <Link className="font-semibold underline" prefetch={false} href="/admin/data-sync/official-sources">Official Sources</Link>
     </nav>
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Detailed diagnostics">

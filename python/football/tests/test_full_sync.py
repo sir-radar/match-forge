@@ -15,7 +15,6 @@ import psycopg
 import pytest
 from football.product import cli, full_sync
 from football.product.api_football import ApiFootballError
-from football.product.full_sync import StepResult
 from football.product.history_requests import HistoryDeferred
 from football.product.provider_admission import ProviderSuspendedError
 from football.product.result_recovery import RECOVERY_PROVIDERS
@@ -149,10 +148,6 @@ class FullSync:
             cli, "_football_data_uk", lambda *_a: harness.call("football_data_uk", {})
         )
         monkeypatch.setattr(cli, "_external_collection_summary", external)
-        # Independent of the other steps, so its place among them is not recorded.
-        monkeypatch.setattr(
-            cli, "sync_official_sources", lambda *_a: StepResult({"status": "COMPLETED"})
-        )
         monkeypatch.setattr(
             cli, "repair_retained_mappings", lambda *_a: harness.call("repair", {"repaired": 1})
         )
@@ -236,7 +231,6 @@ def test_independent_providers_run_at_once_and_fotmob_runs_last(sync: FullSync) 
         "EXTERNAL_PREDICTIONS",
         "INTERNAL_PREDICTIONS",
         "FOTMOB",
-        "OFFICIAL_SOURCES",
     ]
     assert steps(result)["late_forecasts"]["status"] == "SKIPPED"
     assert result["mvp"]["fixtures_from_history"] == 3
@@ -300,7 +294,6 @@ def test_provider_failures_are_reported_and_do_not_stop_the_rest(sync: FullSync)
         "forecasts": "SUCCEEDED",
         "late_forecasts": "SKIPPED",
         "fotmob": "FAILED",
-        "official_sources": "SUCCEEDED",
     }
     assert set(result["errors"]) == {"mvp", "soccerway", "soccervital", "fotmob"}
     # A refusal or a defect is never repeated.

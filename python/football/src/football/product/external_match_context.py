@@ -12,13 +12,14 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
+from football.identity.names import fold, normalize_team_name
+from football.product.competition_geography import country_name
 from football.product.competition_identity import WOMEN_WORDS as _WOMEN
 from football.product.competition_identity import (
     competition_markers,
     competition_name_key,
     extract_confederation,
 )
-from football.product.domain import fold, normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
 CompetitionRelation = Literal["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]
@@ -369,6 +370,9 @@ def _leading_country(
     code = re.match(r"\s*([A-Z]{3})\b", text)
     if code and code[1] in _COUNTRY_CODES:
         return _COUNTRY_CODES[code[1]], words[1:]
+    # Any other football code the catalogue's own vocabulary names ("KEN", "MAR").
+    if code and (named := country_name(code[1])) and country_key(named) in countries:
+        return country_key(named), words[1:]
     for size in (3, 2, 1):
         candidate = country_key(" ".join(words[:size]))
         if len(words) >= size and candidate in countries:

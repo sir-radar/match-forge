@@ -93,6 +93,11 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             FROM football.external_prediction_current_results WHERE prediction_id=%s""",
             (prediction,),
         ).fetchone()
+        recovery = cursor.execute(
+            """SELECT category,state,cause,detail,attempts,last_attempt_at,next_attempt_at
+            FROM football.external_match_recovery WHERE prediction_id=%s""",
+            (prediction,),
+        ).fetchone()
         candidate_keys = candidate_ids(current["evidence"] if current else None)
         owned = (
             {
@@ -127,6 +132,7 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             "decision_history": history,
             "last_evaluated_at": history[-1]["decided_at"].isoformat() if history else None,
             "settlement": settlement,
+            "recovery": recovery,
             "disputed_fixture_ids": disputed,
             "verified_association": source["effective_match_status"] == "MATCHED",
             "proposed_action": (
@@ -142,9 +148,10 @@ def _json_native(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def external_case_evidence(detail: dict[str, Any]) -> dict[str, Any]:
-    """Exclude the display count of other picks that use a candidate fixture."""
+    """Exclude the display count of other picks that use a candidate fixture, and the
+    automatic recovery's retry state: neither changes what a reviewer decides on."""
     return {
-        **detail,
+        **{key: value for key, value in detail.items() if key != "recovery"},
         "candidates": [
             {key: value for key, value in candidate.items() if key != "external_prediction_count"}
             for candidate in detail["candidates"]

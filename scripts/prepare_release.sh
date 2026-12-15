@@ -341,21 +341,21 @@ python_environment() {
     # _matchforge_release.pth resolves python/football/src and scripts/ from
     # each release's own directory (via FOOTBALL_PROJECT_ROOT or sys.prefix),
     # so releases sharing one .venv stay strictly isolated to their commit.
+    #
+    # The key covers every input of the environment (platform, uv, Python,
+    # pyproject.toml, uv.lock), so a verified environment under it is reused even
+    # on a full build or a python_deps change. The serving release, its operation
+    # worker and detached operation jobs run from it: deleting it to rebuild the
+    # same key failed the worker with exit 126 (13 December 2026, 32 rebuilds in
+    # four days). A broken one is replaced only after its successor is built.
     target="$artifacts_root/python-env/$python_deps_key"
-    if ! component_affected python_deps &&
-        verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$target"; then
+    if verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$target"; then
         ln -s "$target" "$release/.venv"
         if python_smoke_check; then
             record_reused python_env REUSED
             return 0
         fi
         rm -f "$release/.venv"
-    fi
-    if [ -e "$target" ] || [ -L "$target" ]; then
-        corrupt="$artifacts_root/python-env/.corrupt.$$.$python_deps_key"
-        rm -rf "$corrupt"
-        mv "$target" "$corrupt" 2>/dev/null || true
-        rm -rf "$corrupt"
     fi
     mkdir -p "$artifacts_root/python-env"
     staging="$artifacts_root/python-env/.staging.$$.$python_deps_key"
@@ -368,7 +368,15 @@ python_environment() {
     install_python_release_pth "$staging"
     write_artifact_meta "$staging" python-env "$python_deps_key" "$python_deps_key" ""
     verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$staging"
+    # Only now move the broken environment aside, so its users lose it for the
+    # length of two renames rather than a whole uv sync.
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        corrupt="$artifacts_root/python-env/.corrupt.$$.$python_deps_key"
+        rm -rf "$corrupt"
+        mv "$target" "$corrupt" 2>/dev/null || true
+    fi
     publish_staged_artifact python-env "$python_deps_key" "$python_deps_key" "" "$staging"
+    rm -rf "$artifacts_root/python-env/.corrupt.$$.$python_deps_key"
     ln -s "$target" "$release/.venv"
     python_smoke_check
     record_reused python_env BUILT

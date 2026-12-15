@@ -101,7 +101,10 @@ def test_racing_result_writers_journal_exactly_one_final(
 
     with psycopg.connect(url) as connection:
         finals = [
-            e for e in _effects(connection, fixture_id) if e[1] == "FINISHED" and e[0] != "FINISHED"
+            e
+            for e in _effects(connection, fixture_id)
+            # From 20261214082708 the journal also records creations (old_status null).
+            if e[1] == "FINISHED" and e[0] is not None and e[0] != "FINISHED"
         ]
         assert len(finals) == 1
         assert finals[0][2:4] == (1, 0)

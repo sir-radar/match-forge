@@ -126,8 +126,12 @@ func (policy Policy) isPrepared(key string) bool {
 }
 
 // createdDuringRun reports a database the Python guard tagged, or one absent before.
+// On a shared server another worktree or run may have created it meanwhile; its marker says so.
 func (policy Policy) createdDuringRun(identity Identity) bool {
-	return identity.comment() == OwnedMarker(policy.Token) || !policy.Preexisting[identity.OID]
+	if identity.comment() == OwnedMarker(policy.Token) {
+		return true
+	}
+	return !strings.HasPrefix(identity.comment(), "matchforge-") && !policy.Preexisting[identity.OID]
 }
 
 func (identity Identity) comment() string {
@@ -200,10 +204,27 @@ func URL(t testing.TB) string {
 	if err := Verify(ctx, url, os.Getenv); err != nil {
 		t.Fatal(err)
 	}
+	// Python children the test starts run application code: they get the plain URL.
 	t.Setenv("DATABASE_URL", url)
 	t.Setenv(activeEnv, "1")
 	t.Setenv("PYTHONPATH", PythonPath(os.Getenv("PYTHONPATH")))
-	return url
+	return SeedURL(url)
+}
+
+// SeedURL marks the test's own connections as test seeds, which a disposable database
+// lets write product fixtures without naming a source
+// (tests/integration/provider_control.py). The Go service writes none of those tables,
+// and an operating database has no such exemption.
+func SeedURL(url string) string {
+	const option = "-c matchforge.test_seed=on"
+	if strings.Contains(url, "://") {
+		separator := "?"
+		if strings.Contains(url, "?") {
+			separator = "&"
+		}
+		return url + separator + "options=" + strings.ReplaceAll(option, " ", "%20")
+	}
+	return url + " options='" + option + "'"
 }
 
 // PythonPath prepends the Python child-process guard to path, once.

@@ -22,9 +22,14 @@ func TestSoccerVitalConfigFromEnv(t *testing.T) {
 		}
 		return settings{config.SoccerVitalEnabled, config.SoccerVitalLiveEnabled, config.SoccerVitalDetailsLimit}
 	}
-	// Enabled for Full Sync and manual runs; no background polling.
+	// Live polling and the daily post-match cycle run unless turned off; bulk reads
+	// belong to Full Sync and manual runs.
+	if got := read(); !got.enabled || !got.live {
+		t.Fatalf("unexpected defaults %+v", got)
+	}
+	t.Setenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED", "false")
 	if got := read(); !got.enabled || got.live {
-		t.Fatalf("expected safe manual-only defaults, got %+v", got)
+		t.Fatalf("expected manual-only SoccerVital, got %+v", got)
 	}
 
 	t.Setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "true")

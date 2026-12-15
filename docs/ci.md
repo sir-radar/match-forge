@@ -311,7 +311,10 @@ newest, so a PR rebased onto a moved `main` reruns only what the move affected.
 The evidence marks them `reused` with their source.
 Baseline, release safety and dependencies (only for environments needed by
 non-reused jobs) run as required, as do the Go build and frontend build when a
-running job needs their outputs. Failed, tampered, targeted-baseline or
+running job needs their outputs. When no environment is needed, as for a
+documentation-only change, dependencies are recorded `not_applicable`, which the
+merge gates accept as a verdict; a `not_run` job, left by a stopped or interrupted
+run, never passes. Failed, tampered, targeted-baseline or
 unclassifiable records are never reused. Concurrent runs across independent
 worktrees proceed in parallel in isolated `work/<tree>-<pid>` checkouts and
 temp directories, bounded by host heavy-job slots (`scripts/host_resources.py`)

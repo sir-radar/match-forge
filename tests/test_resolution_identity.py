@@ -1,7 +1,7 @@
 """Resolution review never upgrades name resemblance into identity proof."""
 
 import pytest
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.resolution_identity import review_status
 
 

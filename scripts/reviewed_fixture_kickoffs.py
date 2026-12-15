@@ -8,11 +8,15 @@ import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, cast
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import psycopg
 from football.product.domain import sha256_json
-from football.product.fixture_kickoff_authority import OFFICIAL_SCHEDULE_CORRECTION
+from football.product.fixture_attribution import correction_attribution
+from football.product.fixture_kickoff_authority import (
+    OFFICIAL_SCHEDULE_CORRECTION,
+    record_correction,
+)
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.kickoff_time import exact_provider_kickoff, resolve
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -126,13 +130,26 @@ def _move(connection: Connection[Any], case: dict[str, Any], *, apply: bool) -> 
     observed = _validate_move(connection, case, fixture, previous, corrected, apply=apply)
     if not apply:
         return outcome | {"status": "READY"}
-    connection.execute(
-        """UPDATE football.product_fixtures SET kickoff_at=%s, updated_at=%s,
-                  status='SCHEDULED', home_score=NULL, away_score=NULL,
-                  forecast_availability='NOT_ENOUGH_HISTORY'
-           WHERE fixture_id=%s""",
-        (corrected, observed, fixture),
+    # The official schedule, not a provider snapshot, supplies the kickoff.
+    correction = record_correction(
+        connection,
+        {"authority": "OFFICIAL_SCHEDULE", "rejected_kickoffs": [previous.isoformat()], **case},
+        fixture,
+        str(uuid5(NAMESPACE_URL, f"matchforge:reviewed-kickoff:{digest}")),
+        "reviewed-fixture-kickoffs",
+        "scripts.reviewed_fixture_kickoffs",
+        "APPLIED",
+        previous,
+        corrected,
     )
+    with correction_attribution(connection, correction):
+        connection.execute(
+            """UPDATE football.product_fixtures SET kickoff_at=%s, updated_at=%s,
+                      status='SCHEDULED', home_score=NULL, away_score=NULL,
+                      forecast_availability='NOT_ENOUGH_HISTORY'
+               WHERE fixture_id=%s""",
+            (corrected, observed, fixture),
+        )
     record_fixture_mapping_decision(
         connection,
         case["provider"],

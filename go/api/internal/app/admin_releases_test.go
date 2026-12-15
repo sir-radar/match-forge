@@ -29,8 +29,16 @@ const releaseTestState = `{
        "latest_point": {"snapshot_id": "def", "kind": "SCHEDULED", "captured_at": "2026-11-17T09:00:00Z", "verified_at": "2026-11-17T09:10:00Z", "bytes": 1000, "restore_rehearsal": "PASS"},
        "repository_bytes": 5000, "free_bytes": 90000, "max_repository_bytes": 60000, "min_free_bytes": 40000, "keep_last": 7, "keep_daily": 14, "keep_weekly": 8,
        "protects_against": ["DATABASE_CORRUPTION", "OPERATIONAL_MISTAKE"], "does_not_protect_against": ["DISK_FAILURE", "DEVICE_LOSS"]},
-      {"name": "ntc", "kind": "ENROLLED_DRIVE", "role": "COPY", "available": false, "reason": "ntc: DISCONNECTED", "points": 0}],
-    "copies": {"ntc": "WAITING_FOR_DESTINATION"}},
+      {"name": "ntc", "kind": "ENROLLED_DRIVE", "role": "COPY", "available": false, "reason": "ntc: DISCONNECTED", "points": 0,
+       "location": {"path": "/Volumes/NTC/MatchForgeBackup", "mounted": false, "storage": "UNKNOWN", "expected_volume_uuid": "988F", "identity_verified": false}}],
+    "copies": {"ntc": "WAITING_FOR_DESTINATION"},
+    "copy_status": {"ntc": {"state": "WAITING_FOR_DESTINATION", "detail": "2 verified point(s) exist only on the primary repository.",
+      "pending_points": 2, "pending_logical_bytes": 2000, "pending_since": "2026-11-17T08:00:00Z", "newest_copied_point": null,
+      "newest_point_copied": false, "failures": 1, "error": "ntc: Restic exited 1: Fatal: no space left on device"}},
+    "physical": {"mode": "GATE", "standby": {"state": "HEALTHY", "lag_bytes": 0, "replay_age_seconds": 0.4},
+      "newest_verified": {"point_id": "p1", "state": "VERIFIED", "finished_at": "2026-11-17T09:00:00Z", "amcheck": "PASS"},
+      "last_attempt": {"point_id": "p1", "state": "VERIFIED"}, "real_data_evidence": {"point_id": "p1", "state": "VERIFIED"},
+      "gate": {"open": true, "reason": "Standby healthy; a physical point of this cluster passed restore."}}},
   "releases": [
     {"release_id": "base", "sha": "%[1]s", "kind": "BASELINE", "state": "SUCCEEDED", "step": "VERIFY", "gates": {"ci": "PASS"}},
     {"release_id": "r2", "sha": "%[3]s", "kind": "MERGE", "state": "BLOCKED", "step": "BACKUP",
@@ -88,6 +96,28 @@ func TestReleaseProjectionReportsBackupStorage(t *testing.T) {
 	primary, copyTarget := backups.Destinations[0], backups.Destinations[1]
 	if !primary.Available || *primary.MaxRepositoryBytes != 60000 || copyTarget.Available || copyTarget.Role != "COPY" {
 		t.Fatalf("backup destinations not projected: %+v", backups.Destinations)
+	}
+	location := copyTarget.Location
+	if location == nil || location.Mounted || location.Storage != "UNKNOWN" || location.IdentityVerified == nil || *location.IdentityVerified {
+		t.Fatalf("an unmounted drive must not look verified: %+v", location)
+	}
+	status := backups.CopyStatus["ntc"]
+	if status.State != "WAITING_FOR_DESTINATION" || status.PendingPoints != 2 || status.NewestPointCopied || status.Error == nil || status.Failures == nil || *status.Failures != 1 {
+		t.Fatalf("copy status not projected: %+v", status)
+	}
+}
+
+func TestReleaseProjectionReportsPhysicalPoints(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	body, now := projectedTestReleases(t, serving)
+	backups := projectReleases(body, serving, now).Backups
+	if backups == nil {
+		t.Fatal("backup storage not projected")
+	}
+	physical := backups.Physical
+	if physical == nil || physical.Mode != "GATE" || physical.Standby.State != "HEALTHY" || !physical.Gate.Open ||
+		physical.NewestVerified == nil || physical.NewestVerified.Amcheck == nil || *physical.NewestVerified.Amcheck != "PASS" {
+		t.Fatalf("physical points not projected: %+v", physical)
 	}
 }
 
@@ -518,5 +548,49 @@ func TestReleaseProjectionIncludesAccelerationAndBackupDecision(t *testing.T) {
 	}
 	if view.PerformanceComparison.DurationImprovementPct == nil || *view.PerformanceComparison.DurationImprovementPct <= 80 {
 		t.Fatalf("expected >80%% improvement: %+v", view.PerformanceComparison.DurationImprovementPct)
+	}
+}
+
+func TestReleaseProjectionCarriesTargetedScopeAndRehearsalChecks(t *testing.T) {
+	serving := strings.Repeat("b", 40)
+	raw := fmt.Sprintf(`{
+  "updated_at": "2026-12-15T08:00:00Z",
+  "running": {"sha": "%[1]s", "release_id": "r1", "verified": true},
+  "agent": {"last_cycle_at": "2026-12-15T08:00:00Z", "remote": "AVAILABLE", "message": ""},
+  "releases": [{
+    "release_id": "r1", "sha": "%[1]s", "kind": "MERGE", "state": "SUCCEEDED", "step": "VERIFY",
+    "gates": {"ci": "PASS", "backup": "PASS", "migration": "PASS", "service": "PASS"},
+    "backup_point": {"destination": "internal-ssd", "snapshot_id": "s", "bytes": 52000000,
+      "scope": "TARGETED_TABLES", "target_tables": ["football.fixtures", "public.goose_db_version"],
+      "captured_at": "2026-12-15T07:58:00Z", "verified_at": "2026-12-15T07:59:00Z",
+      "restore_rehearsal": {"status": "PASS", "duration_seconds": 41.0, "mode": "TARGETED_DATA_INTO_SCHEMA",
+        "sequences_checked": 2, "foreign_keys_checked": 1, "views_checked": 3, "rows": {"football.fixtures": 20000}},
+      "timings": {"rehearsal_restore_seconds": 20.5}}
+  }]
+}`, serving)
+	view := projectReleases([]byte(raw), serving, time.Date(2026, 12, 15, 8, 0, 30, 0, time.UTC))
+	point := view.LatestMerged.BackupPoint
+	if point == nil || point.Scope != "TARGETED_TABLES" || len(point.TargetTables) != 2 {
+		t.Fatalf("targeted scope not projected: %+v", point)
+	}
+	rehearsal := point.RestoreRehearsal
+	if rehearsal == nil {
+		t.Fatal("rehearsal not projected")
+	}
+	checks := map[string]*int{
+		"sequences": rehearsal.SequencesChecked, "foreign keys": rehearsal.ForeignKeysChecked, "views": rehearsal.ViewsChecked,
+	}
+	for name, want := range map[string]int{"sequences": 2, "foreign keys": 1, "views": 3} {
+		if got := checks[name]; got == nil || *got != want {
+			t.Fatalf("%s checked not projected: %v", name, got)
+		}
+	}
+	assertRehearsalRestoreSeconds(t, point.Timings, 20.5)
+}
+
+func assertRehearsalRestoreSeconds(t *testing.T, timings *ReleaseBackupTimings, want float64) {
+	t.Helper()
+	if timings == nil || timings.RehearsalRestoreSeconds == nil || *timings.RehearsalRestoreSeconds != want {
+		t.Fatalf("rehearsal timing not projected: %+v", timings)
 	}
 }

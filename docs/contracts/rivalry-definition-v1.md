@@ -55,10 +55,14 @@ seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.j
   most one club. Fixtures match through these bindings in either home/away order, so
   provider ids, name spellings and home/away order never decide membership.
 - **Binding rule `name-country-v1`.** A team binds automatically only when one of its
-  normalized names (product name or provider alias, `normalize_team_name`) equals a
-  curated club alias and the club's country is among the team's countries (product team,
-  provider aliases, or league competitions it played in; UK nations corroborate one
-  another). Women's, youth and reserve sides and teams matching two clubs stay unbound
+  normalized names (product name, provider alias or active `canonical_team_aliases` row,
+  `normalize_team_name`) equals a curated club alias and the club's country is among the
+  team's countries (product team, aliases, or league competitions it played in; UK
+  nations corroborate one another, and Canadian and New Zealand clubs also match teams in
+  the USA and Australian leagues they play in). Registry aliases therefore need the
+  common name providers use ("Lazio"), not only the formal label ("SS Lazio"); one name
+  may belong to only one club per country. Women's, youth and reserve sides and teams
+  matching two clubs stay unbound
   and are reported. Admin bindings and rejections are never changed automatically.
 - **Binding rule `name-variant-meeting-v1`.** For clubs still without a team, a team
   links when every word of its name is a word of a club name (with a few city spellings
@@ -68,6 +72,17 @@ seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.j
   in another team's name in that country (a city) never fits. A team whose known
   country contradicts the club's is dropped; every other near-match becomes one review
   suggestion with a plain reason, and a decided team is never suggested again.
+- **Binding rule `same-identity-v1`** (shared: `football.identity.evidence`). A club that has a linked team still needs every
+  other canonical team providers created for it, because fixtures keep the team they were
+  written with. An unlinked team takes a linked team's club when a merge decision in
+  force joins them, or when both stand on the same side of fixtures settled as
+  `DUPLICATE_RESOLVED` (twice, or once when the names agree). Fixture evidence never
+  links a women's, youth or reserve side to a senior team, a team whose country
+  contradicts the club's, a team that has played the club, or a pair whose merge was
+  reversed. Evidence for two clubs links nothing. The run summary lists `conflicts` and
+  `held` teams with the reason, for an Admin decision. A link is withdrawn when its merge
+  is reversed or its anchor team loses its own link; removing settled duplicate fixtures
+  withdraws nothing.
 - **Verification.** `VERIFIED` needs a reviewer and at least one linked reference
   (database check). The seed verifies entries with a dedicated English Wikipedia rivalry
   article or a cited press report; everything else is `CANDIDATE`. Weekly discovery
@@ -88,8 +103,8 @@ seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.j
 - **Maintenance.** `RIVALRY_MAINTENANCE` runs `rivalry-maintenance` through the existing
   sync runner in its own `RIVALRIES` lane: idempotent registry import (Admin decisions
   win), weekly candidate discovery from Wikidata (raw response kept immutably) and
-  shared league home venues with the article verification rule, team linking by both
-  rules with review suggestions, and the study rerun check. Shared venues never verify
+  shared league home venues with the article verification rule, team linking by all
+  three rules with review suggestions, and the study rerun check. Shared venues never verify
   anything. Admin Derbies & Rivalries shows Needs review, Missing team links, Verified
   rivalries and Automation status, with one-click owner actions (approve, reject,
   link, not this club, disable, correct type, bulk approve with a dedicated source).

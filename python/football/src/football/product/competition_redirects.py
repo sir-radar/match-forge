@@ -23,17 +23,21 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo, available_timezones
 
+import psycopg
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.identity.names import normalize_team_name
+from football.identity.resolver import IdentityResolver
 from football.product.competition_identity import (
+    CompetitionNameKey,
     competition_markers,
     competition_name_key,
     competition_name_variants,
@@ -41,7 +45,8 @@ from football.product.competition_identity import (
     names_agree,
     normalize_canonical_competition,
 )
-from football.product.domain import normalize_team_name
+from football.product.competition_identity_aliases import CompetitionAliases
+from football.product.competition_language import translated_names_agree
 from football.product.external_match_context import name_form
 from football.product.schedule_corroboration import (
     MIN_COMPETITION_FIXTURES,
@@ -64,6 +69,8 @@ FIXTURELESS_DUPLICATE_RULE = "fixtureless_duplicate_copy_v1"
 # The schedule corroboration competition thresholds (schedule_corroboration.py).
 MIN_ALIGNED_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
+# Matches a copy must share with a root whose name agrees only in translation.
+MIN_TRANSLATED_FIXTURES = 2
 
 
 def _sha256(value: Any) -> str:
@@ -178,11 +185,7 @@ _FIXTURES = """
 SELECT f.fixture_id, f.competition_id, f.kickoff_at,
        football.product_team_merge_at(f.home_team_id, statement_timestamp()),
        football.product_team_merge_at(f.away_team_id, statement_timestamp()),
-       h.name, a.name,
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = f.home_team_id),
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = f.away_team_id)
+       h.name, a.name
 FROM football.product_fixtures f
 JOIN football.product_teams h ON h.team_id = f.home_team_id
 JOIN football.product_teams a ON a.team_id = f.away_team_id
@@ -224,7 +227,8 @@ def _words(name: str, country: str) -> frozenset[str]:
 
 def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple[Any, ...]]]:
     """Names only propose: same country scope and markers, one name's words inside the
-    other's, overlapping fixture dates. The schedule decides."""
+    other's or the same meaning in the country's languages, overlapping fixture dates.
+    The schedule decides."""
     proposed = []
     for index, left in enumerate(rows):
         for right in rows[index + 1 :]:
@@ -234,9 +238,11 @@ def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple
             if competition_markers(left[1]) != competition_markers(right[1]):
                 continue
             lw, rw = _words(left[1], left[2]), _words(right[1], right[2])
-            if not lw or not rw or not (lw <= rw or rw <= lw):
+            if not lw or not rw or left[5] < right[4] or right[5] < left[4]:
                 continue
-            if left[5] < right[4] or right[5] < left[4]:
+            if not (lw <= rw or rw <= lw) and not translated_names_agree(
+                left[1], right[1], country_slug(left[2]) or country_slug(right[2])
+            ):
                 continue
             proposed.append((left, right))
     return proposed
@@ -395,8 +401,8 @@ def _archive_overlap(
 
 
 # The root's schedule as its provider competition's newest retained listing of each
-# match, in the shape of ``_FIXTURES``. A provider team with a trusted mapping
-# stands as its (merged) team; any other as a stand-in ID no team carries.
+# match. A provider team with an admitted full-confidence mapping stands as its
+# (merged) team; any other as a stand-in ID no team carries (``_archive_rows``).
 _ARCHIVE_ROWS = """
 WITH provider AS (SELECT id FROM football.providers WHERE code = %(provider)s),
 latest AS (
@@ -411,27 +417,8 @@ latest AS (
     ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
 )
 SELECT l.provider_match_id, l.kickoff_at, l.provider_home_team_id, l.provider_home_team_name,
-       l.provider_away_team_id, l.provider_away_team_name, h.team_id, a.team_id,
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = h.team_id),
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = a.team_id)
+       l.provider_away_team_id, l.provider_away_team_name
 FROM latest l
--- A listed team with a trusted mapping stands as its (merged) team.
-LEFT JOIN LATERAL (
-    SELECT football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
-    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
-    WHERE m.provider_team_id = l.provider_home_team_id AND m.valid_to IS NULL
-      AND m.mapping_confidence = 1
-      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
-    LIMIT 1) h ON true
-LEFT JOIN LATERAL (
-    SELECT football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
-    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
-    WHERE m.provider_team_id = l.provider_away_team_id AND m.valid_to IS NULL
-      AND m.mapping_confidence = 1
-      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
-    LIMIT 1) a ON true
 """
 
 
@@ -445,21 +432,20 @@ def _archive_rows(
     """The root's archived schedule as ``_FIXTURES`` rows, and the real team IDs in it."""
     rows: list[tuple[Any, ...]] = []
     real: set[UUID] = set()
-    for (
-        match,
-        kickoff,
-        home,
-        home_name,
-        away,
-        away_name,
-        h,
-        a,
-        h_alias,
-        a_alias,
-    ) in connection.execute(
+    listed = connection.execute(
         _ARCHIVE_ROWS,
         {"provider": ARCHIVE_PROVIDER, "native": native, "lo": lo, "hi": hi},
-    ).fetchall():
+    ).fetchall()
+    identity = IdentityResolver(connection)
+    bindings = identity.provider_team_bindings(
+        ARCHIVE_PROVIDER, {team for row in listed for team in (row[2], row[4])}
+    )
+    mapped = {native_id: b.canonical_id for native_id, b in bindings.items() if b.full}
+    names = identity.team_names(mapped.values())
+    for match, kickoff, home, home_name, away, away_name in listed:
+        h, a = mapped.get(home), mapped.get(away)
+        h_alias = names[h] if h is not None else frozenset()
+        a_alias = names[a] if a is not None else frozenset()
         real.update(team for team in (h, a) if team is not None)
         rows.append(
             (
@@ -516,10 +502,13 @@ def _load(
     """A competition's fixtures in a window. The copy aligns with its verified fixtures
     only; the root's provider fixtures still awaiting identity admission are evidence
     of its schedule too (a quarantined fixture never is)."""
-    return connection.execute(
+    rows = connection.execute(
         _FIXTURES,
         {"competition": competition, "lo": lo, "hi": hi, "statuses": list(statuses)},
     ).fetchall()
+    # Each side's names: every name of every identity of the (merged) team.
+    names = IdentityResolver(connection).team_names({t for row in rows for t in (row[3], row[4])})
+    return [(*row, list(names[row[3]]), list(names[row[4]])) for row in rows]
 
 
 ROOT_STATUSES = ("VERIFIED", "PROVISIONAL")
@@ -954,16 +943,34 @@ def _corroborated_small_overlap(connection: Connection[Any], copy_id: UUID, root
 def _verified_roots_by_slug(
     connection: Connection[Any], *, require_fixtures: bool = False
 ) -> dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]]:
+    """Verified roots by country with every reading of their names and verified aliases."""
     by_slug: dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]] = defaultdict(list)
+    aliases = CompetitionAliases.load(connection).names()
     for vid, vname, vgeo, vfix, has_sw in connection.execute(_VERIFIED_ROOTS).fetchall():
         if require_fixtures and int(vfix) <= 0:
             continue
         norm = normalize_canonical_competition("", vname, vgeo)
         slug = country_slug(norm.geographic_scope or vgeo)
-        variants = competition_name_variants(norm.name, slug)
+        variants = competition_name_variants(norm.name, slug).union(
+            *(competition_name_variants(alias, slug) for alias in aliases.get(vid, ()))
+        )
         if variants:
             by_slug[slug].append((vid, norm.name, vgeo, int(vfix), bool(has_sw), variants))
     return by_slug
+
+
+_CUPS = frozenset({"cup", "copa", "trophy"})
+
+
+def _cup_beside_league(copy: CompetitionNameKey, reading: CompetitionNameKey, root: str) -> bool:
+    """A cup named after a league ("QSL Cup") agrees with that league's acronym ("QSL"),
+    because a source may drop "Cup". A root that names itself a league is not that cup."""
+    own = competition_name_key(root).words
+    return (
+        bool(copy.words & _CUPS)
+        and not reading.words & _CUPS
+        and bool(own & {"league", "division"} and not own & _CUPS)
+    )
 
 
 def _provisional_redirect(
@@ -980,8 +987,21 @@ def _provisional_redirect(
     matching_roots = [
         item
         for item in by_slug.get(slug, ())
-        if any(names_agree(a, b) for a in cvariants for b in item[5])
+        if any(
+            names_agree(a, b) and not _cup_beside_league(a, b, item[1])
+            for a in cvariants
+            for b in item[5]
+        )
     ]
+    # A translated name needs shared matches, not only shared clubs.
+    minimum = 1
+    if not matching_roots and int(cfix) > 0:
+        minimum = MIN_TRANSLATED_FIXTURES
+        matching_roots = [
+            item
+            for item in by_slug.get(slug, ())
+            if translated_names_agree(norm.name, item[1], slug)
+        ]
     if not matching_roots:
         return None
     if int(cfix) == 0:
@@ -1003,7 +1023,8 @@ def _provisional_redirect(
     corroborated = [
         (root_id, root_name, rfix, has_sw, overlap)
         for root_id, root_name, _, rfix, has_sw, _ in matching_roots
-        if rfix > 0 and (overlap := _corroborated_small_overlap(connection, cid, root_id)) > 0
+        if rfix > 0
+        and (overlap := _corroborated_small_overlap(connection, cid, root_id)) >= minimum
     ]
     if len(corroborated) != 1:
         return None
@@ -1025,11 +1046,16 @@ def _provisional_redirect(
     )
 
 
-def provisional_canonical_candidates(connection: Connection[Any]) -> list[Redirect]:
-    """Redirect PROVISIONAL competitions whose normalized identity matches a VERIFIED root."""
+def provisional_canonical_candidates(
+    connection: Connection[Any], competitions: Collection[UUID] | None = None
+) -> list[Redirect]:
+    """Redirect PROVISIONAL competitions (optionally only the named ones) whose normalized
+    identity matches a VERIFIED root."""
     by_slug = _verified_roots_by_slug(connection)
     redirects: list[Redirect] = []
     for row in connection.execute(_PROVISIONAL_COPIES).fetchall():
+        if competitions is not None and row[0] not in competitions:
+            continue
         redirect = _provisional_redirect(connection, row, by_slug)
         if redirect is not None:
             redirects.append(redirect)
@@ -1085,6 +1111,29 @@ def plan(connection: Connection[Any]) -> list[Redirect]:
     roots = {redirect.root for redirect in found.values()}
     # One level only: a copy that is also another copy's root waits for the next pass.
     return [redirect for redirect in found.values() if redirect.competition not in roots]
+
+
+def record_proven_copies(connection: Connection[Any]) -> dict[str, Any]:
+    """Record every provisional copy's redirect the rules prove, without waiting for R08.
+
+    R08 records redirects in its prepare stage, so while R08 waits or fails, copies such
+    as Soccerway's "LaLiga" keep their fixtures apart from the verified competition's
+    (57 such copies on 13 December 2026). Each redirect commits on its own; one refused
+    by the database (another worker recorded it first) does not stop the others.
+    """
+    planned = provisional_canonical_candidates(connection)
+    connection.commit()
+    roots = {redirect.root for redirect in planned}
+    recorded, refused = 0, []
+    for redirect in planned:
+        if redirect.competition in roots:
+            continue  # one level at a time, as plan()
+        try:
+            recorded += record(connection, [redirect])
+        except psycopg.Error as error:
+            refused.append({"competition_id": str(redirect.competition),
+                            "sqlstate": error.sqlstate})  # fmt: skip
+    return {"planned": len(planned), "recorded": recorded, "refused": refused[:20]}
 
 
 def record(connection: Connection[Any], redirects: Sequence[Redirect]) -> int:
