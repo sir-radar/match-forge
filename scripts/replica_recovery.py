@@ -128,6 +128,9 @@ class ReplicaConfig:
     # Restic skips files whose size and mtime match the previous point. At least once
     # in this many hours a point re-reads every file instead.
     full_read_hours: float = 24
+    # Files Restic reads at once. Changed relation files are 1 GB segments, so a point
+    # after widespread writes is bound by how fast they are read and chunked.
+    restic_read_concurrency: int = 4
     image: str = "postgres:18.6-bookworm"
     database: str = "football"
     user: str = "postgres"
@@ -535,6 +538,8 @@ SELECT 'SPCMAP|' || length(:'spcmap');
             "--ignore-ctime",
             "--compression",
             "auto",
+            "--read-concurrency",
+            str(self.config.restic_read_concurrency),
             *(["--force"] if force else []),
         ]
         snapshot = (

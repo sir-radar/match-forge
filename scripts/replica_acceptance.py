@@ -111,6 +111,11 @@ class Harness:
             min_vm_free_bytes=5 * 1024**3,
             min_host_free_bytes=20 * 1024**3,
             verify_tables=("public.pgbench_accounts",) if args.scale <= 100 else (),
+            **(
+                {"restic_read_concurrency": args.read_concurrency}
+                if getattr(args, "read_concurrency", None)
+                else {}
+            ),
         )
 
     # -- disposable infrastructure --------------------------------------------------
@@ -1175,6 +1180,9 @@ def main() -> None:
     )
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--scenarios", default=",".join(ALL))
+    parser.add_argument(
+        "--read-concurrency", type=int, help="files Restic reads at once (default: the config's)"
+    )
     args = parser.parse_args()
     requested = {s for s in args.scenarios.split(",") if s}
     if unknown := requested - set(ALL):
