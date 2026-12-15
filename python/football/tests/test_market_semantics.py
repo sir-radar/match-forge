@@ -92,10 +92,10 @@ def test_only_regulation_scores_settle(basis: str) -> None:
 
 
 def test_unsupported_selection_never_settles() -> None:
-    assert external_selection_correct("TOTAL_GOALS", "TOTAL_OVER_3_25", 4, 0) is None
+    assert external_selection_correct("TOTAL_GOALS", "TOTAL_EXOTIC_XYZ", 4, 0) is None
     assert (
         external_settlement_state(
-            "TOTAL_GOALS", "TOTAL_OVER_3_25", "FINISHED", 4, 0, "REGULATION_90"
+            "TOTAL_GOALS", "TOTAL_EXOTIC_XYZ", "FINISHED", 4, 0, "REGULATION_90"
         )
         == "PENDING"
     )
