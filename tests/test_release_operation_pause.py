@@ -380,3 +380,50 @@ def test_cutover_suspends_running_detached_job_and_resumes_after_deployment(
     assert resumed["resumed_after_cutover_at"]
     assert resumed["retry_attempts"] == 1
     assert resumed["stages"] == {"RECOVERY": {"status": "RUNNING"}}
+
+
+def test_pausing_stops_the_operation_backup_and_its_end_spends_no_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """multilingual-competition-identity, 14 December 2026: a pause left the backup
+    job running; it was killed by hand and its exit 143 counted as a failed attempt."""
+    from scripts.release_agent import ResticBackups, Retry
+
+    worker, _ = recording_worker(tmp_path, monkeypatch, ledger_operation(id="op"))
+    worker.agent.backups = ResticBackups.__new__(ResticBackups)  # type: ignore[attr-defined]
+    directory = worker.job_directory("op.backup")
+    directory.mkdir(parents=True)
+    identity = {"name": "football", "oid": 1, "system_identifier": "x"}
+    job = {"job_id": "b1", "pid": 4242, "started_at": NOW.isoformat(), "log": "log",
+           "exit_file": str(directory / "b1.exit.json"),
+           "receipt": str(directory / "b1.receipt.json"), "database": identity}  # fmt: skip
+    write_private(directory / "job.json", job)
+    alive = {"value": True}
+    stopped: list[str] = []
+    monkeypatch.setattr(worker, "job_alive", lambda job: alive["value"])
+    monkeypatch.setattr(worker, "stop_job", lambda job: stopped.append(job["job_id"]))
+    monkeypatch.setattr(worker, "job_outcome", lambda job: {"exit_code": 143})
+    worker.save("op", {"status": "WAITING_FOR_PREREQUISITES", "backup_job": job})
+
+    request_pause(worker, "op")
+    worker.apply_pause_requests(worker.agent.load())
+    paused = status(worker, "op")
+    assert stopped == ["b1"] and paused["status"] == "PAUSED"
+    assert paused["job_stopping"] is True and paused["stopped_backup_job_id"] == "b1"
+
+    alive["value"] = False
+    worker.apply_pause_requests(worker.agent.load())
+    assert status(worker, "op")["job_stopping"] is False
+
+    request_resume(worker, "op")
+    worker.apply_pause_requests(worker.agent.load())
+    progress = status(worker, "op")
+    with pytest.raises(Prerequisite, match="stopped by a pause"):
+        worker.adopt_backup("op", identity, progress, job, directory / "job.json")
+    assert "stopped_backup_job_id" not in progress and "retry_attempts" not in progress
+    assert not (directory / "job.json").exists()  # the next step launches a new job
+
+    # A backup that ends this way without a pause is still a failed attempt.
+    write_private(directory / "job.json", job)
+    with pytest.raises(Retry, match="without a verified"):
+        worker.adopt_backup("op", identity, progress, job, directory / "job.json")

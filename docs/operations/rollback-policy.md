@@ -934,6 +934,9 @@ Pause is offered in every open status, including `PENDING`, `RETRY_SCHEDULED`,
   exiting until it ends. Its run ledger resumes at the first unfinished stage,
   and a job stopped for a pause is not counted as a failure. Another executor
   that holds the run ledger keeps running.
+- The operation's verified-backup job is stopped the same way, which frees the
+  backup repository and the host. After **Resume** the worker takes a new
+  verified point; the stopped job does not count as a failed attempt.
 - **Resume** restores the exact status, reason, retry schedule and retry token
   the operation had when it was paused. A paused operation accepts no retry
   until it resumes. An owner disposition still settles a paused operation.
