@@ -12,9 +12,11 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
     p_dnb = uuid.uuid4()
     p_hweh = uuid.uuid4()
     p_btts = uuid.uuid4()
+    p_split = uuid.uuid4()
     p_immutable = uuid.uuid4()
     p_unknown = uuid.uuid4()
     p_already = uuid.uuid4()
+    p_stripped = uuid.uuid4()
 
     rows = [
         {
@@ -22,7 +24,7 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
             "source_code": "r2bet",
             "market": "UNMAPPED",
             "selection": "DNB(1)",
-            "raw_label": "DNB(1)",
+            "original_selection": "DNB(1)",
             "approved_immutable": False,
             "settlement_state": "PENDING",
             "blocker": "UNSUPPORTED_MARKET",
@@ -32,7 +34,7 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
             "source_code": "r2bet",
             "market": "UNMAPPED",
             "selection": "HWEH",
-            "raw_label": "HWEH",
+            "original_selection": None,
             "approved_immutable": False,
             "settlement_state": "PENDING",
             "blocker": "UNSUPPORTED_MARKET",
@@ -42,7 +44,17 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
             "source_code": "freepickz_com",
             "market": "UNMAPPED",
             "selection": "Both Teams to Score No",
-            "raw_label": "Both Teams to Score No",
+            "original_selection": "Both Teams to Score No",
+            "approved_immutable": False,
+            "settlement_state": "PENDING",
+            "blocker": "UNSUPPORTED_MARKET",
+        },
+        {
+            "prediction_id": p_split,
+            "source_code": "freepickz_com",
+            "market": "UNMAPPED",
+            "selection": "O2.5,3",
+            "original_selection": "O2.5,3 1.65",
             "approved_immutable": False,
             "settlement_state": "PENDING",
             "blocker": "UNSUPPORTED_MARKET",
@@ -52,7 +64,7 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
             "source_code": "r2bet",
             "market": "RESULT_1X2",
             "selection": "HOME_WIN",
-            "raw_label": "DNB(1)",
+            "original_selection": "DNB(1)",
             "approved_immutable": True,
             "settlement_state": "WON",
             "blocker": None,
@@ -62,17 +74,27 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
             "source_code": "tips1960",
             "market": "UNMAPPED",
             "selection": "Exotic Unknown Pick",
-            "raw_label": "Exotic Unknown Pick",
+            "original_selection": "Exotic Unknown Pick",
             "approved_immutable": False,
             "settlement_state": "PENDING",
             "blocker": "UNSUPPORTED_MARKET",
         },
         {
             "prediction_id": p_already,
-            "source_code": "soccervital",
+            "source_code": "predictz",
             "market": "RESULT_1X2",
             "selection": "HOME_WIN",
-            "raw_label": "1",
+            "original_selection": None,
+            "approved_immutable": False,
+            "settlement_state": "WON",
+            "blocker": None,
+        },
+        {
+            "prediction_id": p_stripped,
+            "source_code": "freesoccertips_eu",
+            "market": "RESULT_1X2",
+            "selection": "HOME_WIN",
+            "original_selection": "Home (2:0)",
             "approved_immutable": False,
             "settlement_state": "WON",
             "blocker": None,
@@ -107,6 +129,7 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
             return None
 
     monkeypatch.setattr(recovery_mod, "load_active_alias_overrides", lambda conn: {})
+    rows_by_id = {r["prediction_id"]: r for r in rows}
 
     def fake_record(
         conn: Any,
@@ -121,16 +144,14 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
         rows_by_id[prediction_id]["selection"] = canonical_selection
         return uuid.uuid4()
 
-    rows_by_id = {r["prediction_id"]: r for r in rows}
-
     monkeypatch.setattr(recovery_mod, "record_prediction_market_resolution", fake_record)
 
     conn = FakeConn()
     dry = recovery_mod.recover_historical_external_markets(conn, dry_run=True)
     assert dry.dry_run is True
-    assert dry.total_examined == 6
-    assert dry.previously_unknown == 4
-    assert dry.newly_recognized == 3
+    assert dry.total_examined == 8
+    assert dry.previously_unknown == 5
+    assert dry.newly_recognized == 4
     assert dry.newly_resolved == 0
     assert dry.skipped_approved_immutable == 1
     assert dry.still_unsupported == 1
@@ -138,14 +159,15 @@ def test_historical_recovery_dry_run_apply_and_idempotency(monkeypatch: Any) -> 
 
     applied = recovery_mod.recover_historical_external_markets(conn, dry_run=False)
     assert applied.dry_run is False
-    assert applied.newly_recognized == 3
-    assert applied.newly_resolved == 3
+    assert applied.newly_recognized == 4
+    assert applied.newly_resolved == 4
     assert applied.skipped_approved_immutable == 1
     assert applied.still_unsupported == 1
     assert set(recorded) == {
         (p_dnb, "DRAW_NO_BET", "HOME"),
         (p_hweh, "WIN_EITHER_HALF", "HOME"),
         (p_btts, "BTTS", "BTTS_NO"),
+        (p_split, "TOTAL_GOALS", "TOTAL_OVER_2_75"),
     }
 
     # Restarting/re-running is idempotent: zero new resolutions

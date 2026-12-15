@@ -68,6 +68,7 @@ def test_domain_and_central_settlement_agree() -> None:
 
 def test_no_competing_market_alias_registries_in_product_consumers() -> None:
     forbidden_names = {"_PICK_ALIASES", "_slybet_selection"}
+    alias_signature_keys = {"home win", "1x", "btts", "over 2.5"}
     for path in sorted(PRODUCT_ROOT.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -77,3 +78,14 @@ def test_no_competing_market_alias_registries_in_product_consumers() -> None:
                 for target in node.targets:
                     if isinstance(target, ast.Name) and target.id in forbidden_names:
                         raise AssertionError(f"Forbidden duplicate dict {target.id} in {path}")
+            if isinstance(node, ast.Dict):
+                keys = {
+                    k.value.casefold()
+                    for k in node.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                }
+                if len(keys & alias_signature_keys) >= 2:
+                    raise AssertionError(
+                        f"Competing market alias dict in {path}: "
+                        f"{sorted(keys & alias_signature_keys)}"
+                    )

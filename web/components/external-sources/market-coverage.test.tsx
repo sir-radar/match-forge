@@ -42,6 +42,7 @@ describe("MarketCoverageView", () => {
     expect(screen.getByText("80.0%")).toBeTruthy();
     expect(screen.getByText("Exotic Pick")).toBeTruthy();
     expect(screen.getByText("HALF_TIME_SCORE_UNAVAILABLE")).toBeTruthy();
+    expect(screen.getByText("AUTO_TAXONOMY")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Inspect predictions" }).getAttribute("href")).toContain(
       "market=UNMAPPED",
     );

@@ -29,6 +29,7 @@ export interface MarketCoverageReport {
   unknown_alias_count: number;
   recognition_rate: number;
   resolution_rate: number;
+  settlement_error_rate?: number;
   providers: ProviderMarketCoverage[];
   unknown_aliases: UnknownAliasEntry[];
   blockers: Record<string, number>;
@@ -43,11 +44,12 @@ export function MarketCoverageView({ report }: { report: MarketCoverageReport })
   const blockerEntries = Object.entries(report.blockers).sort((a, b) => b[1] - a[1]);
   return (
     <div className="grid gap-4">
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-5" aria-label="Market coverage summary">
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-6" aria-label="Market coverage summary">
         <div className="mf-panel p-3"><div className="mf-muted text-xs">Recognition rate</div><div className="text-lg font-semibold">{pct(report.recognition_rate)}</div></div>
         <div className="mf-panel p-3"><div className="mf-muted text-xs">Resolution rate</div><div className="text-lg font-semibold">{pct(report.resolution_rate)}</div></div>
         <div className="mf-panel p-3"><div className="mf-muted text-xs">Unsupported markets</div><div className="text-lg font-semibold">{report.unsupported_count}</div></div>
         <div className="mf-panel p-3"><div className="mf-muted text-xs">Unknown aliases</div><div className="text-lg font-semibold">{report.unknown_alias_count}</div></div>
+        <div className="mf-panel p-3"><div className="mf-muted text-xs">Settlement error rate</div><div className="text-lg font-semibold">{pct(report.settlement_error_rate ?? 0)}</div></div>
         <div className="mf-panel p-3"><div className="mf-muted text-xs">Total predictions</div><div className="text-lg font-semibold">{report.total_predictions}</div></div>
       </section>
 
@@ -131,6 +133,19 @@ export function MarketCoverageView({ report }: { report: MarketCoverageReport })
               <li key={blocker} className="flex justify-between">
                 <span className="font-mono">{blocker}</span>
                 <span>{count}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {report.recovery_progress.length > 0 && (
+        <section className="mf-panel p-4">
+          <h2 className="mb-2 text-base font-semibold">Historical Recovery Progress</h2>
+          <ul className="grid gap-1 text-sm">
+            {report.recovery_progress.map((item) => (
+              <li key={item.basis} className="flex justify-between">
+                <span className="font-mono">{item.basis}</span>
+                <span>{item.count}</span>
               </li>
             ))}
           </ul>
