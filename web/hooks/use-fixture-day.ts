@@ -221,7 +221,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
           setState((previous) => previous.date === date && previous.groups ? { ...previous, groups: patchFreshness(previous.groups, event, ...times) } : previous);
           return;
         }
-      } else if (!event.invalidates.includes("fixture")) return;
+      } else if (!event.invalidates.includes("fixture") && !event.invalidates.includes("high_probability_markets")) return;
       pending.current.add(id);
       scheduleTargeted(REFETCH_DELAY);
     },

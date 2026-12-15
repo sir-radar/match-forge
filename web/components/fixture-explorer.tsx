@@ -48,7 +48,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   }, []);
   const onSnapshotRecovery = useCallback(() => {
     if (expanded === null) return;
-    setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation"]) }));
+    setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation", "high_probability_markets"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
   const scoreRefresh = useScoreRefresh(date, fixtures.refresh);
@@ -220,7 +220,7 @@ function FixtureRow({ fixture, competition, possibleDuplicates, expanded, toggle
   return <article data-fixture-id={fixture.id} className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={panelId} onClick={toggle}>
       <FixtureKickoffStatus fixture={fixture} now={now} />
-      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
+      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{fixture.high_probability_markets && fixture.high_probability_markets.qualifying_count > 0 && <HighProbabilityMarker count={fixture.high_probability_markets.qualifying_count} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>
@@ -311,3 +311,15 @@ function Scorers({ fixture, side }: { fixture: Fixture; side: "HOME" | "AWAY" })
 function timeLabel(value: string) { if (isDateOnlyKickoff(value)) return "TBC"; return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)); }
 function availabilityLabel(value: string) { return value === "NOT_ENOUGH_HISTORY" ? "Not enough history" : value === "SOURCE_DATA_INCOMPLETE" ? "Source incomplete" : value === "TEMPORARILY_UNAVAILABLE" ? "Temporarily unavailable" : "Forecast unavailable"; }
 function fixtureCount(groups: FixtureGroup[] | null) { return groups?.reduce((total, group) => total + group.fixtures.length, 0) ?? "—"; }
+
+function HighProbabilityMarker({ count }: { count: number }) {
+  return (
+    <span
+      className="col-span-full justify-self-start inline-flex items-center gap-1.5 rounded bg-mf-high px-2 py-0.5 font-mono text-xs font-medium text-mf-primary border border-mf-primary/30"
+      aria-label={`High-Probability Markets · ${count}`}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-mf-primary" aria-hidden="true" />
+      High-Probability Markets · {count}
+    </span>
+  );
+}

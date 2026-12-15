@@ -3,6 +3,7 @@ import {
   parseCompetitions,
   parseContext,
   parseFixtureDay,
+  parseFixtureHighProbabilityMarkets,
   parseLiveMatch,
   parseForecast,
   parseForecastHistory,
@@ -97,6 +98,11 @@ export const api = {
   interpretation: (fixtureId: string, forecastId: string, signal?: AbortSignal) => request(`/v1/fixtures/${encodeURIComponent(fixtureId)}/forecasts/${encodeURIComponent(forecastId)}/interpretation`, (value) => {
     const response = parseInterpretationResponse(value);
     if (response.fixture_id !== fixtureId || response.forecast_id !== forecastId) throw new Error("interpretation identity mismatch");
+    return response;
+  }, { signal }),
+  highProbabilityMarkets: (fixtureId: string, signal?: AbortSignal) => request(`/v1/fixtures/${encodeURIComponent(fixtureId)}/high-probability-markets`, (value) => {
+    const response = parseFixtureHighProbabilityMarkets(value);
+    if (response.fixture_id !== fixtureId) throw new Error("high-probability markets fixture mismatch");
     return response;
   }, { signal }),
   marketReliability: (competitionId: string, signal?: AbortSignal) => request(`/v1/competitions/${encodeURIComponent(competitionId)}/market-reliability`, (value) => {

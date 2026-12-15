@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ActionButton, SourceActionError } from "@/components/external-sources/owner-actions";
+import { Icon } from "@/components/icon";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
@@ -55,7 +56,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
     {error && <p role="alert">{error}</p>}
     {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
     {view?.installed && <>
-      <RunningVersion view={view} />
+      <RunningVersion view={view} updateDeploymentPause={updateDeploymentPause} />
       {view.queue && <DeploymentQueue view={view} updateDeploymentPause={updateDeploymentPause} />}
       <ActiveOperations operations={view.active_operations} worker={view.operation_worker} />
       {candidate && ACTIVE.has(candidate.state) && (!view.deployment_pause?.paused || view.agent.activity === "WORKING") && <ActiveRelease record={candidate} />}
@@ -288,10 +289,19 @@ function ReleaseMilestones({ record, details = false }: { record: ReleaseRecord;
   </div>;
 }
 
-function RunningVersion({ view }: { view: ReleaseView }) {
+function RunningVersion({ view, updateDeploymentPause }: {
+  view: ReleaseView;
+  updateDeploymentPause: (paused: boolean) => Promise<string | null>;
+}) {
   const { running, latest_merged: latest, agent } = view;
+  const [feedback, setFeedback] = useState<{ error: string | null; message: string | null }>({ error: null, message: null });
   return <section className={panel} aria-labelledby="release-running">
-    <h2 id="release-running">Running version</h2>
+    <div className="flex items-start justify-between gap-3">
+      <h2 id="release-running">Running version</h2>
+      <UnblockAgentButton view={view} updateDeploymentPause={updateDeploymentPause} onFeedback={setFeedback} />
+    </div>
+    {feedback.error && <p role="alert">{feedback.error}</p>}
+    {feedback.message && <p role="status">{feedback.message}</p>}
     <dl className="grid gap-3 sm:grid-cols-2">
       <div><dt>Serving API commit</dt><dd><code>{shortSha(view.serving_commit)}</code> {view.serving_matches ? "· matches the deployed release" : <strong>· differs from the deployed release</strong>}</dd></div>
       <div><dt>Deployed release</dt><dd><code>{shortSha(running?.sha)}</code>{running && !running.verified && " · not yet verified"}</dd></div>
@@ -302,6 +312,93 @@ function RunningVersion({ view }: { view: ReleaseView }) {
     </dl>
     {agent.message && <p role="status">{agent.message}</p>}
   </section>;
+}
+
+function UnblockAgentButton({ view, updateDeploymentPause, onFeedback }: {
+  view: ReleaseView;
+  updateDeploymentPause: (paused: boolean) => Promise<string | null>;
+  onFeedback: (feedback: { error: string | null; message: string | null }) => void;
+}) {
+  const pending = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  const paused = Boolean(view.deployment_pause?.paused);
+  const retryTarget = [view.queue?.target, view.latest_merged].find((record): record is ReleaseRecord =>
+    Boolean(record?.retry_action?.token && !record.retry));
+  const pausedOps = (view.active_operations ?? []).filter((op) => op.pause_action === "RESUME");
+  const retryOps = (view.active_operations ?? []).filter((op) => Boolean(op.retry_token && op.status === "FAILED"));
+
+  const actionKind = paused ? "RESUME_DEPLOYMENTS"
+    : retryTarget ? "RETRY_RELEASE"
+    : (pausedOps.length > 0 || retryOps.length > 0) ? "UNBLOCK_OPERATIONS"
+    : null;
+
+  const blocked = view.queue?.target?.state.startsWith("BLOCKED") || view.queue?.blocked_on?.state === "CI_FAILED";
+  const label = actionKind === "RESUME_DEPLOYMENTS" ? "Unblock release agent: resume deployments"
+    : actionKind === "RETRY_RELEASE" ? `Unblock release agent: retry release ${shortSha(retryTarget?.sha)}`
+    : actionKind === "UNBLOCK_OPERATIONS" ? "Unblock release agent: resume or retry operations"
+    : view.agent.activity === "WORKING" ? "Release agent is working"
+    : blocked ? "Blocked: merge a fix PR or wait for a retry token"
+    : "No blocked release agent actions";
+
+  async function handleClick() {
+    if (!actionKind || busy) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
+    onFeedback({ error: null, message: null });
+    try {
+      if (actionKind === "RESUME_DEPLOYMENTS") {
+        const error = await updateDeploymentPause(false);
+        if (!controller.signal.aborted) {
+          onFeedback(error ? { error, message: null } : { error: null, message: "Deployments resumed." });
+        }
+        return;
+      }
+      if (actionKind === "RETRY_RELEASE" && retryTarget?.retry_action?.token) {
+        const error = await requestReleaseRetry(retryTarget, retryTarget.retry_action.token, controller.signal);
+        if (!controller.signal.aborted) {
+          onFeedback(error ? { error, message: null } : { error: null, message: `Retry queued for ${shortSha(retryTarget.sha)}.` });
+        }
+        return;
+      }
+      for (const op of pausedOps) {
+        const outcome = await setOperationPause(op.id, false, controller.signal);
+        if (controller.signal.aborted) return;
+        if ("error" in outcome) {
+          onFeedback({ error: outcome.error, message: null });
+          return;
+        }
+      }
+      for (const op of retryOps) {
+        if (!op.retry_token) continue;
+        const error = await requestOperationRetry(op.id, op.retry_token, controller.signal);
+        if (controller.signal.aborted) return;
+        if (error) {
+          onFeedback({ error, message: null });
+          return;
+        }
+      }
+      onFeedback({ error: null, message: "Requested operation resume and retry." });
+    } finally {
+      if (pending.current === controller) pending.current = null;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className="mf-button inline-flex h-9 w-9 shrink-0 items-center justify-center p-0"
+      aria-label={label}
+      title={label}
+      disabled={!actionKind || busy}
+      onClick={() => void handleClick()}
+    >
+      <Icon name="refresh" className={busy ? "animate-spin" : ""} />
+    </button>
+  );
 }
 
 function agentLabel({ agent, queue }: ReleaseView) {
