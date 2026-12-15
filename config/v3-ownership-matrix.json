@@ -407,6 +407,11 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "external_prediction_market_resolutions": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "external_prediction_refresh_work": {
       "domain": "operations",
       "kind": "operational",
@@ -529,6 +534,11 @@
       "domain": "core",
       "kind": "evidence",
       "writer": "matchforge_owner"
+    },
+    "market_alias_overrides": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
     },
     "market_catalogue": {
       "domain": "operations",
