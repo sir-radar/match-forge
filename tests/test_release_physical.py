@@ -184,3 +184,22 @@ def test_a_cluster_sized_listing_does_not_stall_the_read_back() -> None:
         *(f"point/base/16384/{n}_long_relation_file_name" for n in range(6000)),
     ]
     assert rp.verify_physical_copy(read_back(archive(*names))) == len(names)
+
+
+@pytest.mark.parametrize(("state", "taken"), [("UNREACHABLE", False), ("LAGGING", False),
+                                              ("HEALTHY", True)])  # fmt: skip
+def test_a_scheduled_point_waits_for_a_healthy_standby(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, taken: bool
+) -> None:
+    """A standby just rebuilt is not yet consistent: its point waits instead of failing."""
+    physical = points(tmp_path, rp.Settings(mode="GATE"))
+    monkeypatch.setattr(rp, "repair_standby", lambda _: {"action": "REBUILT"})
+    monkeypatch.setattr(rp, "health", lambda _: {"state": state})
+    monkeypatch.setattr(physical, "forget_archives", lambda _: [])
+    runs: list[bool] = []
+    monkeypatch.setattr(physical.recovery, "run_point", lambda: runs.append(True))
+    result = physical.maintain(True)
+    assert bool(runs) is taken and "error" not in result
+    if not taken:
+        assert result["scheduled_point"]["state"] == "WAITING"
+        assert state in result["scheduled_point"]["reason"]

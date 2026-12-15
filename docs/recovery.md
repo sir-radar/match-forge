@@ -872,7 +872,9 @@ and carry the verifier label. Otherwise, or on any failure, the agent records
 
 **Maintenance and retention.** Between releases, under the `release-backups`
 lock, the agent restarts or rebuilds a stopped, disconnected or slot-less
-standby and takes a scheduled physical point every `point_interval_hours`. The
+standby and takes a scheduled physical point every `point_interval_hours`, once
+the standby is `HEALTHY`; until then the point waits (`WAITING`) for a later
+cycle. The
 newest `keep_archives` physical archives and every one the release catalogue
 references are kept. Logical scheduled points, operation backups and their
 retention are unchanged.
