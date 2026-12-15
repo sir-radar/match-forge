@@ -17,7 +17,7 @@ import (
 
 const (
 	backupReconcileInterval = 10 * time.Second
-	backupLaneRetry         = 30 * time.Second
+	backupLaneRetry         = 10 * time.Second
 	backupBlockedRetry      = time.Hour
 	backupCheckInterval     = time.Hour
 	backupCleanupTimeout    = 30 * time.Minute
@@ -292,7 +292,7 @@ func (reconciler *backupReconciler) dispatch(ctx context.Context) error {
 	}
 	reason := "Waiting for the service"
 	if errors.Is(startErr, errSyncAlreadyRunning) {
-		reason, startErr = "Waiting for other data work to finish", nil
+		reason, startErr = "Waiting for another backup operation to finish", nil
 	}
 	return errors.Join(startErr, runner.releaseBackupClaim(ctx, job.ID, runID, reason))
 }
