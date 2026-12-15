@@ -195,6 +195,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="exclude the approved synthetic evaluation rows from hard-gate scope",
     )
     retire_evaluation.add_argument("--evidence-reference", required=True)
+    recover_markets = commands.add_parser(
+        "recover-external-markets",
+        help="idempotently recover historical external prediction markets",
+    )
+    recover_markets.add_argument("--source", dest="source_code", default=None)
+    recover_markets.add_argument("--apply", action="store_true")
+    recover_markets.add_argument("--batch-size", type=int, default=256)
     add_multimodel_commands(commands)
     return parser
 
@@ -336,6 +343,19 @@ def _run_database_command(
             evaluation_provenance,
             provider_sync_policies,
         )
+        if args.command == "recover-external-markets":
+            from football.product.external_prediction_market_recovery import (
+                recover_historical_external_markets,
+            )
+
+            report = recover_historical_external_markets(
+                connection,
+                source_code=args.source_code,
+                dry_run=not args.apply,
+                batch_size=args.batch_size,
+            )
+            print(json.dumps(report.to_dict(), sort_keys=True), file=output)
+            return 0
         return _execute(application, args, output, errors, code_commit_sha)
 
 
