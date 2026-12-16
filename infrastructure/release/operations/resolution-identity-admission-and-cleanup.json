@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-resolution-cleanup-synthetic-providers",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that synthetic test-leakage provider_* rows and mappings are removed.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261216123256"],
+      "depends_on": []
+    },
+    {
+      "id": "retry-resolution-mappings-after-identity-fix",
+      "handler": "retry-recoverable-mappings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Reconsider recoverable provider mappings after identity admission and alignment fixes.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["verify-resolution-cleanup-synthetic-providers"]
+    }
+  ]
+}

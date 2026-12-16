@@ -195,9 +195,17 @@ def classify_mapping(
     target = explicit_target(entity_type, provider, identifier)
     target_id = origin_id(entity_type, *target, country) if target else None
     context_verified = False
+    effective_method = method
     corroboration = (
         _manual_review(connection, entity_type, row, corroborated=True)
-        if method == "explicit_crosswalk" and target is None
+        if target is None
+        and (
+            method == "explicit_crosswalk"
+            or (
+                method == "deterministic"
+                and origin_id(entity_type, provider, identifier, country) is None
+            )
+        )
         else None
     )
     if corroboration is not None:
@@ -205,6 +213,7 @@ def classify_mapping(
         # fixtures it aligned; it is the crosswalk target and its context.
         corroboration.pop("provider_competition_id", None)
         target_id, context_verified = canonical_id, True
+        effective_method = "explicit_crosswalk"
     elif target_id is not None:
         _, canonical_column, _, product_table = TABLES[entity_type]
         context = connection.execute(
@@ -229,7 +238,7 @@ def classify_mapping(
             canonical_id,
             provider,
             identifier,
-            method,
+            effective_method,
             confidence,
             country,
             proof is not None,
@@ -677,22 +686,23 @@ def _manual_review(
     review = connection.execute(
         f"""SELECT d.decision_id, d.created_at, o.provider_competition_id
             FROM football.product_provider_mapping_decisions d
+            JOIN football.source_snapshots s ON s.id = d.source_snapshot_id
             JOIN football.product_fixtures f ON f.fixture_id = d.candidate_fixture_id
             JOIN football.product_provider_fixture_observations o
               ON o.provider_code = d.provider_code AND o.provider_match_id = d.provider_match_id
              AND o.source_snapshot_id = d.source_snapshot_id
-            WHERE d.provider_code = %s AND d.source_snapshot_id = %s
+            WHERE d.provider_code = %s AND s.status = 'validated'
               AND d.disposition = %s AND (%s OR d.evidence->>'rule' = %s)
               AND d.evidence->>'reviewed_fixture_id' = f.fixture_id::text AND {context}
-            ORDER BY d.created_at DESC, d.decision_id DESC
+            ORDER BY (d.source_snapshot_id = %s) DESC, d.created_at DESC, d.decision_id DESC
             LIMIT 1""",
         (
             provider,
-            snapshot_id,
             "AUTO_ACCEPTED" if corroborated else "MANUAL_ACCEPTED",
             not corroborated,
             SCHEDULE_CORROBORATION,
             *values,
+            snapshot_id,
         ),
     ).fetchone()
     if review is None:
