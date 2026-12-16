@@ -1,7 +1,7 @@
 -- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Registers btfscores in football.providers and allows BTFSCORES_SYNC and BTFSCORES_LIVE sync types on their own BTFSCORES_SYNC and LIVE_BTFSCORES lanes. Only the sync_type check constraint and sync_run_lanes(text) change; all existing sync types keep their lanes and previous builds never request the new types."}
 -- +goose Up
 INSERT INTO football.providers (code, name, source_type)
-VALUES ('btfscores', 'BTFScores', 'http_html')
+VALUES ('btfscores', 'BTFScores', 'http_api')
 ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE football.product_sync_runs DROP CONSTRAINT product_sync_runs_sync_type_check;
