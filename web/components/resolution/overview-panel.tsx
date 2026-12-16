@@ -54,7 +54,7 @@ export async function OverviewPanel() {
 
   return <section aria-labelledby="overview-heading" className="grid gap-4">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="overview-heading" className="text-lg font-semibold">Resolution summary</h2>
+      <h2 id="overview-heading" className="text-lg font-semibold">What needs attention</h2>
       <p className="mf-muted text-xs">Snapshot checked {checkedAt(overview.generated_at)}</p>
     </div>
     {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are from this snapshot.</p>}
