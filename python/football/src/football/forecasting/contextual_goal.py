@@ -16,6 +16,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from football.contracts.source import canonical_json_bytes
+from football.temporal.timestamps import is_aware_datetime
 
 MODEL_ID = "MATCHFORGE_CONTEXTUAL_GOAL_MODEL_V1"
 ALLOWED_L2 = (0.01, 0.1, 1.0, 10.0)
@@ -397,5 +398,5 @@ def _sha256(value: str, name: str) -> None:
 
 
 def _aware(value: datetime, name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ValueError(f"{name} must include a timezone")

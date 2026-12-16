@@ -21,6 +21,7 @@ from football.coverage.resources import (
 )
 from football.providers.resource_capabilities import ResourceScope
 from football.storage.raw import ImmutableFileStore, ImmutableWrite
+from football.temporal.timestamps import is_aware_datetime
 
 type CoverageReport = ProviderCoverage | CanonicalCoverage
 
@@ -210,7 +211,7 @@ class CoverageRegistry:
 
 
 def _aware(value: datetime) -> None:
-    if value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise CoverageError("coverage knowledge cutoff requires a timezone")
 
 
