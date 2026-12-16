@@ -155,7 +155,7 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                           s.acquired_at < clock_timestamp() - %s AS past_cooldown
                      FROM football.source_snapshots s
                      JOIN football.providers p ON p.id = s.provider_id
-                    WHERE p.code = %s
+                    WHERE p.code IN (%s, %s)
                       AND s.source_identity = %s
                       AND s.status = 'validated'
                       AND s.acquired_at >= clock_timestamp() - %s
@@ -164,6 +164,7 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                 (
                     timedelta(minutes=30),
                     PROVIDER_CODE,
+                    FALLBACK_PROVIDER_CODE,
                     f"standings-{league_id}-{season}",
                     timedelta(hours=12),
                 ),
@@ -223,7 +224,10 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
             standings_response = None
         if standings_response is None or not standings_response.rows:
             competition_id = self._competition_id(str(league_id), history_snapshot)
-            fallback_standings = self._fallback_standings(league_id, season)
+            try:
+                fallback_standings = self._fallback_standings(league_id, season)
+            except FootballDataOrgError:
+                fallback_standings = None
             if fallback_standings is not None:
                 snapshot = self._record_fallback_response(
                     f"standings-{league_id}-{season}", fallback_standings

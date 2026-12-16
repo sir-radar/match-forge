@@ -489,9 +489,25 @@ func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
 		day.Add(-time.Hour), map[string]int{cupHome: 2, cupAway: 4})
 	cupFix := seedFixture(cupComp, cupHome, cupAway, cupSeason, day, "FINISHED", "Group Stage - 3")
 
+	// 6. Prior-season snapshot in product_standings_snapshots must not block current-season fallback in product_standings.
+	crossComp, crossHome, crossAway, crossSeason := seedServingFixtureIdentities(t, pool, "Cross Season Fallback League")
+	mustExec(t, pool, `UPDATE football.product_competitions SET competition_type = 'LEAGUE', season_label = '2026' WHERE competition_id = $1`, crossComp)
+	insertSnapshot(crossComp, "2024", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		day.Add(-3*time.Hour), map[string]int{crossHome: 10, crossAway: 11})
+	mustExec(t, pool, `
+		INSERT INTO football.product_standings (
+			competition_id, team_id, position, played, won, drawn, lost,
+			goals_for, goals_against, goal_difference, points,
+			source_provider_code, updated_at, stage, group_name, season_label
+		) VALUES
+			($1, $2, 3, 10, 6, 2, 2, 18, 9, 9, 20, 'football_data_org', $4, '', '', '2026'),
+			($1, $3, 7, 10, 4, 3, 3, 14, 12, 2, 15, 'football_data_org', $4, '', '', '2026')
+	`, crossComp, crossHome, crossAway, now.Add(-time.Hour))
+	crossFix := seedFixture(crossComp, crossHome, crossAway, crossSeason, now.Add(24*time.Hour), "SCHEDULED", "Round 11")
+
 	groups, err := store.Fixtures(ctx, FixtureFilters{
 		Start: day.Add(-2 * time.Hour),
-		End:   now.Add(time.Hour),
+		End:   now.Add(48 * time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("Fixtures failed: %v", err)
@@ -501,6 +517,11 @@ func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
 		for _, f := range g.Fixtures {
 			byID[f.ID] = f
 		}
+	}
+
+	if got := byID[crossFix]; got.Home.Standing == nil || got.Home.Standing.Position != 3 ||
+		got.Away.Standing == nil || got.Away.Standing.Position != 7 {
+		t.Fatalf("crossFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
 	}
 
 	if got := byID[earlyFix]; got.Home.Standing == nil || got.Home.Standing.Position != 4 ||

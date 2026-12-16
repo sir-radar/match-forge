@@ -565,3 +565,320 @@ def test_reconstruct_historical_standings_snapshot_gate_in_db() -> None:
             )
             is None
         )
+
+
+def test_backfill_reads_manifest_path_and_resolves_fdo_teams_in_db(tmp_path: Path) -> None:
+    from football.product.derived_standings import calculate_standings
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        admit_provider(conn, "api_football")
+        comp_id, season_id, team_a, team_b = _seed_league_and_teams(conn)
+        for code, name in (
+            ("api_football", "API-Football"),
+            ("football_data_org", "football-data.org"),
+        ):
+            conn.execute(
+                """INSERT INTO football.providers (id, code, name, source_type)
+                   VALUES (%s, %s, %s, 'manual')
+                   ON CONFLICT (code) DO NOTHING""",
+                (uuid4(), code, name),
+            )
+        fdo_id = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'football_data_org'"
+        ).fetchone()
+        assert fdo_id is not None
+        fdo_provider_id = fdo_id[0]
+
+        src_snap_id = uuid4()
+        acquired_at = datetime(2026, 12, 13, 1, 0, tzinfo=UTC)
+        manifest_rel = "mvp/football_data_org/2026/12/13/bl1-test.json"
+        comp_code = f"TST{comp_id.hex[:6].upper()}"
+        team_a_name = conn.execute(
+            "SELECT name FROM football.product_teams WHERE team_id = %s", (team_a,)
+        ).fetchone()
+        team_b_name = conn.execute(
+            "SELECT name FROM football.product_teams WHERE team_id = %s", (team_b,)
+        ).fetchone()
+        assert team_a_name is not None and team_b_name is not None
+
+        (tmp_path / "mvp/football_data_org/2026/12/13").mkdir(parents=True, exist_ok=True)
+        payload = {
+            "competition": {"code": comp_code},
+            "season": {"startDate": "2026-08-28"},
+            "standings": [
+                {
+                    "stage": "REGULAR_SEASON",
+                    "type": "TOTAL",
+                    "group": None,
+                    "table": [
+                        {
+                            "position": 1,
+                            "team": {
+                                "id": 991001,
+                                "name": f"1. {team_a_name[0]}",
+                                "shortName": team_a_name[0],
+                            },
+                            "playedGames": 10,
+                            "won": 8,
+                            "draw": 1,
+                            "lost": 1,
+                            "goalsFor": 22,
+                            "goalsAgainst": 8,
+                            "goalDifference": 14,
+                            "points": 25,
+                        },
+                        {
+                            "position": 2,
+                            "team": {
+                                "id": 991002,
+                                "name": f"FC {team_b_name[0]}",
+                                "shortName": team_b_name[0],
+                            },
+                            "playedGames": 10,
+                            "won": 6,
+                            "draw": 2,
+                            "lost": 2,
+                            "goalsFor": 16,
+                            "goalsAgainst": 10,
+                            "goalDifference": 6,
+                            "points": 20,
+                        },
+                    ],
+                }
+            ],
+        }
+        (tmp_path / manifest_rel).write_text(json.dumps(payload), encoding="utf-8")
+
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (%s, %s, %s, 'rev-1', %s, %s, repeat('d', 64), 'validated')""",
+            (src_snap_id, fdo_provider_id, "standings-78-2026", acquired_at, manifest_rel),
+        )
+        conn.execute(
+            """INSERT INTO football.source_resources (
+                   source_snapshot_id, provider_path, sha256, size_bytes, media_type,
+                   parse_status, validation_status, acquired_at
+               ) VALUES (
+                   %s, 'competitions/BL1/standings', repeat('e', 64), 100, 'application/json',
+                   'parsed', 'valid', %s
+               )""",
+            (src_snap_id, acquired_at),
+        )
+        conn.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id,
+                   mapping_method, mapping_confidence,
+                   first_seen_at, last_seen_at, source_snapshot_id
+               ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+            (comp_id, fdo_provider_id, comp_code, acquired_at, acquired_at, src_snap_id),
+        )
+        # Seed a fixture attributed to api_football so team_a and team_b are canonical participants.
+        apif_id = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'api_football'"
+        ).fetchone()
+        assert apif_id is not None
+        apif_snap_id = uuid4()
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (%s, %s, %s, 'rev-1', %s, 'raw/fix.json', repeat('f', 64), 'validated')""",
+            (apif_snap_id, apif_id[0], f"fixtures-{comp_id}", acquired_at),
+        )
+        fix_id = uuid4()
+        conn.execute(
+            "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+            (fix_id, comp_id, season_id),
+        )
+        with fixture_attribution(conn, apif_snap_id):
+            conn.execute(
+                """INSERT INTO football.product_fixtures (
+                       fixture_id, competition_id, home_team_id, away_team_id,
+                       kickoff_at, status, forecast_availability, updated_at, identity_status
+                   ) VALUES (
+                       %s, %s, %s, %s, %s, 'SCHEDULED', 'NOT_ENOUGH_HISTORY', now(), 'VERIFIED'
+                   )""",
+                (fix_id, comp_id, team_a, team_b, acquired_at + timedelta(days=3)),
+            )
+
+        summary = backfill_standings_from_source_snapshots(conn, tmp_path, update_latest=True)
+        assert summary["missing_files"] == 0
+        assert summary["tables_persisted"] >= 1
+        assert summary["latest_competitions_updated"] >= 1
+
+        entry_teams = {
+            row[0]: row[1]
+            for row in conn.execute(
+                """SELECT e.position, e.team_id
+                   FROM football.product_standings_snapshot_entries e
+                   JOIN football.product_standings_snapshots s ON s.snapshot_id = e.snapshot_id
+                   WHERE s.source_snapshot_id = %s AND s.competition_id = %s""",
+                (src_snap_id, comp_id),
+            ).fetchall()
+        }
+        assert entry_teams == {1: team_a, 2: team_b}
+
+        latest_rows = conn.execute(
+            """SELECT team_id, position, source_provider_code
+               FROM football.product_standings
+               WHERE competition_id = %s
+               ORDER BY position""",
+            (comp_id,),
+        ).fetchall()
+        assert latest_rows == [(team_a, 1, "football_data_org"), (team_b, 2, "football_data_org")]
+
+        # Derived calculation must never overwrite real provider standings.
+        assert (
+            calculate_standings(conn, comp_id, season_id, acquired_at + timedelta(days=1)) == 0
+        )
+        still_fdo = conn.execute(
+            "SELECT DISTINCT source_provider_code "
+            "FROM football.product_standings WHERE competition_id = %s",
+            (comp_id,),
+        ).fetchall()
+        assert still_fdo == [("football_data_org",)]
+
+
+def test_parse_soccerway_standings_feed_league_and_groups() -> None:
+    from football.providers.soccerway import parse_standings_feed
+
+    feed = (
+        "TZ÷Standings¬TZS÷Overall¬~"
+        "TD÷10¬TE÷Group A¬~"
+        "TR÷1¬TN÷Arsenal¬TI÷hA1Zm19f¬TM÷6¬TW÷5¬TDR÷1¬TL÷0¬TPF÷10¬TG÷14:4¬TP÷16¬~"
+        "TR÷2¬TN÷Chelsea¬TI÷4fGZN2oK¬TM÷6¬TW÷3¬TDR÷2¬TL÷1¬TPF÷4¬TG÷10:6¬TP÷11¬~"
+        "TD÷11¬TE÷Group B¬~"
+        "TR÷1¬TN÷Liverpool¬TI÷lId4TMwf¬TM÷6¬TW÷4¬TDR÷1¬TL÷1¬TPF÷7¬TG÷12:5¬TP÷13¬~"
+        "TR÷2¬TN÷Man City¬TI÷Wtn9Stg0¬TM÷6¬TW÷3¬TDR÷1¬TL÷2¬TPF÷2¬TG÷9:7¬TP÷10¬~"
+    )
+    tables = parse_standings_feed(feed, stage_name="Group Stage")
+    assert len(tables) == 2
+    assert tables[0].group_name == "Group A"
+    assert tables[0].stage_name == "Group Stage"
+    assert [r.position for r in tables[0].rows] == [1, 2]
+    assert tables[0].rows[0].provider_team_id == "hA1Zm19f"
+    assert tables[0].rows[0].goals_for == 14 and tables[0].rows[0].goals_against == 4
+    assert tables[1].group_name == "Group B"
+    assert tables[1].rows[1].points == 10
+
+
+def test_sync_soccerway_standings_in_db() -> None:
+    from football.product.soccerway_standings import sync_soccerway_standings
+    from football.providers.soccerway import SoccerwayStandingRow, SoccerwayStandingTable
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        admit_provider(conn, "api_football")
+        comp_id, season_id, team_a, team_b = _seed_league_and_teams(conn)
+        for code, name in (
+            ("api_football", "API-Football"),
+            ("soccerway", "Soccerway"),
+        ):
+            conn.execute(
+                """INSERT INTO football.providers (id, code, name, source_type)
+                   VALUES (%s, %s, %s, 'manual')
+                   ON CONFLICT (code) DO NOTHING""",
+                (uuid4(), code, name),
+            )
+        apif_id = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'api_football'"
+        ).fetchone()
+        sw_id = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'soccerway'"
+        ).fetchone()
+        assert apif_id is not None and sw_id is not None
+        now = datetime.now(UTC)
+        apif_snap = uuid4()
+        sw_snap = uuid4()
+        for snap_id, pid, ident in (
+            (apif_snap, apif_id[0], f"apif-sw-{comp_id}"),
+            (sw_snap, sw_id[0], f"sw-comp-{comp_id}"),
+        ):
+            conn.execute(
+                """INSERT INTO football.source_snapshots (
+                       id, provider_id, source_identity, source_revision,
+                       acquired_at, manifest_path, manifest_sha256, status
+                   ) VALUES (
+                       %s, %s, %s, 'rev-1', %s, 'raw/sw.json', repeat('a', 64), 'validated'
+                   )""",
+                (snap_id, pid, ident, now),
+            )
+        sw_comp_ext = f"SW{comp_id.hex[:6]}"
+        conn.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id,
+                   mapping_method, mapping_confidence,
+                   first_seen_at, last_seen_at, source_snapshot_id
+               ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+            (comp_id, sw_id[0], sw_comp_ext, now, now, sw_snap),
+        )
+        conn.execute(
+            """INSERT INTO football.product_provider_refresh_state (
+                   provider_code, resource_name, last_attempt_at, next_attempt_at
+               ) VALUES ('soccerway', %s, %s, 'infinity')""",
+            (f"competition-route:{sw_comp_ext}:england/test-league", now),
+        )
+        team_a_name = conn.execute(
+            "SELECT name FROM football.product_teams WHERE team_id = %s", (team_a,)
+        ).fetchone()
+        team_b_name = conn.execute(
+            "SELECT name FROM football.product_teams WHERE team_id = %s", (team_b,)
+        ).fetchone()
+        assert team_a_name is not None and team_b_name is not None
+        fix_id = uuid4()
+        conn.execute(
+            "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+            (fix_id, comp_id, season_id),
+        )
+        with fixture_attribution(conn, apif_snap):
+            conn.execute(
+                """INSERT INTO football.product_fixtures (
+                       fixture_id, competition_id, home_team_id, away_team_id,
+                       kickoff_at, status, forecast_availability, updated_at, identity_status
+                   ) VALUES (
+                       %s, %s, %s, %s, %s, 'SCHEDULED', 'NOT_ENOUGH_HISTORY', now(), 'VERIFIED'
+                   )""",
+                (fix_id, comp_id, team_a, team_b, now + timedelta(days=2)),
+            )
+
+        class StubSoccerwayClient:
+            def standings(self, route: str) -> list[SoccerwayStandingTable]:
+                assert route == "england/test-league"
+                return [
+                    SoccerwayStandingTable(
+                        stage_name="Main",
+                        group_name="",
+                        rows=(
+                            SoccerwayStandingRow(
+                                1, "swTeam1", team_a_name[0], 10, 8, 1, 1, 20, 6, 14, 25
+                            ),
+                            SoccerwayStandingRow(
+                                2, "swTeam2", team_b_name[0], 10, 6, 2, 2, 15, 9, 6, 20
+                            ),
+                        ),
+                        fetched_at=now,
+                    )
+                ]
+
+        summary = sync_soccerway_standings(
+            conn,
+            cast(Any, StubSoccerwayClient()),
+            competition=str(comp_id),
+            limit=5,
+            force=True,
+        )
+        assert summary["competitions_updated"] == 1
+        assert summary["tables_persisted"] == 1
+        assert summary["latest_updated"] == 1
+        snap_row = conn.execute(
+            """SELECT source_provider_code, source_kind, team_count
+               FROM football.product_standings_snapshots
+               WHERE competition_id = %s""",
+            (comp_id,),
+        ).fetchone()
+        assert snap_row == ("soccerway", "PROVIDER_OBSERVED", 2)

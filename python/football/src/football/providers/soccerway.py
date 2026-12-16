@@ -23,7 +23,9 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from football.providers.base import ProviderFetchError
+from football.providers.native.flashscore import environment_bytes
 from football.providers.native.flashscore import feed_cells as _feed_cells
+from football.providers.native.reader import native_json
 from football.providers.pitchapi import PitchApiFixture
 from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail, SoccerwaySource
@@ -85,6 +87,129 @@ class SoccerwayCompetition:
     name: str
     country: str | None
     route: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SoccerwayStandingRow:
+    """One team row parsed from a Soccerway standings feed."""
+
+    position: int
+    provider_team_id: str
+    team_name: str
+    played: int
+    won: int
+    drawn: int
+    lost: int
+    goals_for: int
+    goals_against: int
+    goal_difference: int
+    points: int
+
+
+@dataclass(frozen=True, slots=True)
+class SoccerwayStandingTable:
+    """One group or stage standings table parsed from a Soccerway standings feed."""
+
+    stage_name: str
+    group_name: str
+    rows: tuple[SoccerwayStandingRow, ...]
+    fetched_at: datetime | None = None
+
+
+def _parse_int_field(fields: Mapping[str, str], key: str) -> int | None:
+    raw = fields.get(key, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _parse_goals_pair(raw: str) -> tuple[int, int] | None:
+    if ":" not in raw:
+        return None
+    left, _, right = raw.partition(":")
+    try:
+        return int(left.strip()), int(right.strip())
+    except ValueError:
+        return None
+
+
+def _parse_standing_record(fields: Mapping[str, str]) -> SoccerwayStandingRow | None:
+    pos = _parse_int_field(fields, "TR")
+    team_id = fields.get("TI", "").strip()
+    team_name = fields.get("TN", "").strip()
+    played = _parse_int_field(fields, "TM")
+    won = _parse_int_field(fields, "TW")
+    drawn = _parse_int_field(fields, "TDR")
+    lost = _parse_int_field(fields, "TL")
+    points = _parse_int_field(fields, "TP")
+    goals = _parse_goals_pair(fields.get("TG", ""))
+    if (
+        pos is None
+        or not team_id
+        or not team_name
+        or played is None
+        or won is None
+        or drawn is None
+        or lost is None
+        or points is None
+        or goals is None
+    ):
+        return None
+    goals_for, goals_against = goals
+    goal_diff = _parse_int_field(fields, "TPF")
+    if goal_diff is None:
+        goal_diff = goals_for - goals_against
+    return SoccerwayStandingRow(
+        position=pos,
+        provider_team_id=team_id,
+        team_name=team_name,
+        played=played,
+        won=won,
+        drawn=drawn,
+        lost=lost,
+        goals_for=goals_for,
+        goals_against=goals_against,
+        goal_difference=goal_diff,
+        points=points,
+    )
+
+
+def parse_standings_feed(
+    feed: str, *, stage_name: str = "", fetched_at: datetime | None = None
+) -> list[SoccerwayStandingTable]:
+    """Parse a Soccerway ``to_<tid>_<sid>_1`` standings feed into tables."""
+    current_group = ""
+    grouped: dict[str, list[SoccerwayStandingRow]] = {}
+    for record in feed.split("~"):
+        if not record:
+            continue
+        fields: dict[str, str] = {}
+        for part in record.split("¬"):
+            if "÷" not in part:
+                continue
+            key, _, val = part.partition("÷")
+            fields[key] = val
+        if "TE" in fields and "TR" not in fields:
+            current_group = fields["TE"].strip()
+            continue
+        if "TR" not in fields:
+            continue
+        row = _parse_standing_record(fields)
+        if row is not None:
+            grouped.setdefault(current_group, []).append(row)
+    return [
+        SoccerwayStandingTable(
+            stage_name=stage_name,
+            group_name=group_name,
+            rows=tuple(rows),
+            fetched_at=fetched_at,
+        )
+        for group_name, rows in grouped.items()
+        if rows
+    ]
 
 
 _NON_COMPETITION_PREFIXES = frozenset(
@@ -284,6 +409,44 @@ class SoccerwayClient:
             if label and re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", url):
                 routes[label[1]] = url
         return routes
+
+    def standings(self, route: str) -> list[SoccerwayStandingTable]:
+        """Current standings tables for all table-bearing stages of ``route``."""
+        page = self._source.standings_page(route)
+        env = native_json(environment_bytes(page.raw))
+        if not isinstance(env, dict):
+            return []
+        stats2 = env.get("stats2_config")
+        if not isinstance(stats2, dict):
+            return []
+        tournament_id = str(stats2.get("tournament") or "").strip()
+        default_stage_id = str(stats2.get("tournamentStage") or "").strip()
+        if not tournament_id:
+            return []
+
+        raw_stages = (
+            env.get("stages_group", {}).get("stages", [])
+            if isinstance(env.get("stages_group"), dict)
+            else []
+        )
+        table_stages: list[tuple[str, str]] = [
+            (str(st.get("id") or "").strip(), str(st.get("name") or "").strip())
+            for st in raw_stages
+            if isinstance(st, dict) and st.get("statsType") == "table" and st.get("id")
+        ]
+        if not table_stages and default_stage_id:
+            table_stages = [(default_stage_id, "")]
+
+        tables: list[SoccerwayStandingTable] = []
+        for stage_id, stage_name in table_stages:
+            feed_payload = self._source.standings_feed(tournament_id, stage_id, page)
+            feed_text = feed_payload.raw.decode("utf-8", errors="replace")
+            tables.extend(
+                parse_standings_feed(
+                    feed_text, stage_name=stage_name, fetched_at=feed_payload.acquired_at
+                )
+            )
+        return tables
 
     def _signature_page(self) -> ProviderPayload:
         """A retained page that carries the public feed header.

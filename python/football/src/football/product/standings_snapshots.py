@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -10,9 +11,207 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.identity.names import normalize_team_name
 from football.product.domain import sha256_json
 
 _DEDUP_WINDOW_SECONDS = 6 * 3600
+_CLUB_AFFIXES = frozenset({
+    "1",
+    "04",
+    "05",
+    "65",
+    "1907",
+    "1909",
+    "1913",
+    "ac",
+    "acf",
+    "as",
+    "bk",
+    "ca",
+    "cd",
+    "cfc",
+    "club",
+    "cr",
+    "cs",
+    "de",
+    "e",
+    "ec",
+    "fk",
+    "fsv",
+    "gnk",
+    "hjk",
+    "if",
+    "ik",
+    "lisboa",
+    "nk",
+    "rb",
+    "rc",
+    "rcd",
+    "sbv",
+    "sd",
+    "se",
+    "sk",
+    "sl",
+    "sport",
+    "ss",
+    "ssc",
+    "sv",
+    "tsg",
+    "ud",
+    "us",
+    "vfb",
+    "vfl",
+})
+_YEAR_TOKEN_RE = re.compile(r"^\d{4}$")
+
+
+def _strip_club_affixes(normalized: str) -> str:
+    tokens = [
+        tok
+        for tok in normalized.split()
+        if tok not in _CLUB_AFFIXES and not _YEAR_TOKEN_RE.match(tok)
+    ]
+    return " ".join(tokens) if tokens else normalized
+
+
+@dataclass(frozen=True, slots=True)
+class CompetitionTeamIndex:
+    """Competition-scoped canonical team lookup for resolving standings rows."""
+
+    participant_ids: frozenset[UUID]
+    primary_ids: frozenset[UUID]
+    primary_by_name: dict[str, set[UUID]]
+    all_by_name: dict[str, set[UUID]]
+    primary_by_stripped: dict[str, set[UUID]]
+    all_by_stripped: dict[str, set[UUID]]
+
+    @staticmethod
+    def _unique_match(
+        lookups: Sequence[tuple[dict[str, set[UUID]], list[str]]],
+    ) -> UUID | None:
+        for index, keys in lookups:
+            matched: set[UUID] = set()
+            for key in keys:
+                matched |= index.get(key, set())
+            if len(matched) == 1:
+                return next(iter(matched))
+        return None
+
+    def resolve(
+        self,
+        mapped_team_id: UUID | None,
+        candidate_names: Iterable[object],
+    ) -> UUID | None:
+        if mapped_team_id is not None and mapped_team_id in self.primary_ids:
+            return mapped_team_id
+
+        normalized_candidates = [
+            norm
+            for raw in candidate_names
+            if isinstance(raw, str) and raw.strip() and (norm := normalize_team_name(raw))
+        ]
+        stripped_candidates = [_strip_club_affixes(norm) for norm in normalized_candidates]
+        if normalized_candidates:
+            primary_match = self._unique_match(
+                (
+                    (self.primary_by_name, normalized_candidates),
+                    (self.primary_by_stripped, stripped_candidates),
+                )
+            )
+            if primary_match is not None:
+                return primary_match
+
+        if mapped_team_id is not None and mapped_team_id in self.participant_ids:
+            return mapped_team_id
+
+        if normalized_candidates:
+            fallback_match = self._unique_match(
+                (
+                    (self.all_by_name, normalized_candidates),
+                    (self.all_by_stripped, stripped_candidates),
+                )
+            )
+            if fallback_match is not None:
+                return fallback_match
+
+        return mapped_team_id
+
+
+def load_competition_team_index(
+    connection: Connection[Any], competition_id: UUID
+) -> CompetitionTeamIndex:
+    """Load canonical teams participating in a competition's fixtures."""
+    cursor = connection.execute(
+        """
+        WITH comp_teams AS (
+            SELECT DISTINCT football.product_team_merge_at(team_id, statement_timestamp()) AS cid
+            FROM (
+                SELECT home_team_id AS team_id
+                FROM football.product_fixtures
+                WHERE competition_id = %s
+                UNION ALL
+                SELECT away_team_id AS team_id
+                FROM football.product_fixtures
+                WHERE competition_id = %s
+            ) participants
+        )
+        SELECT DISTINCT
+            ct.cid,
+            pt.name,
+            peta.normalized_name,
+            EXISTS (
+                SELECT 1
+                FROM football.team_provider_mappings tpm
+                JOIN football.providers pr ON pr.id = tpm.provider_id
+                WHERE football.product_team_merge_at(tpm.team_id, statement_timestamp()) = ct.cid
+                  AND tpm.valid_to IS NULL
+                  AND pr.code = 'api_football'
+            ) AS has_primary_mapping
+        FROM comp_teams ct
+        JOIN football.product_teams pt ON pt.team_id = ct.cid
+        LEFT JOIN football.product_effective_team_aliases peta
+          ON football.product_team_merge_at(peta.team_id, statement_timestamp()) = ct.cid
+        """,
+        (competition_id, competition_id),
+    )
+    rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
+
+    participant_ids: set[UUID] = set()
+    primary_ids: set[UUID] = set()
+    primary_by_name: dict[str, set[UUID]] = {}
+    all_by_name: dict[str, set[UUID]] = {}
+    primary_by_stripped: dict[str, set[UUID]] = {}
+    all_by_stripped: dict[str, set[UUID]] = {}
+
+    for cid, pt_name, alias_norm, has_primary in rows:
+        team_uuid = cast(UUID, cid)
+        participant_ids.add(team_uuid)
+        if has_primary:
+            primary_ids.add(team_uuid)
+        names: set[str] = set()
+        if isinstance(pt_name, str) and pt_name.strip():
+            names.add(normalize_team_name(pt_name))
+        if isinstance(alias_norm, str) and alias_norm.strip():
+            names.add(alias_norm.strip())
+            names.add(normalize_team_name(alias_norm))
+        for norm in names:
+            if not norm:
+                continue
+            all_by_name.setdefault(norm, set()).add(team_uuid)
+            stripped = _strip_club_affixes(norm)
+            all_by_stripped.setdefault(stripped, set()).add(team_uuid)
+            if has_primary:
+                primary_by_name.setdefault(norm, set()).add(team_uuid)
+                primary_by_stripped.setdefault(stripped, set()).add(team_uuid)
+
+    return CompetitionTeamIndex(
+        participant_ids=frozenset(participant_ids),
+        primary_ids=frozenset(primary_ids),
+        primary_by_name=primary_by_name,
+        all_by_name=all_by_name,
+        primary_by_stripped=primary_by_stripped,
+        all_by_stripped=all_by_stripped,
+    )
 
 
 @dataclass(frozen=True, slots=True)

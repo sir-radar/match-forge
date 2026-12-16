@@ -368,6 +368,26 @@ func latestEligibleSnapshots(
 	return latest
 }
 
+func hasEligibleSnapshot(
+	snapshots []*standingSnapshot,
+	scope, groupKey, compSeason string,
+	fixture Fixture,
+	now time.Time,
+) bool {
+	if scope == standingScopeGroup && groupKey == "" {
+		for _, snap := range snapshots {
+			if snap.groupKey != "" &&
+				stageMatchesScope(scope, snap.stage, snap.groupKey) &&
+				seasonMatchesStrict(compSeason, snap.season) &&
+				standingSnapshotEligible(fixture, snap.capturedAt, now) {
+				return true
+			}
+		}
+		return false
+	}
+	return len(latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)) > 0
+}
+
 func resolveFromSnapshots(
 	snapshots []*standingSnapshot,
 	scope, groupKey, compSeason string,
@@ -475,7 +495,9 @@ func (store *PostgresProductStore) attachFixtureStandings(
 			}
 
 			var homePos, awayPos int
-			if len(compSnapshots) > 0 {
+			usedSnapshots := false
+			if len(compSnapshots) > 0 && hasEligibleSnapshot(compSnapshots, scope, groupKey, comp.Season, *fix, now) {
+				usedSnapshots = true
 				var resolvedKey string
 				resolvedKey, homePos, awayPos = resolveFromSnapshots(
 					compSnapshots, scope, groupKey, comp.Season, *fix, now,
@@ -483,7 +505,8 @@ func (store *PostgresProductStore) attachFixtureStandings(
 				if scope == standingScopeGroup && groupKey == "" && resolvedKey != "" {
 					groupDisplay = formatGroupDisplay(resolvedKey)
 				}
-			} else {
+			}
+			if !usedSnapshots {
 				var homeEntry, awayEntry *standingEntry
 				if scope == standingScopeGroup && groupKey == "" {
 					var sharedKey string
@@ -599,14 +622,7 @@ func loadLegacyStandingsFallback(
 		WHERE s.competition_id = ANY($1::uuid[])
 		  AND s.source_provider_code <> $2
 		  AND s.position > 0
-		  AND NOT EXISTS (
-		      SELECT 1
-		      FROM football.product_standings_snapshots snap
-		      WHERE snap.competition_id = s.competition_id
-		        AND snap.source_kind = $3
-		        AND snap.validation_status = 'COMPLETE'
-		  )
-	`, compIDs, calculatedStandingsProvider, standingSourceKindObserved)
+	`, compIDs, calculatedStandingsProvider)
 	if err != nil {
 		return nil, err
 	}

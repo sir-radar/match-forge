@@ -1,5 +1,6 @@
 """Soccerway's independently verified project uses the shared source client format."""
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -33,6 +34,28 @@ class SoccerwaySource(FlashscoreSource):
 
     def fixtures_page(self, route: str) -> ProviderPayload:
         return self._competition_page(route, "fixtures")
+
+    def standings_page(self, route: str) -> ProviderPayload:
+        return self._competition_page(route, "standings")
+
+    def standings_feed(
+        self, tournament_id: str, stage_id: str, page: ProviderPayload
+    ) -> ProviderPayload:
+        if not re.fullmatch(r"[A-Za-z0-9]+", tournament_id) or not re.fullmatch(
+            r"[A-Za-z0-9]+", stage_id
+        ):
+            raise ValueError(
+                "Soccerway standings feed requires alphanumeric tournament and stage IDs"
+            )
+        key = f"to_{tournament_id}_{stage_id}_1"
+        signature = self.feed_signature(page)
+        if self._request_guard is not None:
+            self._request_guard()
+        response = self._feed_transport(
+            f"https://global.flashscore.ninja/{self.PROJECT_ID}/x/feed/{key}",
+            {"x-fsign": signature, "Accept": "text/plain", "Referer": self.BASE_URL},
+        )
+        return _payload(self.PROVIDER, key, response)
 
     def competition_catalog(self) -> ProviderPayload:
         return self.sitemap("sitemap/core.xml")

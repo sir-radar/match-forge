@@ -15,7 +15,9 @@ from psycopg import Connection
 from football.identity.resolver import IdentityResolver
 from football.product.derived_standings import DERIVED
 from football.product.standings_snapshots import (
+    CompetitionTeamIndex,
     StandingRowInput,
+    load_competition_team_index,
     parse_provider_timestamp,
     persist_standings_snapshot,
     validate_standing_table,
@@ -68,6 +70,7 @@ def _parse_api_football_row(
     connection: Connection[Any],
     row: Mapping[str, Any],
     acquired_at: datetime,
+    team_index: CompetitionTeamIndex | None = None,
 ) -> StandingRowInput | None:
     team = row.get("team")
     all_results = row.get("all")
@@ -81,7 +84,12 @@ def _parse_api_football_row(
     raw_team_id = team.get("id")
     if not isinstance(raw_team_id, int) or isinstance(raw_team_id, bool):
         return None
-    team_id = _lookup_team_id(connection, PROVIDER_CODE, str(raw_team_id), acquired_at)
+    mapped_team_id = _lookup_team_id(connection, PROVIDER_CODE, str(raw_team_id), acquired_at)
+    team_id = (
+        team_index.resolve(mapped_team_id, (team.get("name"),))
+        if team_index is not None
+        else mapped_team_id
+    )
     if team_id is None:
         return None
     return StandingRowInput(
@@ -114,6 +122,7 @@ def _parse_api_football_league(
     groups = league.get("standings")
     if not isinstance(groups, list) or not groups:
         return [], 0
+    team_index = load_competition_team_index(connection, competition_id)
     multi_group = len(groups) > 1
     grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
     unmapped_scopes: set[tuple[str, str]] = set()
@@ -129,7 +138,7 @@ def _parse_api_football_league(
             if multi_group and not group_name:
                 unmapped_scopes.add((stage, group_name))
                 continue
-            parsed = _parse_api_football_row(connection, row, acquired_at)
+            parsed = _parse_api_football_row(connection, row, acquired_at, team_index)
             if parsed is None:
                 unmapped_scopes.add((stage, group_name))
                 continue
@@ -177,12 +186,26 @@ def _parse_football_data_org_entry(
     connection: Connection[Any],
     entry: Mapping[str, Any],
     acquired_at: datetime,
+    team_index: CompetitionTeamIndex | None = None,
 ) -> StandingRowInput | None:
     team = entry.get("team")
     raw_team_id = team.get("id") if isinstance(team, Mapping) else None
     if not isinstance(raw_team_id, int) or isinstance(raw_team_id, bool):
         return None
-    team_id = _lookup_team_id(connection, FALLBACK_PROVIDER_CODE, str(raw_team_id), acquired_at)
+    mapped_team_id = _lookup_team_id(
+        connection, FALLBACK_PROVIDER_CODE, str(raw_team_id), acquired_at
+    )
+    team_id = (
+        team_index.resolve(
+            mapped_team_id,
+            (
+                cast(Mapping[str, Any], team).get("name"),
+                cast(Mapping[str, Any], team).get("shortName"),
+            ),
+        )
+        if team_index is not None
+        else mapped_team_id
+    )
     if team_id is None:
         return None
     return StandingRowInput(
@@ -217,6 +240,7 @@ def _parse_football_data_org_tables(
     standings = payload.get("standings")
     if not isinstance(standings, list):
         return [], 0
+    team_index = load_competition_team_index(connection, competition_id)
 
     total_blocks = [
         block for block in standings if isinstance(block, Mapping) and block.get("type") == "TOTAL"
@@ -242,7 +266,7 @@ def _parse_football_data_org_tables(
         for entry in table:
             if not isinstance(entry, Mapping):
                 continue
-            parsed = _parse_football_data_org_entry(connection, entry, acquired_at)
+            parsed = _parse_football_data_org_entry(connection, entry, acquired_at, team_index)
             if parsed is None:
                 unmapped_scopes.add((stage, group_name))
                 continue
@@ -255,18 +279,227 @@ def _parse_football_data_org_tables(
     return results, len(unmapped_scopes)
 
 
+def sync_latest_product_standings_from_snapshots(
+    connection: Connection[Any],
+    competition_ids: Sequence[UUID] | None = None,
+) -> int:
+    """Refresh football.product_standings from the latest observed snapshot per competition."""
+    filter_sql = ""
+    params: list[Any] = [DERIVED]
+    if competition_ids is not None:
+        if not competition_ids:
+            return 0
+        filter_sql = "AND s.competition_id = ANY(%s::uuid[])"
+        params.append(list(competition_ids))
+
+    latest_snaps = connection.execute(
+        f"""
+        WITH ranked AS (
+            SELECT DISTINCT ON (s.competition_id, s.stage, s.group_name)
+                   s.snapshot_id,
+                   s.competition_id,
+                   s.season_label,
+                   s.stage,
+                   s.group_name,
+                   s.source_provider_code,
+                   s.captured_at
+            FROM football.product_standings_snapshots s
+            JOIN football.product_competitions c ON c.competition_id = s.competition_id
+            WHERE s.source_kind = 'PROVIDER_OBSERVED'
+              AND s.validation_status = 'COMPLETE'
+              AND s.source_provider_code <> %s
+              AND s.team_count >= 2
+              AND (
+                  c.season_label = ''
+                  OR c.season_label = 'Unknown'
+                  OR s.season_label = c.season_label
+              )
+              {filter_sql}
+            ORDER BY s.competition_id, s.stage, s.group_name, s.captured_at DESC, s.snapshot_id DESC
+        )
+        SELECT snapshot_id, competition_id, season_label, stage, group_name,
+               source_provider_code, captured_at
+        FROM ranked
+        ORDER BY competition_id, stage, group_name
+        """,
+        params,
+    ).fetchall()
+    if not latest_snaps:
+        return 0
+
+    by_comp: dict[UUID, list[tuple[UUID, str, str, str, str, datetime]]] = {}
+    for (
+        snap_id,
+        comp_id,
+        season_label,
+        stage,
+        group_name,
+        provider_code,
+        captured_at,
+    ) in latest_snaps:
+        by_comp.setdefault(cast(UUID, comp_id), []).append(
+            (
+                cast(UUID, snap_id),
+                str(season_label),
+                str(stage),
+                str(group_name),
+                str(provider_code),
+                cast(datetime, captured_at),
+            )
+        )
+
+    updated = 0
+    for comp_id, tables in by_comp.items():
+        newest_captured = max(row[5] for row in tables)
+        existing_real = connection.execute(
+            """
+            SELECT MAX(updated_at)
+            FROM football.product_standings
+            WHERE competition_id = %s
+              AND source_provider_code <> %s
+            """,
+            (comp_id, DERIVED),
+        ).fetchone()
+        if (
+            existing_real is not None
+            and existing_real[0] is not None
+            and existing_real[0] > newest_captured
+        ):
+            continue
+
+        snap_ids = [row[0] for row in tables]
+        with connection.transaction(), connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM football.product_standings WHERE competition_id = %s",
+                (comp_id,),
+            )
+            cursor.execute(
+                """
+                INSERT INTO football.product_standings (
+                    competition_id, team_id, position, played, won, drawn, lost,
+                    goals_for, goals_against, goal_difference, points,
+                    source_provider_code, updated_at, stage, group_name, season_label
+                )
+                SELECT
+                    s.competition_id, e.team_id, e.position, e.played, e.won, e.drawn, e.lost,
+                    e.goals_for, e.goals_against, e.goal_difference, e.points,
+                    s.source_provider_code, s.captured_at, s.stage, s.group_name, s.season_label
+                FROM football.product_standings_snapshot_entries e
+                JOIN football.product_standings_snapshots s ON s.snapshot_id = e.snapshot_id
+                WHERE s.snapshot_id = ANY(%s::uuid[])
+                ON CONFLICT (competition_id, team_id) DO UPDATE SET
+                    position = EXCLUDED.position,
+                    played = EXCLUDED.played,
+                    won = EXCLUDED.won,
+                    drawn = EXCLUDED.drawn,
+                    lost = EXCLUDED.lost,
+                    goals_for = EXCLUDED.goals_for,
+                    goals_against = EXCLUDED.goals_against,
+                    goal_difference = EXCLUDED.goal_difference,
+                    points = EXCLUDED.points,
+                    source_provider_code = EXCLUDED.source_provider_code,
+                    updated_at = EXCLUDED.updated_at,
+                    stage = EXCLUDED.stage,
+                    group_name = EXCLUDED.group_name,
+                    season_label = EXCLUDED.season_label
+                """,
+                (snap_ids,),
+            )
+            cursor.execute(
+                """
+                UPDATE football.product_competitions
+                SET standings_available = true, updated_at = GREATEST(updated_at, %s)
+                WHERE competition_id = %s
+                """,
+                (newest_captured, comp_id),
+            )
+        updated += 1
+    return updated
+
+
+def _resolve_archived_payload_path(
+    data_root: Path, manifest_path: object, provider_path: object
+) -> Path | None:
+    for raw_path in (manifest_path, provider_path):
+        if isinstance(raw_path, str) and raw_path.strip():
+            candidate = data_root / raw_path.strip()
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _replay_one_standings_snapshot(
+    connection: Connection[Any],
+    data_root: Path,
+    row: tuple[Any, ...],
+    counts: dict[str, int],
+) -> UUID | None:
+    (
+        source_snapshot_id,
+        provider_code,
+        source_identity,
+        acquired_at,
+        manifest_path,
+        provider_path,
+    ) = row
+    file_path = _resolve_archived_payload_path(data_root, manifest_path, provider_path)
+    if file_path is None:
+        counts["missing_files"] += 1
+        return None
+    try:
+        payload = json.loads(file_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        counts["tables_skipped_incomplete"] += 1
+        return None
+    if not isinstance(payload, Mapping):
+        counts["tables_skipped_incomplete"] += 1
+        return None
+
+    if provider_code == PROVIDER_CODE:
+        parsed_tables, unmapped = _parse_api_football_tables(connection, payload, acquired_at)
+    else:
+        parsed_tables, unmapped = _parse_football_data_org_tables(
+            connection, payload, str(source_identity), acquired_at
+        )
+    counts["tables_skipped_unmapped"] += unmapped
+
+    touched_comp: UUID | None = None
+    for competition_id, season_label, stage, group_name, table_rows in parsed_tables:
+        validated = validate_standing_table(
+            stage, group_name, table_rows, season_label=season_label
+        )
+        if validated is None:
+            counts["tables_skipped_incomplete"] += 1
+            continue
+        persisted_id = persist_standings_snapshot(
+            connection,
+            competition_id,
+            season_label,
+            validated,
+            str(provider_code),
+            acquired_at,
+            source_snapshot_id=cast(UUID, source_snapshot_id),
+            source_kind="PROVIDER_OBSERVED",
+        )
+        if persisted_id is not None:
+            counts["tables_persisted"] += 1
+            touched_comp = competition_id
+    return touched_comp
+
+
 def backfill_standings_from_source_snapshots(
     connection: Connection[Any],
     data_root: Path,
     *,
     limit: int | None = None,
+    update_latest: bool = False,
 ) -> dict[str, int]:
     """Replay archived validated standings payloads into product_standings_snapshots."""
     query = """
-        SELECT s.id, p.code, s.source_identity, s.acquired_at, r.provider_path
+        SELECT s.id, p.code, s.source_identity, s.acquired_at, s.manifest_path, r.provider_path
         FROM football.source_snapshots s
         JOIN football.providers p ON p.id = s.provider_id
-        JOIN football.source_resources r ON r.source_snapshot_id = s.id
+        LEFT JOIN football.source_resources r ON r.source_snapshot_id = s.id
         WHERE p.code IN (%s, %s)
           AND s.source_identity LIKE 'standings-%%'
           AND s.status = 'validated'
@@ -284,48 +517,17 @@ def backfill_standings_from_source_snapshots(
         "tables_skipped_incomplete": 0,
         "tables_skipped_unmapped": 0,
         "missing_files": 0,
+        "latest_competitions_updated": 0,
     }
-    for source_snapshot_id, provider_code, source_identity, acquired_at, provider_path in rows:
-        file_path = data_root / str(provider_path)
-        if not file_path.is_file():
-            counts["missing_files"] += 1
-            continue
-        try:
-            payload = json.loads(file_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            counts["tables_skipped_incomplete"] += 1
-            continue
-        if not isinstance(payload, Mapping):
-            counts["tables_skipped_incomplete"] += 1
-            continue
-
-        if provider_code == PROVIDER_CODE:
-            parsed_tables, unmapped = _parse_api_football_tables(connection, payload, acquired_at)
-        else:
-            parsed_tables, unmapped = _parse_football_data_org_tables(
-                connection, payload, str(source_identity), acquired_at
-            )
-        counts["tables_skipped_unmapped"] += unmapped
-
-        for competition_id, season_label, stage, group_name, table_rows in parsed_tables:
-            validated = validate_standing_table(
-                stage, group_name, table_rows, season_label=season_label
-            )
-            if validated is None:
-                counts["tables_skipped_incomplete"] += 1
-                continue
-            persisted_id = persist_standings_snapshot(
-                connection,
-                competition_id,
-                season_label,
-                validated,
-                str(provider_code),
-                acquired_at,
-                source_snapshot_id=cast(UUID, source_snapshot_id),
-                source_kind="PROVIDER_OBSERVED",
-            )
-            if persisted_id is not None:
-                counts["tables_persisted"] += 1
+    touched_competitions: set[UUID] = set()
+    for row in rows:
+        comp_id = _replay_one_standings_snapshot(connection, data_root, row, counts)
+        if comp_id is not None:
+            touched_competitions.add(comp_id)
+    if update_latest and touched_competitions:
+        counts["latest_competitions_updated"] = sync_latest_product_standings_from_snapshots(
+            connection, sorted(touched_competitions)
+        )
     return counts
 
 
