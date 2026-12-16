@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { ProviderCoverageResponse } from "@/lib/contracts";
+import { defaultProviderCoverageFromDate } from "@/lib/display-date";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { countLabel, formatTime, PROVIDER_LABELS, STATUS_LABELS } from "@/lib/sync-labels";
 
@@ -14,15 +15,9 @@ type Props = {
   initialTab?: ProviderCoverageTabId;
 };
 
-function defaultFromDate(toDate: string): string {
-  const parsed = Date.parse(`${toDate}T00:00:00Z`);
-  if (Number.isNaN(parsed)) return toDate;
-  return new Date(parsed - 7 * 86_400_000).toISOString().slice(0, 10);
-}
-
 export function ProviderCoverageCenter({ initialDate, initialData, initialTab = "overview" }: Props) {
   const [provider, setProvider] = useState(initialData?.scope.provider ?? "all");
-  const [fromDate, setFromDate] = useState(initialData?.scope.from_date ?? defaultFromDate(initialDate));
+  const [fromDate, setFromDate] = useState(initialData?.scope.from_date ?? defaultProviderCoverageFromDate(initialDate));
   const [toDate, setToDate] = useState(initialData?.scope.to_date ?? initialDate);
   const [gapType, setGapType] = useState("");
   const [status, setStatus] = useState("");
