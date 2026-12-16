@@ -78,7 +78,7 @@ export function PredictionsPage({
 }: {
   initialDate: string;
   initialArchive?: ExternalPredictionChunk;
-  lockedSource?: "soccervital" | "predictz";
+  lockedSource?: "soccervital" | "predictz" | "eaglepredict";
   pageTitle?: string;
   pageSubtitle?: string;
 }) {
@@ -244,7 +244,7 @@ function Intro({
   onRecoveryCompleted,
   onImported,
 }: {
-  lockedSource?: "soccervital" | "predictz";
+  lockedSource?: "soccervital" | "predictz" | "eaglepredict";
   title?: string;
   subtitle?: string;
   onRecoveryCompleted: () => void;
@@ -254,6 +254,7 @@ function Intro({
     { href: "/predictions", label: "Overview", active: !lockedSource },
     { href: "/predictions/soccervital", label: "SoccerVital", active: lockedSource === "soccervital" },
     { href: "/predictions/predictz", label: "PredictZ", active: lockedSource === "predictz" },
+    { href: "/predictions/eaglepredict", label: "EaglePredict", active: lockedSource === "eaglepredict" },
   ];
   return (
     <section className="w-full border-b border-mf-high bg-mf-lowest px-4 py-3">
@@ -393,7 +394,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
   day: string;
   today: string;
   filters: FacetFilters;
-  lockedSource?: "soccervital" | "predictz";
+  lockedSource?: "soccervital" | "predictz" | "eaglepredict";
   sources: ExternalSourceSummary[];
   count: number;
   refreshing: boolean;
