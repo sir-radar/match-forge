@@ -92,8 +92,9 @@ const (
 	SyncForecastRefresh     SyncType = "FORECAST_REFRESH"
 	SyncContextReports      SyncType = "CONTEXT_REPORTS"
 	SyncPublicReports       SyncType = "PUBLIC_REPORTS"
-	SyncExternalPredictions      SyncType = "EXTERNAL_PREDICTIONS"
-	SyncExternalSettlement       SyncType = "EXTERNAL_PREDICTION_SETTLEMENT"
+	SyncExternalPredictions       SyncType = "EXTERNAL_PREDICTIONS"
+	SyncExternalSettlement        SyncType = "EXTERNAL_PREDICTION_SETTLEMENT"
+	SyncExternalMatchRecovery     SyncType = "EXTERNAL_MATCH_RECOVERY"
 	SyncHighProbabilitySettlement SyncType = "HIGH_PROBABILITY_SETTLEMENT"
 	SyncFotMob              SyncType = "FOTMOB_SYNC"
 	SyncPitchAPI            SyncType = "PITCHAPI_SYNC"
@@ -2333,6 +2334,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncPublicReports:            "refresh-public-reports",
 		SyncExternalPredictions:       "external-predictions",
 		SyncExternalSettlement:        "settle-external-predictions",
+		SyncExternalMatchRecovery:     "recover-awaiting-fixture-reviews",
 		SyncHighProbabilitySettlement: "settle-high-probability-predictions",
 		SyncFotMob:                   "fotmob-sync",
 		SyncPitchAPI:                 "pitchapi-sync",
@@ -2493,7 +2495,7 @@ func appendHistorySyncArgs(args []string, request SyncRequest) []string {
 }
 
 func appendExternalSyncArgs(args []string, request SyncRequest) []string {
-	if request.Type == SyncExternalSettlement && request.ExternalSource != "" {
+	if (request.Type == SyncExternalSettlement || request.Type == SyncExternalMatchRecovery) && request.ExternalSource != "" {
 		return append(args, "--source", request.ExternalSource)
 	}
 	if request.Type == SyncExternalPredictions && request.ExternalSource != "" {
@@ -2524,7 +2526,8 @@ func appendOfficialSourceArgs(args []string, request SyncRequest) []string {
 // syncDateRangeTypes are the syncs that read an inclusive range of days.
 var syncDateRangeTypes = map[SyncType]bool{
 	SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
-	SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
+	SyncExternalPredictions: true, SyncExternalSettlement: true, SyncExternalMatchRecovery: true,
+	SyncOfficialSources: true,
 	SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
 	SyncSoccerVital: true,
 }
@@ -2532,7 +2535,8 @@ var syncDateRangeTypes = map[SyncType]bool{
 func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
-		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncHighProbabilitySettlement: true, SyncOfficialSources: true,
+		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncExternalMatchRecovery: true,
+		SyncHighProbabilitySettlement: true, SyncOfficialSources: true,
 		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
 		SyncSoccerVital: true,
 	}
@@ -2822,6 +2826,23 @@ func (application *App) startExternalSettlement(response http.ResponseWriter, re
 	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncExternalSettlement, Initiator: adminInitiator(request),
+		Date: scope.Date, FromDate: scope.FromDate, ExternalSource: scope.Source,
+	})
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	application.writeJSON(response, http.StatusAccepted, run)
+}
+
+func (application *App) startExternalMatchRecovery(response http.ResponseWriter, request *http.Request) {
+	scope, err := readSettlementScope(response, request)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
+		Type: SyncExternalMatchRecovery, Initiator: adminInitiator(request),
 		Date: scope.Date, FromDate: scope.FromDate, ExternalSource: scope.Source,
 	})
 	if err != nil {

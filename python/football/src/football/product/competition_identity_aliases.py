@@ -271,6 +271,47 @@ CURATED_COMPETITION_ALIASES: tuple[CuratedCompetition, ...] = (
         {"ABBREVIATION": ("MLS",), "PROVIDER_LABEL": ("Major League Soccer",)},
         _WIKI + "Major_League_Soccer",
     ),
+    CuratedCompetition(
+        "Spain",
+        ("La Liga", "LaLiga", "Primera División"),
+        {"PROVIDER_LABEL": ("LaLiga", "La Liga"), "HISTORICAL_NAME": ("Primera División",)},
+        _WIKI + "La_Liga",
+        "es",
+    ),
+    CuratedCompetition(
+        "Wales",
+        ("Welsh Cup", "FAW Welsh Cup"),
+        {"PROVIDER_LABEL": ("FAW Welsh Cup", "Welsh Cup")},
+        _WIKI + "Welsh_Cup",
+    ),
+    CuratedCompetition(
+        "Bulgaria",
+        ("Bulgarian Cup", "Cup"),
+        {"PROVIDER_LABEL": ("Bulgarian Cup", "Cup")},
+        _WIKI + "Bulgarian_Cup",
+    ),
+    CuratedCompetition(
+        "Georgia",
+        ("Georgian Cup", "David Kipiani Cup"),
+        {"HISTORICAL_NAME": ("David Kipiani Cup",), "PROVIDER_LABEL": ("Georgian Cup",)},
+        _WIKI + "Georgian_Cup",
+    ),
+    CuratedCompetition(
+        "Romania",
+        ("Liga III - Serie 4", "Liga 3 - Seria 4"),
+        {"MULTILINGUAL": ("Liga III - Serie 4", "Liga 3 - Seria 4")},
+        _WIKI + "Liga_III",
+        "ro",
+    ),
+    CuratedCompetition(
+        "England",
+        ("League Cup", "EFL Cup"),
+        {
+            "PROVIDER_LABEL": ("EFL Cup",),
+            "SPONSOR_NAME": ("Carabao Cup",),
+        },
+        _WIKI + "EFL_Cup",
+    ),
 )
 
 

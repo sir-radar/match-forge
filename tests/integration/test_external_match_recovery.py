@@ -296,10 +296,11 @@ def test_an_interrupted_repair_is_counted_and_resumed(
     case = _case(c, prediction)
     assert (case["state"], case["attempts"]) == ("PENDING", 1)
     # The attempt is behind its backoff, so a crash cannot loop; the lock was released.
-    assert _run(c) | {"due": 0} == {
+    expected = {
         "status": "COMPLETED", "cases": 0, "repaired": 0, "matched": 0, "open": {}, "failed": 0,
         "due": 0,
-    }  # fmt: skip
+    }
+    assert (_run(c) | {"due": 0}).items() >= expected.items()
     _due(c)
     assert _run(c)["matched"] == 1
     assert _decision(c, prediction)[2] == final
@@ -540,3 +541,56 @@ def test_a_redirect_another_worker_recorded_first_is_contained(
     assert not again["failures"], again
     blockers = {code for item in again["remaining"] for code in item["blockers"]}
     assert "DIFFERENT_COMPETITION_ROOTS" not in blockers
+
+
+def test_auto_matches_single_awaiting_review_and_preserves_contradictions(
+    c: Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.external_match_investigation import auto_associate_single_recommendation
+    from football.product.external_prediction_association import review_contextual_association
+
+    fixture_id = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True)
+    # 1) Single eligible recommendation (DATE_OFFSET) -> auto-matched
+    single_pick = _pick(c, prediction_date=DAY - timedelta(days=1), competition="")
+    settle_pending_predictions(c, SATURDAY)
+    c.commit()
+
+    before = c.execute(
+        "SELECT classification, reason FROM football.external_prediction_context_current "
+        "WHERE prediction_id=%s",
+        (single_pick,),
+    ).fetchone()
+    assert before is not None and before[0] == "NEEDS_REVIEW"
+
+    # 2) Owner-reviewed prediction must remain protected
+    owner_pick = _pick(c, prediction_date=DAY - timedelta(days=1), competition="")
+    settle_pending_predictions(c, SATURDAY)
+    c.commit()
+    with c.transaction(), c.cursor(row_factory=dict_row) as cur:
+        cur.execute("SELECT football.authorize_worker_publication()")
+        review_contextual_association(
+            cur, owner_pick, fixture_id, reason="owner check", reviewer=OWNER
+        )
+
+    summary = recovery.recover_awaiting_fixture_reviews(
+        c, tmp_path, skip_alias_refresh=True
+    )
+    assert summary["status"] == "COMPLETED"
+    assert summary["auto_matched_single_recommendation"] >= 1
+
+    after_single = c.execute(
+        "SELECT classification, reason, fixture_id "
+        "FROM football.external_prediction_context_current WHERE prediction_id=%s",
+        (single_pick,),
+    ).fetchone()
+    assert after_single is not None
+    assert after_single[0] == "CONTEXTUAL_MATCH"
+    assert after_single[1] == "AUTO_MATCHED_SINGLE_RECOMMENDATION"
+    assert after_single[2] is not None
+
+    # Idempotent on repeat run
+    again = recovery.recover_awaiting_fixture_reviews(c, tmp_path, skip_alias_refresh=True)
+    assert again["auto_matched_single_recommendation"] == 0
+
+    # Contradictory candidate is not force-matched
+    assert auto_associate_single_recommendation(c, owner_pick)[0] is False

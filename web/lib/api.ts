@@ -159,6 +159,7 @@ export const api = {
   startHistoryBackfill: (body: Record<string, string | boolean>) => startSync("history", body),
   startForecastRefresh: (body: Record<string, string>) => startSync("forecast-refresh", body),
   startExternalPredictionSettlement: (scope: SettlementScope = {}) => startSync("settle-external-predictions", scopeFields(scope)),
+  startExternalFixtureRecovery: (scope: SettlementScope = {}) => startSync("recover-external-fixture-reviews", scopeFields(scope)),
   settlementPreview: (scope: SettlementScope, signal?: AbortSignal) => request(`/v1/admin/external-settlement/preview?${new URLSearchParams(scopeFields(scope))}`, parseSettlementPreview, { signal }),
   syncRunHistory: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/admin/sync-runs/history?${query}`, parseSyncRunHistory, { signal }),
   liveSyncProviders: (window: string, signal?: AbortSignal) => request(`/v1/admin/live-sync/providers?${new URLSearchParams({ window })}`, parseLiveSyncProviders, { signal }),

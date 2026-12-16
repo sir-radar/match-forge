@@ -598,6 +598,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    match_recovery = commands.add_parser(
+        "recover-awaiting-fixture-reviews",
+        help="Run self-healing fixture recovery for Awaiting fixture review and open predictions",
+    )
+    match_recovery.add_argument(
+        "--from-date", type=date.fromisoformat, help="First prediction date"
+    )
+    match_recovery.add_argument("--date", type=date.fromisoformat, help="Last prediction date")
+    match_recovery.add_argument("--source", help="Only predictions from this source code")
+    match_recovery.add_argument("--limit", type=int, default=500, help="Max cases to process")
+    match_recovery.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     hp_settlement = commands.add_parser(
         "settle-high-probability-predictions",
         help="Settle high-probability market predictions for finished fixtures",
@@ -813,6 +828,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {
         "external-predictions",
         "settle-external-predictions",
+        "recover-awaiting-fixture-reviews",
         "settle-high-probability-predictions",
         "external-match-audit",
         "external-contextual-backfill",
@@ -820,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         return {
             "external-predictions": _run_external_predictions,
             "settle-external-predictions": _run_external_settlement,
+            "recover-awaiting-fixture-reviews": _run_recover_awaiting_fixture_reviews,
             "settle-high-probability-predictions": _run_high_probability_settlement,
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
@@ -3610,6 +3627,23 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _run_recover_awaiting_fixture_reviews(args: argparse.Namespace) -> int:
+    from football.product.external_match_recovery import recover_awaiting_fixture_reviews
+
+    with psycopg.connect(args.database_url) as connection:
+        summary = recover_awaiting_fixture_reviews(
+            connection,
+            args.data_root,
+            from_date=args.from_date,
+            to_date=args.date,
+            source=args.source,
+            limit=args.limit,
+        )
+    payload = {"status": summary.get("status", "COMPLETED"), "recovery": summary}
+    print(json.dumps(payload, sort_keys=True))
+    return 1 if summary.get("failed", 0) else 0
+
+
 def _run_queued_external_settlement(
     connection: psycopg.Connection[Any], requested_at: datetime, data_root: Path
 ) -> dict[str, Any]:
@@ -3757,10 +3791,18 @@ def _run_result_review(args: argparse.Namespace) -> int:
 
 
 def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
+    from football.product import external_match_recovery
     from football.product.external_prediction_recovery import backfill_contextual_associations
+    from football.product.provider_admission import provider_permission
 
     with psycopg.connect(args.database_url) as connection:
         result = backfill_contextual_associations(connection, datetime.now(UTC), limit=args.limit)
+        allowed = [
+            code
+            for code in external_match_recovery.PROVIDERS
+            if provider_permission(connection, code, "CANONICAL").allows("FULL")
+        ]
+        external_match_recovery.refresh_cases(connection, allowed)
     print(json.dumps(result, sort_keys=True))
     return 0
 

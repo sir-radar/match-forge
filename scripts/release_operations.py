@@ -53,6 +53,8 @@ PROVIDER_KICKOFF_HANDLER = "provider-kickoff-corrections@1"
 # The owner's decision on a new provider, in config/provider-integrity/<operation id>.json.
 PROVIDER_ADMISSION_HANDLER = "provider-assessed-admission@1"
 API_FOOTBALL_VERIFY_HANDLER = "verify-api-football-deployment@1"
+RETRY_RECOVERABLE_MAPPINGS_HANDLER = "retry-recoverable-mappings@1"
+SETTLE_EXTERNAL_PREDICTIONS_HANDLER = "settle-external-predictions@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -406,6 +408,43 @@ HANDLERS = {
         " VPN telemetry, stage timings, lock-wait timings, and baseline comparison.",
         "Inspect the recorded verification report; fix any quota, telemetry, or sync"
         " failure without mutating production quotas, then retry from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    RETRY_RECOVERABLE_MAPPINGS_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/competition_identity_aliases.py",
+            "python/football/src/football/product/team_identity_aliases.py",
+            "python/football/src/football/product/external_prediction_matching.py",
+            "python/football/src/football/product/external_match_recovery.py",
+            "python/football/src/football/product/provider_coverage_recovery.py",
+        ),
+        1,
+        "Curated aliases refreshed, eligible recoverable provider mappings retried,"
+        " and external prediction associations re-evaluated; evidence report saved.",
+        "Inspect the recorded recovery report and database state; fix any blocking"
+        " error, then retry the operation from Admin without touching dependent settlement.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    SETTLE_EXTERNAL_PREDICTIONS_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/external_prediction_recovery.py",
+            "python/football/src/football/product/external_prediction_matching.py",
+        ),
+        1,
+        "External predictions reconciled and settled after mapping recovery, with"
+        " zero FAILED settlement items and evidence report saved.",
+        "Inspect the recorded settlement report and failed prediction IDs, resolve"
+        " the underlying cause, then retry the operation from Admin.",
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
