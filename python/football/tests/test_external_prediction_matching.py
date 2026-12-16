@@ -279,8 +279,34 @@ def test_missing_competition_requires_exact_names() -> None:
     target = fixture("Atletico Madrid", "Sevilla", competition="La Liga", country="Spain")
     exact = decide(source("Atletico Madrid", "Sevilla", competition="N/A"), [target], COUNTRIES)
     assert exact.classification == "CONTEXTUAL_MATCH"
-    variant = decide(source("Atl. Madrid", "Sevilla", competition="N/A"), [target], COUNTRIES)
-    assert (variant.classification, variant.reason) == ("NEEDS_REVIEW", "WEAK_CORROBORATION")
+    # Single verified same-day fixture with one exact side and one variant side matches directly.
+    one_variant = decide(source("Atl. Madrid", "Sevilla", competition="N/A"), [target], COUNTRIES)
+    assert one_variant.classification == "CONTEXTUAL_MATCH"
+    # Midnight-adjacent without competition still requires review.
+    midnight_target = fixture(
+        "Atletico Madrid",
+        "Sevilla",
+        competition="La Liga",
+        country="Spain",
+        kickoff=datetime(2026, 10, 18, 22, 30, tzinfo=UTC),
+    )
+    midnight = decide(
+        source("Atletico Madrid", "Sevilla", competition="N/A", prediction_date=date(2026, 10, 19)),
+        [midnight_target],
+        COUNTRIES,
+    )
+    assert (midnight.classification, midnight.reason) == ("NEEDS_REVIEW", "WEAK_CORROBORATION")
+    # PSV Eindhoven vs Vitesse Arnhem (Case B) with competition="N/A" matches Vitesse.
+    psv_target = fixture(
+        "PSV Eindhoven", "Vitesse", competition="KNVB Beker", country="Netherlands"
+    )
+    psv_decision = decide(
+        source("PSV Eindhoven", "Vitesse Arnhem", competition="N/A"),
+        [psv_target],
+        COUNTRIES | {"netherlands"},
+    )
+    assert psv_decision.classification == "CONTEXTUAL_MATCH"
+    assert psv_decision.fixture_id == psv_target.fixture_id
     labelled = decide(
         source("Atl. Madrid", "Sevilla", competition="ESP La Liga"), [target], COUNTRIES
     )
@@ -1430,3 +1456,61 @@ def test_confirmed_alias_seed_forwards_team_category() -> None:
     result = seed_confirmed_canonical_aliases(cursor, recorded_by="test-seed")
     assert result["registered"] == len(CURATED_CANONICAL_TEAM_ALIASES)
     assert result["skipped"] == 0
+
+
+def test_egyptian_case_a_both_sides_aliased_and_hold_prevents_ping_pong() -> None:
+    from football.product.external_prediction_association import contextual_refresh_hold
+    from football.product.external_prediction_matching import POLICY_VERSION
+
+    countries = COUNTRIES | {"egypt"}
+    base = fixture(
+        "Al Mokawloon Al Arab",
+        "Modern Sport FC",
+        competition="Premier League",
+        country="Egypt",
+        kind="LEAGUE",
+        identity="VERIFIED",
+    )
+    target = replace(
+        base,
+        home_aliases=(
+            TeamAliasEntry(
+                name="El Mokawloon",
+                alias_kind="TRANSLITERATION",
+                provenance="Egypt Premier League",
+                scope="COMPETITION",
+                competition_id=base.competition_id,
+            ),
+        ),
+        away_aliases=(
+            TeamAliasEntry(
+                name="Future FC",
+                alias_kind="CLUB_RENAME",
+                provenance="Future FC renamed Modern Sport FC",
+                scope="COMPETITION",
+                competition_id=base.competition_id,
+            ),
+        ),
+    )
+    pred = source(
+        "El Mokawloon",
+        "Future FC",
+        competition="Egypt Premier League",
+        source_code="soccervital",
+    )
+    decision = decide(pred, [target], countries)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.fixture_id == target.fixture_id
+
+    # Auto-matched single recommendations at the current policy version are held so
+    # background refresh cannot ping-pong them back into NEEDS_REVIEW.
+    hold = contextual_refresh_hold(
+        {"effective_match_status": "UNMATCHED", "conflicting": False, "finalized": False},
+        {
+            "basis": "POLICY",
+            "reason": "AUTO_MATCHED_SINGLE_RECOMMENDATION",
+            "policy_version": POLICY_VERSION,
+            "classification": "CONTEXTUAL_MATCH",
+        },
+    )
+    assert hold == "ALREADY_AUTO_MATCHED"

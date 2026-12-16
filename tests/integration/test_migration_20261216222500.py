@@ -91,7 +91,7 @@ def test_multiline_derived_markets_coexist_without_conflict_and_preserve_same_sl
                 connection,
                 source_code="btfstats",
                 market="TOTAL_GOALS",
-                selection="TOTAL_OVER_0_5",
+                selection="TOTAL_OVER_1_5",
                 observed_at=observed,
             ),
             _insert_pick(

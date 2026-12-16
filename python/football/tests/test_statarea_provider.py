@@ -122,7 +122,8 @@ def test_parse_statarea_tips_and_metadata(
     assert row.provider_code == "statarea"
     assert row.provider_fixture_id == "1780131"
     assert row.competition == "ENGLAND - EFL CUP"
-    assert row.kickoff_at == datetime(2026, 12, 16, 21, 0, tzinfo=UTC)
+    assert row.kickoff_at == datetime(2026, 12, 16, 20, 0, tzinfo=UTC)
+    assert row.source_timezone == "Europe/Berlin"
     assert row.source_kickoff_text == "2026-12-16 21:00"
     assert row.fixture_reference_url == (
         "https://www.statarea.com/match/info/Liverpool/Bournemouth/2026-12-16"
@@ -194,3 +195,31 @@ def test_collect_statarea_via_registry() -> None:
     assert collections[0].status == "ENABLED"
     assert collections[0].date_verified is True
     assert len(collections[0].rows) == 1
+
+
+def test_parse_statarea_cest_and_rejects_other_day_rows() -> None:
+    from collections import Counter
+
+    # Summer CEST (UTC+2): 2026-07-15 21:00 -> 2026-07-15 19:00 UTC.
+    summer_rows = parse_statarea(
+        _statarea_html(match_datetime="2026-07-15 21:00"),
+        date(2026, 7, 15),
+        f"{STATAREA_BASE_URL}/predictions/date/2026-07-15/competition",
+    )
+    assert len(summer_rows) == 1
+    assert summer_rows[0].kickoff_at == datetime(2026, 7, 15, 19, 0, tzinfo=UTC)
+    assert summer_rows[0].source_timezone == "Europe/Berlin"
+
+    # Page containing both 2026-12-16 and 2026-12-18 rows keeps only 2026-12-16.
+    mixed_html = _statarea_html(
+        fixture_id="101", match_datetime="2026-12-16 21:00"
+    ) + _statarea_html(fixture_id="102", match_datetime="2026-12-18 20:00")
+    rejected: Counter[str] = Counter()
+    rows = parse_statarea(
+        mixed_html,
+        date(2026, 12, 16),
+        f"{STATAREA_BASE_URL}/predictions/date/2026-12-16/competition",
+        rejected=rejected,
+    )
+    assert [r.provider_fixture_id for r in rows] == ["101"]
+    assert rejected["match date mismatch"] == 1

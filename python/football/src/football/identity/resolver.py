@@ -27,7 +27,7 @@ from psycopg import Connection, Cursor
 from psycopg.rows import tuple_row
 
 from football.identity.decisions import Basis, Decision, Outcome
-from football.identity.names import normalize_team_name
+from football.identity.names import normalize_team_name, team_category
 
 # Bindings an operator made or corrected; a sync never replaces them.
 OPERATOR_METHODS = frozenset({"manual"})
@@ -67,14 +67,43 @@ _TEAM_NAMES_SQL = """WITH wanted AS (
     JOIN football.product_team_aliases a
       ON a.provider_code = p.code AND a.provider_team_id = tm.provider_team_id
 )
-SELECT m.t, pt.name FROM members m JOIN football.product_teams pt ON pt.team_id = m.member
+SELECT m.t, pt.name, ''::text AS alias_category, ''::text AS team_name
+FROM members m JOIN football.product_teams pt ON pt.team_id = m.member
 UNION
-SELECT a.t, a.normalized_name FROM aliases a
+SELECT a.t, a.normalized_name, ''::text AS alias_category, ''::text AS team_name
+FROM aliases a
 LEFT JOIN football.providers p ON p.code = a.provider_code
 LEFT JOIN football.team_provider_mappings tm
   ON tm.provider_id = p.id AND tm.provider_team_id = a.provider_team_id AND tm.valid_to IS NULL
 WHERE COALESCE(football.product_team_identity_at(tm.id, statement_timestamp()), tm.team_id,
-               a.team_id) = a.member"""
+               a.team_id) = a.member
+UNION
+SELECT m.t, c.alias_name, coalesce(c.team_category, ''), pt.name
+FROM members m
+JOIN football.canonical_team_aliases c ON c.team_id = m.member
+JOIN football.product_teams pt ON pt.team_id = m.member
+WHERE c.active
+  AND c.scope = 'GLOBAL'
+  AND (c.valid_from IS NULL OR c.valid_from <= CURRENT_DATE)
+  AND (c.valid_to IS NULL OR c.valid_to >= CURRENT_DATE)"""
+_CANONICAL_TEAM_ALIASES_SQL = """WITH wanted AS (
+    SELECT t, football.product_team_merge_at(t, statement_timestamp()) AS root
+    FROM unnest(%s::uuid[]) t
+), members AS (
+    SELECT t, t AS member FROM wanted
+    UNION SELECT t, root FROM wanted
+    UNION SELECT w.t, d.absorbed_team_id FROM wanted w
+    JOIN football.product_team_merge_decisions d ON d.survivor_team_id = w.root
+    WHERE football.product_team_merge_at(d.absorbed_team_id, statement_timestamp()) = w.root
+)
+SELECT m.t, c.alias_name, coalesce(c.country, ''), c.competition_id,
+       coalesce(c.team_category, ''), c.scope, pt.name
+FROM members m
+JOIN football.canonical_team_aliases c ON c.team_id = m.member
+JOIN football.product_teams pt ON pt.team_id = m.member
+WHERE c.active
+  AND (c.valid_from IS NULL OR c.valid_from <= CURRENT_DATE)
+  AND (c.valid_to IS NULL OR c.valid_to >= CURRENT_DATE)"""
 _TEAM_ALIAS_SQL = """SELECT football.product_team_merge_at(
            team_id, coalesce(%(at)s::timestamptz, statement_timestamp())), team_id
 FROM football.product_team_aliases
@@ -160,6 +189,9 @@ class IdentityResolver:
         self._competitions: dict[UUID, UUID] = {}
         self._seasons: dict[UUID, UUID] = {}
         self._team_names: dict[UUID, frozenset[str]] = {}
+        self._canonical_team_aliases: dict[
+            UUID, tuple[tuple[str, str, UUID | None, str, str], ...]
+        ] = {}
         self._team_bindings: dict[tuple[str, datetime | None], dict[str, TeamBinding | None]] = {}
         self._competition_bindings: dict[
             tuple[str, str, str | None], tuple[CompetitionBinding, ...]
@@ -198,11 +230,57 @@ class IdentityResolver:
         missing = [team for team in wanted if team not in self._team_names]
         if missing:
             found: dict[UUID, set[str]] = {team: set() for team in missing}
-            for team, name in self._execute(_TEAM_NAMES_SQL, (missing,)):
+            for team, name, alias_cat, pt_name in self._execute(_TEAM_NAMES_SQL, (missing,)):
+                if alias_cat and pt_name and not _alias_category_matches(alias_cat, pt_name):
+                    continue
                 if name and (form := normalize_team_name(name)):
                     found[team].add(form)
             self._team_names.update({team: frozenset(names) for team, names in found.items()})
         return {team: self._team_names[team] for team in wanted}
+
+    def canonical_team_aliases(
+        self,
+        team_ids: Iterable[UUID],
+        *,
+        country: str | None = None,
+        competition_id: UUID | None = None,
+    ) -> dict[UUID, frozenset[str]]:
+        """Active ``canonical_team_aliases`` for ``team_ids``, respecting scope & category."""
+        wanted = set(team_ids)
+        missing = [team for team in wanted if team not in self._canonical_team_aliases]
+        if missing:
+            grouped: dict[UUID, list[tuple[str, str, UUID | None, str, str]]] = {
+                team: [] for team in missing
+            }
+            rows = self._execute(_CANONICAL_TEAM_ALIASES_SQL, (missing,))
+            for team, alias_name, alias_country, comp_id, alias_cat, scope, pt_name in rows:
+                if alias_cat and pt_name and not _alias_category_matches(alias_cat, pt_name):
+                    continue
+                if alias_name and (form := normalize_team_name(alias_name)):
+                    grouped[team].append((form, alias_country, comp_id, alias_cat, scope))
+            self._canonical_team_aliases.update(
+                {team: tuple(entries) for team, entries in grouped.items()}
+            )
+        norm_country = country.casefold().strip() if country else None
+        out: dict[UUID, frozenset[str]] = {}
+        for team in wanted:
+            forms = set()
+            for form, alias_country, comp_id, _cat, scope in self._canonical_team_aliases[team]:
+                if (
+                    scope == "COMPETITION"
+                    and competition_id is not None
+                    and comp_id != competition_id
+                ):
+                    continue
+                if (
+                    scope == "COUNTRY"
+                    and norm_country is not None
+                    and alias_country.casefold().strip() != norm_country
+                ):
+                    continue
+                forms.add(form)
+            out[team] = frozenset(forms)
+        return out
 
     def team(self, team_id: UUID, at: datetime | None = None) -> UUID:
         return self.teams((team_id,), at)[team_id]
@@ -380,3 +458,30 @@ class IdentityResolver:
                 evidence={"origin_competition_id": str(origin_id)},
             )
         return Decision("competition", subject, Outcome.NO_MATCH, reason="NO_PROVIDER_IDENTITY")
+
+
+_CATEGORY_ALIASES = {
+    "U23": "youth",
+    "U21": "youth",
+    "U20": "youth",
+    "U19": "youth",
+    "U18": "youth",
+    "YOUTH": "youth",
+    "ACADEMY": "youth",
+    "RESERVE": "reserve",
+    "RESERVES": "reserve",
+    "B": "reserve",
+    "II": "reserve",
+    "WOMEN": "women",
+    "LADIES": "women",
+    "FEM": "women",
+}
+
+
+def _alias_category_matches(alias_category: str, team_name: str) -> bool:
+    """Keep canonical aliases scoped to the team's own category (senior/youth/reserve/women)."""
+    upper = alias_category.strip().upper()
+    if not upper or upper == "SENIOR":
+        return not team_category(team_name)
+    expected = _CATEGORY_ALIASES.get(upper)
+    return expected in team_category(team_name) if expected else True

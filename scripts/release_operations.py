@@ -58,6 +58,7 @@ SETTLE_EXTERNAL_PREDICTIONS_HANDLER = "settle-external-predictions@1"
 REQUALIFY_PROVISIONAL_FIXTURES_HANDLER = "requalify-provisional-fixtures@1"
 GOVERNED_DUPLICATE_DELETION_HANDLER = "governed-duplicate-deletion@1"
 REMEDIATE_RESOLUTION_BACKLOG_HANDLER = "remediate-resolution-backlog@1"
+REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER = "remediate-external-predictions-backlog@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -488,6 +489,19 @@ HANDLERS = {
         1,
         "All non-exempt Resolution Center backlog stages drained in bounded batches"
         " with suspended-provider quarantines preserved and report saved.",
+        "Inspect the recorded remediation report and resume from the saved checkpoint.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        ("python/football/src/football/product/external_prediction_backlog_remediation.py",),
+        1,
+        "External Predictions backlog remediated in bounded batches (aliases, merges,"
+        " duplicates, historical dates, rematch, and irreconcilable deletions) with report saved.",
         "Inspect the recorded remediation report and resume from the saved checkpoint.",
         needs_migrations=False,
         follows_release=True,
