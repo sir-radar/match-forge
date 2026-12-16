@@ -57,6 +57,7 @@ RETRY_RECOVERABLE_MAPPINGS_HANDLER = "retry-recoverable-mappings@1"
 SETTLE_EXTERNAL_PREDICTIONS_HANDLER = "settle-external-predictions@1"
 REQUALIFY_PROVISIONAL_FIXTURES_HANDLER = "requalify-provisional-fixtures@1"
 GOVERNED_DUPLICATE_DELETION_HANDLER = "governed-duplicate-deletion@1"
+REMEDIATE_RESOLUTION_BACKLOG_HANDLER = "remediate-resolution-backlog@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -475,6 +476,19 @@ HANDLERS = {
         " tombstones, and PROVIDER_INTEGRITY_DELETION_V1 receipts; report saved.",
         "Inspect the recorded deletion manifest and retention reasons, then retry"
         " the operation from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    REMEDIATE_RESOLUTION_BACKLOG_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        ("python/football/src/football/product/resolution_backlog_remediation.py",),
+        1,
+        "All non-exempt Resolution Center backlog stages drained in bounded batches"
+        " with suspended-provider quarantines preserved and report saved.",
+        "Inspect the recorded remediation report and resume from the saved checkpoint.",
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",

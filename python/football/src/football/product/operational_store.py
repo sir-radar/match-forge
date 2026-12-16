@@ -144,6 +144,19 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         reason: str,
         evidence: Mapping[str, Any],
     ) -> UUID:
+        if disposition == "REVIEW_REQUIRED" and self._native_latest_ready():
+            existing = self.connection.execute(
+                """SELECT decision_id, disposition, reason, candidate_fixture_id
+                   FROM football.native_latest_mapping_decisions
+                   WHERE provider_code = %s AND provider_match_id = %s""",
+                (self.provider_code, row.provider_match_id),
+            ).fetchone()
+            if existing is not None and (existing[1], existing[2], existing[3]) == (
+                disposition,
+                reason,
+                fixture_id,
+            ):
+                return cast(UUID, existing[0])
         return record_fixture_mapping_decision(
             self.connection,
             self.provider_code,
@@ -155,6 +168,16 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             reason,
             evidence,
         )
+
+    def _native_latest_ready(self) -> bool:
+        cached = getattr(self, "_has_native_latest", None)
+        if cached is None:
+            row = self.connection.execute(
+                "SELECT to_regclass('football.native_latest_mapping_decisions') IS NOT NULL"
+            ).fetchone()
+            cached = bool(row and row[0])
+            self._has_native_latest = cached
+        return cached
 
     def _store_observation(
         self, row: FixtureObservation, snapshot_id: UUID, fixture_id: UUID | None

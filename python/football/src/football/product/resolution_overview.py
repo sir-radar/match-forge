@@ -31,7 +31,7 @@ EMPTY = {"provider": "", "status": "", "kind": "", "q": "", "case_key": ""}
 SECTION_TIMEOUT_SECONDS = 15
 # Work already running at the response deadline can finish on this pool. Reuse it
 # across requests so repeated reads cannot start unbounded file scans or queries.
-OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=7, thread_name_prefix="resolution-overview")
+OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=9, thread_name_prefix="resolution-overview")
 # The last value each section answered with in this serving process, with when it
 # was read. A section that fails or is slow shows that value, labelled stale,
 # rather than nothing (V3 R13 bounded last-good sections).
@@ -95,6 +95,60 @@ def work_counts(connection: Connection[Any]) -> dict[str, int]:
     return dict(zip(keys, row, strict=True))
 
 
+def quarantined_counts(connection: Connection[Any]) -> dict[str, Any]:
+    """Counts of intentionally quarantined records from SUSPENDED providers (e.g. OpenFootball)."""
+    has_admission = connection.execute(
+        "SELECT to_regclass('football.provider_admission_current') IS NOT NULL"
+    ).fetchone()
+    if not (has_admission and has_admission[0]):
+        return {"total": 0, "result_quarantines": 0, "fixture_quarantines": 0, "providers": []}
+    providers = [
+        row[0]
+        for row in connection.execute(
+            """SELECT DISTINCT provider_code FROM football.provider_admission_current
+               WHERE kind='TRUST' AND scope_kind='PROVIDER' AND state='SUSPENDED'
+               ORDER BY provider_code"""
+        ).fetchall()
+    ]
+    if not providers:
+        return {"total": 0, "result_quarantines": 0, "fixture_quarantines": 0, "providers": []}
+    has_rq = connection.execute(
+        "SELECT to_regclass('football.product_result_quarantines') IS NOT NULL"
+    ).fetchone()
+    result_holds = 0
+    if has_rq and has_rq[0]:
+        row = connection.execute(
+            """SELECT count(DISTINCT q.quarantine_id)
+               FROM football.product_result_quarantines q
+               JOIN football.match_provider_mappings m
+                 ON m.match_id=q.fixture_id AND m.valid_to IS NULL
+               JOIN football.providers p ON p.id=m.provider_id
+               WHERE q.released_at IS NULL AND p.code = ANY(%s)""",
+            (providers,),
+        ).fetchone()
+        result_holds = int(row[0]) if row else 0
+    row_fix = connection.execute(
+        """SELECT count(DISTINCT f.fixture_id)
+           FROM football.product_fixtures f
+           LEFT JOIN football.fixture_identity_resolutions r
+             ON r.member_fixture_id=f.fixture_id AND r.active
+           JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id AND m.valid_to IS NULL
+           JOIN football.providers p ON p.id=m.provider_id
+           WHERE p.code = ANY(%s)
+             AND (f.identity_status='QUARANTINED'
+                  OR r.resolution_status IN ('AMBIGUOUS_QUARANTINED',
+                                             'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'))""",
+        (providers,),
+    ).fetchone()
+    fixture_holds = int(row_fix[0]) if row_fix else 0
+    return {
+        "total": result_holds + fixture_holds,
+        "result_quarantines": result_holds,
+        "fixture_quarantines": fixture_holds,
+        "providers": providers,
+    }
+
+
 def missing_counts(connection: Connection[Any], root: Path) -> dict[str, int]:
     from football.product.resolution_data import missing_cases
 
@@ -150,6 +204,7 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         "work": work_counts,
         "migration": lambda c: migration_counts(c, repo),
         "terminal": terminal_counts,
+        "quarantined": quarantined_counts,
     }
     generated = datetime.now(UTC).isoformat()
     futures = {
@@ -201,7 +256,7 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
     identity, fixtures = s.get("identity"), s.get("fixtures")
     external, results = s.get("external"), s.get("results")
     work, missing, migration = s.get("work"), s.get("missing"), s.get("migration")
-    terminal = s.get("terminal")
+    terminal, quarantined = s.get("terminal"), s.get("quarantined")
 
     def known(*names: str) -> bool:
         return all(name in s for name in names)
@@ -290,6 +345,14 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(terminal, "TERMINAL_REJECTED", "TERMINAL_IRRECOVERABLE", "DELETED"),
             "Cases a registered rule closed as invalid, irrecoverable or deleted, each with a "
             "reconstruction receipt. They are listed in History and reopen on new evidence.",
+        ),
+        (
+            "quarantined",
+            "Quarantined (excluded)",
+            known("quarantined"),
+            (quarantined or {}).get("total", 0),
+            "Intentionally quarantined records from suspended providers (e.g. OpenFootball). "
+            "Preserved for integrity and excluded from actionable counts.",
         ),
     ]
     return [
