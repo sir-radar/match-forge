@@ -143,23 +143,92 @@ func TestSeasonMatches(t *testing.T) {
 }
 
 func TestOrdinalPositionAndLabel(t *testing.T) {
-	if got := standingLabel(1, standingScopeLeague, ""); got != "1st in league standings" {
+	if got := standingLabel(1, standingScopeLeague, "", false); got != "1st in league standings" {
 		t.Fatalf("got %q", got)
 	}
-	if got := standingLabel(2, standingScopeLeague, ""); got != "2nd in league standings" {
+	if got := standingLabel(2, standingScopeLeague, "", true); got != "2nd in league standings at kickoff" {
 		t.Fatalf("got %q", got)
 	}
-	if got := standingLabel(3, standingScopeLeaguePhase, ""); got != "3rd in league phase standings" {
+	if got := standingLabel(3, standingScopeLeaguePhase, "", false); got != "3rd in league phase standings" {
 		t.Fatalf("got %q", got)
 	}
-	if got := standingLabel(11, standingScopeLeague, ""); got != "11th in league standings" {
+	if got := standingLabel(11, standingScopeLeague, "", true); got != "11th in league standings at kickoff" {
 		t.Fatalf("got %q", got)
 	}
-	if got := standingLabel(12, standingScopeGroup, "Group A"); got != "12th in Group A standings" {
+	if got := standingLabel(12, standingScopeGroup, "Group A", false); got != "12th in Group A standings" {
 		t.Fatalf("got %q", got)
 	}
-	if got := standingLabel(21, standingScopeLeague, ""); got != "21st in league standings" {
+	if got := standingLabel(21, standingScopeGroup, "Group B", true); got != "21st in Group B standings at kickoff" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSeasonMatchesStrict(t *testing.T) {
+	if !seasonMatchesStrict("2026", "2026") {
+		t.Fatal("exact season should match")
+	}
+	if !seasonMatchesStrict("2026/27", "2026") {
+		t.Fatal("2026/27 should match 2026")
+	}
+	if seasonMatchesStrict("2026", "") || seasonMatchesStrict("", "2026") {
+		t.Fatal("empty season must not match in strict mode")
+	}
+}
+
+func TestStageMatchesScope(t *testing.T) {
+	if !stageMatchesScope(standingScopeLeague, "", "") || !stageMatchesScope(standingScopeLeague, "LEAGUE", "") {
+		t.Fatal("league scope should accept empty or LEAGUE stage")
+	}
+	if stageMatchesScope(standingScopeLeague, "LEAGUE_PHASE", "") {
+		t.Fatal("league scope must reject LEAGUE_PHASE")
+	}
+	if !stageMatchesScope(standingScopeLeaguePhase, "LEAGUE_PHASE", "") {
+		t.Fatal("league phase scope should accept LEAGUE_PHASE")
+	}
+	if stageMatchesScope(standingScopeLeaguePhase, "", "") {
+		t.Fatal("league phase scope must reject empty stage")
+	}
+	if !stageMatchesScope(standingScopeGroup, "GROUP", "group a") || !stageMatchesScope(standingScopeGroup, "", "group a") {
+		t.Fatal("group scope should accept GROUP stage or non-empty groupKey")
+	}
+}
+
+func TestStandingSnapshotEligible(t *testing.T) {
+	now := time.Date(2026, 12, 16, 18, 0, 0, 0, time.UTC)
+	kickoffPast := now.Add(-48 * time.Hour)
+	kickoffFuture := now.Add(48 * time.Hour)
+
+	// Historical finished fixture: strictly pre-kickoff within 14d is eligible; post-kickoff is rejected.
+	fin := Fixture{KickoffAt: kickoffPast, Status: "FINISHED"}
+	if !standingSnapshotEligible(fin, kickoffPast.Add(-time.Hour), now) {
+		t.Fatal("pre-kickoff snapshot should be eligible for finished fixture")
+	}
+	if standingSnapshotEligible(fin, kickoffPast, now) {
+		t.Fatal("snapshot at exact kickoff must be rejected")
+	}
+	if standingSnapshotEligible(fin, kickoffPast.Add(time.Minute), now) {
+		t.Fatal("post-kickoff snapshot must be rejected for finished fixture")
+	}
+	if standingSnapshotEligible(fin, kickoffPast.Add(-15*24*time.Hour), now) {
+		t.Fatal("stale >14d snapshot must be rejected")
+	}
+
+	// Live fixture: post-kickoff snapshot must be rejected.
+	live := Fixture{KickoffAt: now.Add(-30 * time.Minute), Status: "LIVE"}
+	if !standingSnapshotEligible(live, now.Add(-2*time.Hour), now) {
+		t.Fatal("pre-kickoff snapshot should be eligible for live fixture")
+	}
+	if standingSnapshotEligible(live, now.Add(-10*time.Minute), now) {
+		t.Fatal("post-kickoff snapshot must be rejected for live fixture")
+	}
+
+	// Upcoming scheduled fixture: fresh relative to now is eligible; >14d old is rejected.
+	sched := Fixture{KickoffAt: kickoffFuture, Status: "SCHEDULED"}
+	if !standingSnapshotEligible(sched, now.Add(-2*time.Hour), now) {
+		t.Fatal("fresh snapshot should be eligible for upcoming fixture")
+	}
+	if standingSnapshotEligible(sched, now.Add(-15*24*time.Hour), now) {
+		t.Fatal("stale >14d snapshot must be rejected for upcoming fixture")
 	}
 }
 
@@ -296,5 +365,169 @@ func TestServingDatabaseFixtureStandingsResolution(t *testing.T) {
 	}
 	if live.Home.Standing == nil || live.Home.Standing.Position != 2 || live.Away.Standing == nil || live.Away.Standing.Position != 7 {
 		t.Fatalf("LiveFixture standings = home:%+v away:%+v", live.Home.Standing, live.Away.Standing)
+	}
+}
+
+func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
+	pool := servingDatabasePool(t)
+	store := NewPostgresProductStore(pool)
+	ctx := context.Background()
+
+	seedFixture := func(compID, homeID, awayID, seasonID string, kickoff time.Time, status, round string) string {
+		var fixtureID string
+		err := pool.QueryRow(ctx, `INSERT INTO football.matches(competition_id, season_id) VALUES($1,$2) RETURNING id::text`,
+			compID, seasonID).Scan(&fixtureID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var homeScore, awayScore any
+		if status == "FINISHED" {
+			homeScore, awayScore = 2, 1
+		}
+		mustExec(t, pool, `INSERT INTO football.product_fixtures(
+			fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+			status, home_score, away_score, round_name, forecast_availability, updated_at, identity_status
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'NOT_ENOUGH_HISTORY',now(),'VERIFIED')`,
+			fixtureID, compID, homeID, awayID, kickoff, status, homeScore, awayScore, round)
+		return fixtureID
+	}
+
+	insertSnapshot := func(compID, season, stage, groupName, provider, sourceKind, validationStatus string, capturedAt time.Time, entries map[string]int) {
+		var snapID string
+		digest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		err := pool.QueryRow(ctx, `INSERT INTO football.product_standings_snapshots(
+			competition_id, season_label, stage, group_name, source_provider_code,
+			source_kind, captured_at, validation_status, team_count, content_sha256
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING snapshot_id::text`,
+			compID, season, stage, groupName, provider, sourceKind, capturedAt, validationStatus, len(entries), digest).Scan(&snapID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for teamID, pos := range entries {
+			mustExec(t, pool, `INSERT INTO football.product_standings_snapshot_entries(
+				snapshot_id, team_id, position, played, won, drawn, lost,
+				goals_for, goals_against, goal_difference, points
+			) VALUES ($1,$2,$3,5,3,1,1,10,5,5,10)`, snapID, teamID, pos)
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	day := now.Add(-24 * time.Hour)
+
+	// 1. Historical finished fixtures on the same matchday with two different kickoff times:
+	//    early kickoff sees snapshot 1; later kickoff sees snapshot 2; post-kickoff snapshot 3 is ignored.
+	leagueComp, homeA, awayB, leagueSeason := seedServingFixtureIdentities(t, pool, "Snapshot League Test")
+	mustExec(t, pool, `UPDATE football.product_competitions SET competition_type = 'LEAGUE', season_label = '2026' WHERE competition_id = $1`, leagueComp)
+	var teamC string
+	if err := pool.QueryRow(ctx, `INSERT INTO football.teams DEFAULT VALUES RETURNING id::text`).Scan(&teamC); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, pool, `INSERT INTO football.product_teams(team_id,name,updated_at) VALUES($1,'Team C',now())`, teamC)
+
+	// Canonical merge: mergedAlias -> homeA
+	var mergedAlias string
+	if err := pool.QueryRow(ctx, `INSERT INTO football.teams DEFAULT VALUES RETURNING id::text`).Scan(&mergedAlias); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, pool, `INSERT INTO football.product_teams(team_id,name,updated_at) VALUES($1,'Alias A',now())`, mergedAlias)
+	mustExec(t, pool, `INSERT INTO football.product_team_merge_decisions(
+		disposition, survivor_team_id, absorbed_team_id, evidence, evidence_sha256, approval_reference
+	) VALUES ('MERGED', $1, $2, '{"contract":"ProductTeamMergeV1","gate":{"passed":true},"thresholds":{}}', repeat('a', 64), 'test-merge')`, homeA, mergedAlias)
+
+	earlyKickoff := day.Add(12 * time.Hour)
+	lateKickoff := day.Add(17 * time.Hour)
+	// Snapshot 1 before early kickoff (uses mergedAlias for homeA)
+	insertSnapshot(leagueComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		earlyKickoff.Add(-2*time.Hour), map[string]int{mergedAlias: 4, awayB: 9, teamC: 1})
+	// Snapshot 2 between early and late kickoff
+	insertSnapshot(leagueComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		earlyKickoff.Add(3*time.Hour), map[string]int{homeA: 2, awayB: 6, teamC: 3})
+	// Snapshot 3 post-late-kickoff (today's standings) must NOT leak into either historical fixture
+	insertSnapshot(leagueComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		lateKickoff.Add(3*time.Hour), map[string]int{homeA: 1, awayB: 18, teamC: 5})
+
+	earlyFix := seedFixture(leagueComp, homeA, awayB, leagueSeason, earlyKickoff, "FINISHED", "Regular Season - 10")
+	lateFix := seedFixture(leagueComp, homeA, teamC, leagueSeason, lateKickoff, "FINISHED", "Regular Season - 10")
+
+	// Live fixture: retains pre-kickoff snapshot, ignores post-kickoff snapshot
+	liveKickoff := now.Add(-30 * time.Minute)
+	insertSnapshot(leagueComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		liveKickoff.Add(-time.Hour), map[string]int{homeA: 5, awayB: 8})
+	insertSnapshot(leagueComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		liveKickoff.Add(10*time.Minute), map[string]int{homeA: 1, awayB: 12})
+	liveFix := seedFixture(leagueComp, homeA, awayB, leagueSeason, liveKickoff, "LIVE", "Regular Season - 11")
+
+	// 2. Reconstructed and incomplete snapshots must NEVER be shown.
+	reconComp, reconHome, reconAway, reconSeason := seedServingFixtureIdentities(t, pool, "Reconstructed Only League")
+	mustExec(t, pool, `UPDATE football.product_competitions SET competition_type = 'LEAGUE', season_label = '2026' WHERE competition_id = $1`, reconComp)
+	insertSnapshot(reconComp, "2026", "", "", "matchforge_results", "RECONSTRUCTED", "COMPLETE",
+		day.Add(-2*time.Hour), map[string]int{reconHome: 1, reconAway: 2})
+	insertSnapshot(reconComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "INCOMPLETE",
+		day.Add(-time.Hour), map[string]int{reconHome: 3, reconAway: 4})
+	reconFix := seedFixture(reconComp, reconHome, reconAway, reconSeason, day, "FINISHED", "Round 5")
+
+	// 3. Stale snapshot (>14 days before kickoff) must be hidden.
+	staleComp, staleHome, staleAway, staleSeason := seedServingFixtureIdentities(t, pool, "Stale Snapshot League")
+	mustExec(t, pool, `UPDATE football.product_competitions SET competition_type = 'LEAGUE', season_label = '2026' WHERE competition_id = $1`, staleComp)
+	insertSnapshot(staleComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		day.Add(-15*24*time.Hour), map[string]int{staleHome: 1, staleAway: 2})
+	staleFix := seedFixture(staleComp, staleHome, staleAway, staleSeason, day, "FINISHED", "Round 5")
+
+	// 4. Provider disagreement at identical captured_at hides contested position.
+	disagreeComp, disHome, disAway, disSeason := seedServingFixtureIdentities(t, pool, "Disagree League")
+	mustExec(t, pool, `UPDATE football.product_competitions SET competition_type = 'LEAGUE', season_label = '2026' WHERE competition_id = $1`, disagreeComp)
+	sameTime := day.Add(-time.Hour)
+	insertSnapshot(disagreeComp, "2026", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		sameTime, map[string]int{disHome: 2, disAway: 5})
+	insertSnapshot(disagreeComp, "2026", "", "", "football_data_org", "PROVIDER_OBSERVED", "COMPLETE",
+		sameTime, map[string]int{disHome: 3, disAway: 5})
+	disagreeFix := seedFixture(disagreeComp, disHome, disAway, disSeason, day, "FINISHED", "Round 5")
+
+	// 5. Multi-group generic "Group Stage" resolution from historical snapshots.
+	cupComp, cupHome, cupAway, cupSeason := seedServingFixtureIdentities(t, pool, "Snapshot Cup")
+	insertSnapshot(cupComp, "2026", "GROUP", "group b", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		day.Add(-time.Hour), map[string]int{cupHome: 2, cupAway: 4})
+	cupFix := seedFixture(cupComp, cupHome, cupAway, cupSeason, day, "FINISHED", "Group Stage - 3")
+
+	groups, err := store.Fixtures(ctx, FixtureFilters{
+		Start: day.Add(-2 * time.Hour),
+		End:   now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("Fixtures failed: %v", err)
+	}
+	byID := map[string]Fixture{}
+	for _, g := range groups {
+		for _, f := range g.Fixtures {
+			byID[f.ID] = f
+		}
+	}
+
+	if got := byID[earlyFix]; got.Home.Standing == nil || got.Home.Standing.Position != 4 ||
+		got.Home.Standing.Label != "4th in league standings at kickoff" ||
+		got.Away.Standing == nil || got.Away.Standing.Position != 9 {
+		t.Fatalf("earlyFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+	if got := byID[lateFix]; got.Home.Standing == nil || got.Home.Standing.Position != 2 ||
+		got.Away.Standing == nil || got.Away.Standing.Position != 3 {
+		t.Fatalf("lateFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+	if got := byID[liveFix]; got.Home.Standing == nil || got.Home.Standing.Position != 5 ||
+		got.Home.Standing.Label != "5th in league standings at kickoff" ||
+		got.Away.Standing == nil || got.Away.Standing.Position != 8 {
+		t.Fatalf("liveFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+	if got := byID[reconFix]; got.Home.Standing != nil || got.Away.Standing != nil {
+		t.Fatalf("reconstructed/incomplete must be hidden, got home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+	if got := byID[staleFix]; got.Home.Standing != nil || got.Away.Standing != nil {
+		t.Fatalf("stale >14d snapshot must be hidden, got home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+	if got := byID[disagreeFix]; got.Home.Standing != nil || got.Away.Standing == nil || got.Away.Standing.Position != 5 {
+		t.Fatalf("disagreed home must be hidden while agreed away=5, got home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+	if got := byID[cupFix]; got.Home.Standing == nil || got.Home.Standing.Position != 2 ||
+		got.Home.Standing.Group != "Group B" || got.Home.Standing.Label != "2nd in Group B standings at kickoff" {
+		t.Fatalf("cupFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
 	}
 }

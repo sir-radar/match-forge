@@ -151,17 +151,62 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
     def _has_fresh_standings_snapshot(self, league_id: int, season: int) -> bool:
         try:
             row = self.connection.execute(
-                """SELECT 1
+                """SELECT s.acquired_at,
+                          s.acquired_at < clock_timestamp() - %s AS past_cooldown
                      FROM football.source_snapshots s
                      JOIN football.providers p ON p.id = s.provider_id
                     WHERE p.code = %s
                       AND s.source_identity = %s
                       AND s.status = 'validated'
                       AND s.acquired_at >= clock_timestamp() - %s
+                    ORDER BY s.acquired_at DESC
                     LIMIT 1""",
-                (PROVIDER_CODE, f"standings-{league_id}-{season}", timedelta(hours=12)),
+                (
+                    timedelta(minutes=30),
+                    PROVIDER_CODE,
+                    f"standings-{league_id}-{season}",
+                    timedelta(hours=12),
+                ),
             ).fetchone()
-            return row is not None
+            if row is None:
+                return False
+            latest_acquired_at, past_cooldown = row
+            if not past_cooldown:
+                return True
+            needs_pre_kickoff_refresh = self.connection.execute(
+                """SELECT EXISTS (
+                       SELECT 1
+                       FROM football.product_fixtures f
+                       JOIN football.competition_provider_mappings cpm
+                         ON cpm.competition_id = f.competition_id
+                       JOIN football.providers p ON p.id = cpm.provider_id
+                       WHERE p.code = %s
+                         AND cpm.provider_competition_id = %s
+                         AND cpm.valid_to IS NULL
+                         AND f.status = 'SCHEDULED'
+                         AND f.kickoff_at > clock_timestamp()
+                         AND f.kickoff_at <= clock_timestamp() + interval '6 hours'
+                   ) AND EXISTS (
+                       SELECT 1
+                       FROM football.product_fixtures f
+                       JOIN football.competition_provider_mappings cpm
+                         ON cpm.competition_id = f.competition_id
+                       JOIN football.providers p ON p.id = cpm.provider_id
+                       WHERE p.code = %s
+                         AND cpm.provider_competition_id = %s
+                         AND cpm.valid_to IS NULL
+                         AND f.status IN ('FINISHED', 'AWARDED')
+                         AND f.updated_at > %s
+                   )""",
+                (
+                    PROVIDER_CODE,
+                    str(league_id),
+                    PROVIDER_CODE,
+                    str(league_id),
+                    latest_acquired_at,
+                ),
+            ).fetchone()
+            return not bool(needs_pre_kickoff_refresh and needs_pre_kickoff_refresh[0])
         except (psycopg.Error, AttributeError):
             return False
 

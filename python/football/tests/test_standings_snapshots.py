@@ -1,0 +1,567 @@
+"""Focused tests for historical standings snapshots, ingestion, backfill, and reconstruction."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from football.product.fixture_attribution import fixture_attribution
+from football.product.standings_backfill import (
+    backfill_standings_from_source_snapshots,
+    reconstruct_historical_standings_snapshot,
+)
+from football.product.standings_snapshots import (
+    StandingRowInput,
+    parse_provider_timestamp,
+    persist_standings_snapshot,
+    validate_standing_table,
+)
+from football.product.sync import ProductSync
+from psycopg.errors import RaiseException
+
+
+def _row(
+    team_id: UUID,
+    position: int,
+    *,
+    played: int = 10,
+    won: int = 6,
+    drawn: int = 2,
+    lost: int = 2,
+    gf: int = 18,
+    ga: int = 9,
+    gd: int = 9,
+    points: int = 20,
+    updated: datetime | None = None,
+) -> StandingRowInput:
+    return StandingRowInput(
+        team_id=team_id,
+        position=position,
+        played=played,
+        won=won,
+        drawn=drawn,
+        lost=lost,
+        goals_for=gf,
+        goals_against=ga,
+        goal_difference=gd,
+        points=points,
+        provider_updated_at=updated,
+    )
+
+
+def test_parse_provider_timestamp_preserves_utc_or_returns_none() -> None:
+    assert parse_provider_timestamp("2026-11-20T14:30:00Z") == datetime(
+        2026, 11, 20, 14, 30, tzinfo=UTC
+    )
+    assert parse_provider_timestamp("2026-11-20T16:30:00+02:00") == datetime(
+        2026, 11, 20, 14, 30, tzinfo=UTC
+    )
+    assert parse_provider_timestamp("not-a-timestamp") is None
+    assert parse_provider_timestamp(None) is None
+
+
+def test_validate_standing_table_rejects_partial_and_inconsistent_tables() -> None:
+    t1, t2, t3 = uuid4(), uuid4(), uuid4()
+    ts = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+    valid = validate_standing_table(
+        "",
+        "",
+        [_row(t2, 2), _row(t1, 1, updated=ts)],
+        season_label="2026",
+    )
+    assert valid is not None
+    assert [r.position for r in valid.rows] == [1, 2]
+    assert valid.provider_updated_at == ts
+
+    # < 2 teams rejected
+    assert validate_standing_table("", "", [_row(t1, 1)], season_label="2026") is None
+    # Empty season rejected
+    assert validate_standing_table("", "", [_row(t1, 1), _row(t2, 2)], season_label=" ") is None
+    # Non-contiguous ranks (missing rank 2 -> partial provider table) rejected
+    assert validate_standing_table("", "", [_row(t1, 1), _row(t3, 3)], season_label="2026") is None
+    # Duplicate team rejected
+    assert validate_standing_table("", "", [_row(t1, 1), _row(t1, 2)], season_label="2026") is None
+    # Inconsistent W+D+L != played rejected
+    assert (
+        validate_standing_table(
+            "", "", [_row(t1, 1, played=11), _row(t2, 2)], season_label="2026"
+        )
+        is None
+    )
+    # Inconsistent goal difference rejected
+    assert (
+        validate_standing_table(
+            "", "", [_row(t1, 1, gd=99), _row(t2, 2)], season_label="2026"
+        )
+        is None
+    )
+    # Boolean masquerading as int rejected
+    assert (
+        validate_standing_table(
+            "", "", [_row(t1, 1, points=cast(int, True)), _row(t2, 2)], season_label="2026"
+        )
+        is None
+    )
+
+
+def test_store_standings_preserves_existing_table_on_partial_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class DummyCursor:
+        def __enter__(self) -> DummyCursor:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def execute(self, *_args: object) -> DummyCursor:
+            return self
+
+    class DummyConnection:
+        def cursor(self) -> DummyCursor:
+            return DummyCursor()
+
+        def execute(self, *_args: object) -> DummyCursor:
+            return DummyCursor()
+
+    sync = ProductSync(
+        cast(Any, DummyConnection()),
+        cast(Any, object()),
+        Path("data"),
+        Path("artifact"),
+    )
+    reset_called = False
+
+    def _fail_reset(_comp_id: UUID) -> None:
+        nonlocal reset_called
+        reset_called = True
+
+    monkeypatch.setattr("football.product.sync_storage.acquire_locks", lambda *_a: None)
+    monkeypatch.setattr(sync, "_competition_id", lambda *_a: uuid4())
+    monkeypatch.setattr(sync, "_team_id", lambda *_a: uuid4())
+    monkeypatch.setattr(sync, "_reset_standings", _fail_reset)
+
+    # Partial response: only 1 row (rank 1), missing rank 2+.
+    rows = [
+        {
+            "league": {
+                "id": 39,
+                "season": 2026,
+                "country": "England",
+                "standings": [
+                    [
+                        {
+                            "rank": 1,
+                            "team": {"id": 42, "name": "Arsenal"},
+                            "points": 30,
+                            "goalsDiff": 15,
+                            "all": {
+                                "played": 12,
+                                "win": 9,
+                                "draw": 3,
+                                "lose": 0,
+                                "goals": {"for": 25, "against": 10},
+                            },
+                        }
+                    ]
+                ],
+            }
+        }
+    ]
+    assert sync._store_standings(rows, uuid4(), datetime(2026, 11, 20, 12, 0, tzinfo=UTC)) == 0
+    assert reset_called is False
+
+
+def test_has_fresh_standings_snapshot_triggers_pre_kickoff_refresh() -> None:
+    now = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
+
+    class FakeResult:
+        def __init__(self, row: Any) -> None:
+            self._row = row
+
+        def fetchone(self) -> Any:
+            return self._row
+
+    class FakeConnection:
+        def __init__(self, acquired: datetime, past_cooldown: bool, needs_refresh: bool) -> None:
+            self._acquired = acquired
+            self._past_cooldown = past_cooldown
+            self._needs_refresh = needs_refresh
+            self._calls = 0
+
+        def execute(self, *_args: object) -> FakeResult:
+            self._calls += 1
+            if self._calls == 1:
+                return FakeResult((self._acquired, self._past_cooldown))
+            return FakeResult((self._needs_refresh,))
+
+    # Within 30-min cooldown -> stays fresh even if match finished.
+    sync_cooldown = ProductSync(
+        cast(Any, FakeConnection(now - timedelta(minutes=10), False, True)),
+        cast(Any, object()),
+        Path("data"),
+        Path("artifact"),
+    )
+    assert sync_cooldown._has_fresh_standings_snapshot(39, 2026) is True
+
+    # Past 30-min cooldown, match finished since capture, upcoming kickoff in <6h -> refresh!
+    sync_refresh = ProductSync(
+        cast(Any, FakeConnection(now - timedelta(hours=2), True, True)),
+        cast(Any, object()),
+        Path("data"),
+        Path("artifact"),
+    )
+    assert sync_refresh._has_fresh_standings_snapshot(39, 2026) is False
+
+    # Past 30-min cooldown, no new finished match or no upcoming kickoff -> stays fresh.
+    sync_idle = ProductSync(
+        cast(Any, FakeConnection(now - timedelta(hours=2), True, False)),
+        cast(Any, object()),
+        Path("data"),
+        Path("artifact"),
+    )
+    assert sync_idle._has_fresh_standings_snapshot(39, 2026) is True
+
+
+@contextmanager
+def _db_connection() -> Iterator[psycopg.Connection[Any]]:
+    dsn = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if not dsn:
+        pytest.skip("TEST_DATABASE_URL / DATABASE_URL not set")
+    with psycopg.connect(dsn) as conn:
+        # Verify the historical snapshots migration is applied in this database.
+        has_table = conn.execute(
+            "SELECT to_regclass('football.product_standings_snapshots') IS NOT NULL"
+        ).fetchone()
+        if not has_table or not has_table[0]:
+            pytest.skip("product_standings_snapshots table not migrated in target DB")
+        try:
+            yield conn
+        finally:
+            conn.rollback()
+
+
+def _seed_league_and_teams(
+    conn: psycopg.Connection[Any],
+    *,
+    comp_type: str = "LEAGUE",
+    season: int = 2026,
+) -> tuple[UUID, UUID, UUID, UUID]:
+    comp_id = uuid4()
+    season_id = uuid4()
+    team_a = uuid4()
+    team_b = uuid4()
+    conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (comp_id,))
+    conn.execute(
+        """INSERT INTO football.seasons (id, competition_id)
+           VALUES (%s, %s)""",
+        (season_id, comp_id),
+    )
+    conn.execute(
+        """INSERT INTO football.product_competitions (
+               competition_id, name, country, continent, competition_type,
+               season_label, availability_status, source_roles, updated_at
+           ) VALUES (%s, %s, 'England', 'Europe', %s, %s,
+                     'NO_STANDINGS', '{}'::jsonb, now())""",
+        (comp_id, f"Snap Test {comp_id}", comp_type, str(season)),
+    )
+    for team_id, label in ((team_a, "Team A"), (team_b, "Team B")):
+        conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (team_id,))
+        conn.execute(
+            "INSERT INTO football.product_teams (team_id, name, updated_at) VALUES (%s, %s, now())",
+            (team_id, f"{label} {team_id}"),
+        )
+    return comp_id, season_id, team_a, team_b
+
+
+def test_persist_standings_snapshot_is_idempotent_and_immutable_in_db() -> None:
+    with _db_connection() as conn:
+        comp_id, _season_id, team_a, team_b = _seed_league_and_teams(conn)
+        captured_at = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+        provider_updated = datetime(2026, 11, 20, 11, 45, tzinfo=UTC)
+        table = validate_standing_table(
+            "",
+            "",
+            [_row(team_a, 1, updated=provider_updated), _row(team_b, 2)],
+            season_label="2026",
+        )
+        assert table is not None
+
+        snap1 = persist_standings_snapshot(
+            conn, comp_id, "2026", table, "api_football", captured_at
+        )
+        assert snap1 is not None
+
+        # Exact duplicate returns the same snapshot_id.
+        snap_dup = persist_standings_snapshot(
+            conn, comp_id, "2026", table, "api_football", captured_at
+        )
+        assert snap_dup == snap1
+
+        # Burst retry within 6h with identical content returns the same snapshot_id.
+        snap_burst = persist_standings_snapshot(
+            conn,
+            comp_id,
+            "2026",
+            table,
+            "api_football",
+            captured_at + timedelta(minutes=20),
+        )
+        assert snap_burst == snap1
+
+        # Capture > 6h later creates a distinct snapshot even if content matches.
+        snap_later = persist_standings_snapshot(
+            conn,
+            comp_id,
+            "2026",
+            table,
+            "api_football",
+            captured_at + timedelta(hours=7),
+        )
+        assert snap_later is not None and snap_later != snap1
+
+        # Immutability trigger blocks updates to COMPLETE snapshots.
+        with pytest.raises(RaiseException, match="immutable"), conn.transaction():
+            conn.execute(
+                "UPDATE football.product_standings_snapshots "
+                "SET team_count = 99 WHERE snapshot_id = %s",
+                (snap1,),
+            )
+
+
+def test_backfill_standings_from_source_snapshots_in_db(tmp_path: Path) -> None:
+    with _db_connection() as conn:
+        comp_id, _season_id, team_a, team_b = _seed_league_and_teams(conn)
+        conn.execute(
+            """INSERT INTO football.providers (id, code, name, source_type)
+               VALUES (%s, 'api_football', 'API-Football', 'manual')
+               ON CONFLICT (code) DO NOTHING""",
+            (uuid4(),),
+        )
+        prov_row = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'api_football'"
+        ).fetchone()
+        assert prov_row is not None
+        provider_id = prov_row[0]
+
+        ext_comp_id = 990000 + (comp_id.int % 100000)
+        ext_team_a = 880000 + (team_a.int % 100000)
+        ext_team_b = 770000 + (team_b.int % 100000)
+        src_snap_id = uuid4()
+        acquired_at = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)
+        rel_path = f"raw/standings-{ext_comp_id}-2026.json"
+        payload = {
+            "response": [
+                {
+                    "league": {
+                        "id": ext_comp_id,
+                        "season": 2026,
+                        "standings": [
+                            [
+                                {
+                                    "rank": 1,
+                                    "team": {"id": ext_team_a},
+                                    "points": 12,
+                                    "goalsDiff": 5,
+                                    "update": "2026-11-18T09:30:00+00:00",
+                                    "all": {
+                                        "played": 4,
+                                        "win": 4,
+                                        "draw": 0,
+                                        "lose": 0,
+                                        "goals": {"for": 8, "against": 3},
+                                    },
+                                },
+                                {
+                                    "rank": 2,
+                                    "team": {"id": ext_team_b},
+                                    "points": 6,
+                                    "goalsDiff": -1,
+                                    "update": "2026-11-18T09:30:00+00:00",
+                                    "all": {
+                                        "played": 4,
+                                        "win": 2,
+                                        "draw": 0,
+                                        "lose": 2,
+                                        "goals": {"for": 4, "against": 5},
+                                    },
+                                },
+                            ]
+                        ],
+                    }
+                }
+            ]
+        }
+        (tmp_path / "raw").mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel_path).write_text(json.dumps(payload), encoding="utf-8")
+
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (%s, %s, %s, 'rev-1', %s, %s, repeat('a', 64), 'validated')""",
+            (src_snap_id, provider_id, f"standings-{ext_comp_id}-2026", acquired_at, rel_path),
+        )
+        conn.execute(
+            """INSERT INTO football.source_resources (
+                   source_snapshot_id, provider_path, sha256, size_bytes, media_type,
+                   parse_status, validation_status, acquired_at
+               ) VALUES (
+                   %s, %s, repeat('b', 64), 100, 'application/json',
+                   'parsed', 'valid', %s
+               )""",
+            (src_snap_id, rel_path, acquired_at),
+        )
+        conn.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id,
+                   mapping_method, mapping_confidence,
+                   first_seen_at, last_seen_at, source_snapshot_id
+               ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+            (comp_id, provider_id, str(ext_comp_id), acquired_at, acquired_at, src_snap_id),
+        )
+        for tid, ext_tid in ((team_a, ext_team_a), (team_b, ext_team_b)):
+            conn.execute(
+                """INSERT INTO football.team_provider_mappings (
+                       team_id, provider_id, provider_team_id,
+                       mapping_method, mapping_confidence,
+                       first_seen_at, last_seen_at, source_snapshot_id
+                   ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+                (tid, provider_id, str(ext_tid), acquired_at, acquired_at, src_snap_id),
+            )
+
+        summary = backfill_standings_from_source_snapshots(conn, tmp_path)
+        assert summary["tables_persisted"] >= 1
+        row = conn.execute(
+            """SELECT source_kind, team_count, captured_at
+               FROM football.product_standings_snapshots
+               WHERE source_snapshot_id = %s AND competition_id = %s""",
+            (src_snap_id, comp_id),
+        ).fetchone()
+        assert row == ("PROVIDER_OBSERVED", 2, acquired_at)
+
+
+def test_reconstruct_historical_standings_snapshot_gate_in_db() -> None:
+    from psycopg.errors import InsufficientPrivilege
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        try:
+            with conn.transaction():
+                admit_provider(conn, "api_football")
+        except InsufficientPrivilege:
+            pytest.skip("requires superuser/admitted provider in target DB")
+        comp_id, season_id, team_a, team_b = _seed_league_and_teams(conn)
+        prov_row = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'api_football'"
+        ).fetchone()
+        assert prov_row is not None
+        src_snap_id = uuid4()
+        kickoff = datetime(2026, 11, 10, 15, 0, tzinfo=UTC)
+        cutoff = datetime.now(UTC) + timedelta(days=1)
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (%s, %s, %s, 'rev-1', %s, 'raw/hist.json', repeat('c', 64), 'validated')""",
+            (src_snap_id, prov_row[0], f"history-{comp_id}", kickoff),
+        )
+        fixture_id = uuid4()
+        conn.execute(
+            "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+            (fixture_id, comp_id, season_id),
+        )
+        with fixture_attribution(conn, src_snap_id):
+            conn.execute(
+                """INSERT INTO football.product_fixtures (
+                       fixture_id, competition_id, home_team_id, away_team_id,
+                       kickoff_at, status, home_score, away_score,
+                       result_score_basis, forecast_availability, updated_at, identity_status
+                   ) VALUES (
+                       %s, %s, %s, %s, %s, 'FINISHED', 2, 0,
+                       'REGULATION_90', 'NOT_ENOUGH_HISTORY', %s, 'VERIFIED'
+                   )""",
+                (fixture_id, comp_id, team_a, team_b, kickoff, kickoff + timedelta(hours=2)),
+            )
+        conn.execute(
+            """INSERT INTO football.product_team_match_history (
+                   fixture_id, competition_id, home_team_id, away_team_id,
+                   kickoff_at, home_goals, away_goals, source_provider_code,
+                   source_snapshot_id
+               ) VALUES (%s, %s, %s, %s, %s, 2, 0, 'api_football', %s)""",
+            (
+                fixture_id,
+                comp_id,
+                team_a,
+                team_b,
+                kickoff,
+                src_snap_id,
+            ),
+        )
+        conn.execute(
+            """INSERT INTO football.product_match_history_decisions (
+                   fixture_id, competition_id, home_team_id, away_team_id,
+                   kickoff_at, home_goals, away_goals, source_provider_code,
+                   source_snapshot_id, source_kickoff_precision, eligible, reason,
+                   source_known_at, decided_at
+               ) VALUES (
+                   %s, %s, %s, %s, %s, 2, 0, 'api_football',
+                   %s, 'EXACT', true, 'test_verified', %s, %s
+               )""",
+            (fixture_id, comp_id, team_a, team_b, kickoff, src_snap_id, kickoff, kickoff),
+        )
+
+        # Disabled without explicit opt-in.
+        assert (
+            reconstruct_historical_standings_snapshot(
+                conn, comp_id, season_id, "2026", cutoff, allow_standard_points_rules=False
+            )
+            is None
+        )
+
+        # Enabled when all pre-cutoff fixtures are cleanly finished.
+        reconstructed = reconstruct_historical_standings_snapshot(
+            conn, comp_id, season_id, "2026", cutoff, allow_standard_points_rules=True
+        )
+        assert reconstructed is not None
+        meta = conn.execute(
+            """SELECT source_kind, source_provider_code, team_count
+               FROM football.product_standings_snapshots
+               WHERE snapshot_id = %s""",
+            (reconstructed,),
+        ).fetchone()
+        assert meta == ("RECONSTRUCTED", "matchforge_results", 2)
+
+        # Add an unresolved pre-cutoff fixture -> reconstruction is refused.
+        unresolved_id = uuid4()
+        conn.execute(
+            "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+            (unresolved_id, comp_id, season_id),
+        )
+        with fixture_attribution(conn, src_snap_id):
+            conn.execute(
+                """INSERT INTO football.product_fixtures (
+                       fixture_id, competition_id, home_team_id, away_team_id,
+                       kickoff_at, status, forecast_availability, updated_at, identity_status
+                   ) VALUES (
+                       %s, %s, %s, %s, %s, 'SCHEDULED', 'NOT_ENOUGH_HISTORY', now(), 'VERIFIED'
+                   )""",
+                (unresolved_id, comp_id, team_b, team_a, kickoff + timedelta(days=2)),
+            )
+        assert (
+            reconstruct_historical_standings_snapshot(
+                conn, comp_id, season_id, "2026", cutoff + timedelta(days=1),
+                allow_standard_points_rules=True,
+            )
+            is None
+        )

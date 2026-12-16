@@ -9,9 +9,11 @@ import (
 )
 
 const (
-	standingScopeLeague      = "LEAGUE"
-	standingScopeLeaguePhase = "LEAGUE_PHASE"
-	standingScopeGroup       = "GROUP"
+	standingScopeLeague        = "LEAGUE"
+	standingScopeLeaguePhase   = "LEAGUE_PHASE"
+	standingScopeGroup         = "GROUP"
+	standingSourceKindObserved = "PROVIDER_OBSERVED"
+	standingMaxSnapshotAge     = 14 * 24 * time.Hour
 )
 
 var (
@@ -68,11 +70,11 @@ func classifyFixtureStandingScope(
 	return false, "", "", ""
 }
 
-func seasonMatches(competitionSeason, standingSeason string) bool {
+func seasonMatchesStrict(competitionSeason, standingSeason string) bool {
 	comp := strings.TrimSpace(strings.ToLower(competitionSeason))
 	stand := strings.TrimSpace(strings.ToLower(standingSeason))
 	if comp == "" || stand == "" {
-		return true
+		return false
 	}
 	if comp == stand {
 		return true
@@ -88,14 +90,52 @@ func seasonMatches(competitionSeason, standingSeason string) bool {
 	return false
 }
 
-func standingEligibleForFixture(fixture Fixture, updatedAt time.Time) bool {
-	switch fixture.Status {
-	case "FINISHED", "AWARDED", "CANCELLED", "ABANDONED":
-		// Historical fixtures only display a snapshot recorded strictly before kickoff.
-		return updatedAt.Before(fixture.KickoffAt)
-	default:
+func seasonMatches(competitionSeason, standingSeason string) bool {
+	comp := strings.TrimSpace(strings.ToLower(competitionSeason))
+	stand := strings.TrimSpace(strings.ToLower(standingSeason))
+	if stand == "" {
 		return true
 	}
+	if comp == "" {
+		return false
+	}
+	return seasonMatchesStrict(comp, stand)
+}
+
+func stageMatchesScope(scope, snapshotStage, groupKey string) bool {
+	normStage := strings.ToUpper(strings.TrimSpace(snapshotStage))
+	switch scope {
+	case standingScopeLeague:
+		return (normStage == "" || normStage == standingScopeLeague) && groupKey == ""
+	case standingScopeLeaguePhase:
+		return normStage == standingScopeLeaguePhase && groupKey == ""
+	case standingScopeGroup:
+		return normStage == standingScopeGroup || groupKey != ""
+	default:
+		return false
+	}
+}
+
+func standingReferenceTime(fixture Fixture, now time.Time) time.Time {
+	if (fixture.Status == "SCHEDULED" || fixture.Status == "POSTPONED") && fixture.KickoffAt.After(now) {
+		return now
+	}
+	return fixture.KickoffAt
+}
+
+func standingSnapshotEligible(fixture Fixture, capturedAt, now time.Time) bool {
+	if !capturedAt.Before(fixture.KickoffAt) {
+		return false
+	}
+	refTime := standingReferenceTime(fixture, now)
+	if capturedAt.After(refTime) {
+		return false
+	}
+	return refTime.Sub(capturedAt) <= standingMaxSnapshotAge
+}
+
+func standingAtKickoffStatus(status string) bool {
+	return status != "SCHEDULED" && status != "POSTPONED"
 }
 
 func ordinalPosition(n int) string {
@@ -118,19 +158,74 @@ func ordinalPosition(n int) string {
 	}
 }
 
-func standingLabel(position int, scope, groupDisplay string) string {
+func standingLabel(position int, scope, groupDisplay string, atKickoff bool) string {
 	ord := ordinalPosition(position)
+	var base string
 	switch scope {
 	case standingScopeLeaguePhase:
-		return fmt.Sprintf("%s in league phase standings", ord)
+		base = fmt.Sprintf("%s in league phase standings", ord)
 	case standingScopeGroup:
 		if groupDisplay != "" {
-			return fmt.Sprintf("%s in %s standings", ord, groupDisplay)
+			base = fmt.Sprintf("%s in %s standings", ord, groupDisplay)
+		} else {
+			base = fmt.Sprintf("%s in group standings", ord)
 		}
-		return fmt.Sprintf("%s in group standings", ord)
 	default:
-		return fmt.Sprintf("%s in league standings", ord)
+		base = fmt.Sprintf("%s in league standings", ord)
 	}
+	if atKickoff {
+		return base + " at kickoff"
+	}
+	return base
+}
+
+type standingSnapshot struct {
+	snapshotID string
+	compID     string
+	season     string
+	stage      string
+	groupKey   string
+	capturedAt time.Time
+	positions  map[string]int
+	ambiguous  map[string]bool
+}
+
+func newStandingSnapshot(
+	snapshotID, compID, season, stage, groupKey string,
+	capturedAt time.Time,
+) *standingSnapshot {
+	return &standingSnapshot{
+		snapshotID: snapshotID,
+		compID:     compID,
+		season:     season,
+		stage:      stage,
+		groupKey:   groupKey,
+		capturedAt: capturedAt,
+		positions:  make(map[string]int),
+		ambiguous:  make(map[string]bool),
+	}
+}
+
+func (s *standingSnapshot) addEntry(teamID string, position int) {
+	if s.ambiguous[teamID] {
+		return
+	}
+	if existing, ok := s.positions[teamID]; ok {
+		if existing != position {
+			s.ambiguous[teamID] = true
+			delete(s.positions, teamID)
+		}
+		return
+	}
+	s.positions[teamID] = position
+}
+
+func (s *standingSnapshot) positionFor(teamID string) (int, bool) {
+	if s.ambiguous[teamID] {
+		return 0, false
+	}
+	pos, ok := s.positions[teamID]
+	return pos, ok
 }
 
 type standingEntry struct {
@@ -178,8 +273,9 @@ func (idx *standingTableIndex) add(compID, teamID string, entry standingEntry) {
 }
 
 func (idx *standingTableIndex) lookup(
-	compID, groupKey, teamID, compSeason string,
+	compID, scope, groupKey, teamID, compSeason string,
 	fixture Fixture,
+	now time.Time,
 ) *standingEntry {
 	table := idx.entries[compID][groupKey]
 	if len(table) < 2 {
@@ -189,15 +285,18 @@ func (idx *standingTableIndex) lookup(
 	if entry == nil {
 		return nil
 	}
-	if !seasonMatches(compSeason, entry.season) || !standingEligibleForFixture(fixture, entry.updatedAt) {
+	if !stageMatchesScope(scope, entry.stage, entry.groupKey) ||
+		!seasonMatches(compSeason, entry.season) ||
+		!standingSnapshotEligible(fixture, entry.updatedAt, now) {
 		return nil
 	}
 	return entry
 }
 
 func (idx *standingTableIndex) resolveSharedGroup(
-	compID, homeID, awayID, compSeason string,
+	compID, scope, homeID, awayID, compSeason string,
 	fixture Fixture,
+	now time.Time,
 ) (groupKey string, homeEntry *standingEntry, awayEntry *standingEntry) {
 	groups := idx.entries[compID]
 	matchedKey := ""
@@ -206,8 +305,8 @@ func (idx *standingTableIndex) resolveSharedGroup(
 		if key == "" || len(table) < 2 {
 			continue
 		}
-		home := idx.lookup(compID, key, homeID, compSeason, fixture)
-		away := idx.lookup(compID, key, awayID, compSeason, fixture)
+		home := idx.lookup(compID, scope, key, homeID, compSeason, fixture, now)
+		away := idx.lookup(compID, scope, key, awayID, compSeason, fixture, now)
 		if home == nil || away == nil {
 			continue
 		}
@@ -228,30 +327,270 @@ func formatGroupDisplay(groupKey string) string {
 	return groupKey
 }
 
+func resolveTeamPositionFromSnapshots(snapshots []*standingSnapshot, teamID string) int {
+	resolved := 0
+	for _, snap := range snapshots {
+		pos, ok := snap.positionFor(teamID)
+		if !ok {
+			return 0
+		}
+		if resolved == 0 {
+			resolved = pos
+		} else if resolved != pos {
+			return 0
+		}
+	}
+	return resolved
+}
+
+func latestEligibleSnapshots(
+	snapshots []*standingSnapshot,
+	scope, groupKey, compSeason string,
+	fixture Fixture,
+	now time.Time,
+) []*standingSnapshot {
+	var latest []*standingSnapshot
+	var latestTime time.Time
+	for _, snap := range snapshots {
+		if snap.groupKey != groupKey ||
+			!stageMatchesScope(scope, snap.stage, snap.groupKey) ||
+			!seasonMatchesStrict(compSeason, snap.season) ||
+			!standingSnapshotEligible(fixture, snap.capturedAt, now) {
+			continue
+		}
+		if len(latest) == 0 || snap.capturedAt.After(latestTime) {
+			latest = []*standingSnapshot{snap}
+			latestTime = snap.capturedAt
+		} else if snap.capturedAt.Equal(latestTime) {
+			latest = append(latest, snap)
+		}
+	}
+	return latest
+}
+
+func resolveFromSnapshots(
+	snapshots []*standingSnapshot,
+	scope, groupKey, compSeason string,
+	fixture Fixture,
+	now time.Time,
+) (resolvedGroupKey string, homePos int, awayPos int) {
+	if scope == standingScopeGroup && groupKey == "" {
+		groupKeys := make(map[string]struct{})
+		for _, snap := range snapshots {
+			if snap.groupKey != "" {
+				groupKeys[snap.groupKey] = struct{}{}
+			}
+		}
+		matchedKey := ""
+		matchedHome := 0
+		matchedAway := 0
+		for candidateKey := range groupKeys {
+			latest := latestEligibleSnapshots(snapshots, scope, candidateKey, compSeason, fixture, now)
+			if len(latest) == 0 {
+				continue
+			}
+			h := resolveTeamPositionFromSnapshots(latest, fixture.Home.ID)
+			a := resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+			if h == 0 || a == 0 {
+				continue
+			}
+			if matchedKey != "" {
+				return "", 0, 0
+			}
+			matchedKey = candidateKey
+			matchedHome = h
+			matchedAway = a
+		}
+		return matchedKey, matchedHome, matchedAway
+	}
+
+	latest := latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)
+	if len(latest) == 0 {
+		return groupKey, 0, 0
+	}
+	return groupKey,
+		resolveTeamPositionFromSnapshots(latest, fixture.Home.ID),
+		resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+}
+
 func (store *PostgresProductStore) attachFixtureStandings(
 	ctx context.Context,
 	querier productQuerier,
 	groups []FixtureGroup,
 ) error {
+	now := time.Now().UTC()
 	compIDs := make([]string, 0)
 	seen := make(map[string]struct{})
+	var minWindowStart, maxKickoff time.Time
+	hasWindow := false
+
 	for _, group := range groups {
+		compEligible := false
 		for _, fixture := range group.Fixtures {
 			eligible, _, _, _ := classifyFixtureStandingScope(group.Competition, fixture.Round)
 			if !eligible {
 				continue
 			}
+			compEligible = true
+			windowStart := standingReferenceTime(fixture, now).Add(-standingMaxSnapshotAge)
+			if !hasWindow || windowStart.Before(minWindowStart) {
+				minWindowStart = windowStart
+			}
+			if !hasWindow || fixture.KickoffAt.After(maxKickoff) {
+				maxKickoff = fixture.KickoffAt
+			}
+			hasWindow = true
+		}
+		if compEligible {
 			if _, ok := seen[group.Competition.ID]; !ok {
 				seen[group.Competition.ID] = struct{}{}
 				compIDs = append(compIDs, group.Competition.ID)
 			}
-			break
 		}
 	}
-	if len(compIDs) == 0 {
+	if len(compIDs) == 0 || !hasWindow {
 		return nil
 	}
 
+	snapshotsByComp, err := loadObservedStandingsSnapshots(
+		ctx, querier, compIDs, minWindowStart, maxKickoff,
+	)
+	if err != nil {
+		return err
+	}
+
+	legacyIndex, err := loadLegacyStandingsFallback(ctx, querier, compIDs)
+	if err != nil {
+		return err
+	}
+
+	for gi := range groups {
+		comp := groups[gi].Competition
+		compSnapshots := snapshotsByComp[comp.ID]
+		for fi := range groups[gi].Fixtures {
+			fix := &groups[gi].Fixtures[fi]
+			eligible, scope, groupKey, groupDisplay := classifyFixtureStandingScope(comp, fix.Round)
+			if !eligible {
+				continue
+			}
+
+			var homePos, awayPos int
+			if len(compSnapshots) > 0 {
+				var resolvedKey string
+				resolvedKey, homePos, awayPos = resolveFromSnapshots(
+					compSnapshots, scope, groupKey, comp.Season, *fix, now,
+				)
+				if scope == standingScopeGroup && groupKey == "" && resolvedKey != "" {
+					groupDisplay = formatGroupDisplay(resolvedKey)
+				}
+			} else {
+				var homeEntry, awayEntry *standingEntry
+				if scope == standingScopeGroup && groupKey == "" {
+					var sharedKey string
+					sharedKey, homeEntry, awayEntry = legacyIndex.resolveSharedGroup(
+						comp.ID, scope, fix.Home.ID, fix.Away.ID, comp.Season, *fix, now,
+					)
+					if sharedKey != "" {
+						groupDisplay = formatGroupDisplay(sharedKey)
+					}
+				} else {
+					homeEntry = legacyIndex.lookup(comp.ID, scope, groupKey, fix.Home.ID, comp.Season, *fix, now)
+					awayEntry = legacyIndex.lookup(comp.ID, scope, groupKey, fix.Away.ID, comp.Season, *fix, now)
+				}
+				if homeEntry != nil {
+					homePos = homeEntry.position
+				}
+				if awayEntry != nil {
+					awayPos = awayEntry.position
+				}
+			}
+
+			atKickoff := standingAtKickoffStatus(fix.Status)
+			if homePos > 0 {
+				fix.Home.Standing = &TeamStanding{
+					Position: homePos,
+					Label:    standingLabel(homePos, scope, groupDisplay, atKickoff),
+					Scope:    scope,
+					Group:    groupDisplay,
+				}
+			}
+			if awayPos > 0 {
+				fix.Away.Standing = &TeamStanding{
+					Position: awayPos,
+					Label:    standingLabel(awayPos, scope, groupDisplay, atKickoff),
+					Scope:    scope,
+					Group:    groupDisplay,
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func loadObservedStandingsSnapshots(
+	ctx context.Context,
+	querier productQuerier,
+	compIDs []string,
+	minWindowStart, maxKickoff time.Time,
+) (map[string][]*standingSnapshot, error) {
+	rows, err := querier.Query(ctx, `
+		SELECT s.snapshot_id::text,
+		       s.competition_id::text,
+		       s.season_label,
+		       s.stage,
+		       s.group_name,
+		       s.captured_at,
+		       football.product_team_merge_at(e.team_id, statement_timestamp())::text,
+		       e.position
+		FROM football.product_standings_snapshots s
+		JOIN football.product_standings_snapshot_entries e
+		  ON e.snapshot_id = s.snapshot_id
+		WHERE s.competition_id = ANY($1::uuid[])
+		  AND s.source_kind = $2
+		  AND s.validation_status = 'COMPLETE'
+		  AND s.source_provider_code <> $3
+		  AND s.team_count >= 2
+		  AND s.captured_at >= $4
+		  AND s.captured_at < $5
+		  AND e.position > 0
+	`, compIDs, standingSourceKindObserved, calculatedStandingsProvider, minWindowStart, maxKickoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	bySnapshotID := make(map[string]*standingSnapshot)
+	byComp := make(map[string][]*standingSnapshot)
+	for rows.Next() {
+		var snapshotID, compID, seasonLabel, stage, groupName, teamID string
+		var capturedAt time.Time
+		var position int
+		if err := rows.Scan(
+			&snapshotID, &compID, &seasonLabel, &stage, &groupName, &capturedAt, &teamID, &position,
+		); err != nil {
+			return nil, err
+		}
+		snap, exists := bySnapshotID[snapshotID]
+		if !exists {
+			snap = newStandingSnapshot(
+				snapshotID, compID, seasonLabel, stage, normalizeStandingLabel(groupName), capturedAt,
+			)
+			bySnapshotID[snapshotID] = snap
+			byComp[compID] = append(byComp[compID], snap)
+		}
+		snap.addEntry(teamID, position)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return byComp, nil
+}
+
+func loadLegacyStandingsFallback(
+	ctx context.Context,
+	querier productQuerier,
+	compIDs []string,
+) (*standingTableIndex, error) {
 	rows, err := querier.Query(ctx, `
 		SELECT s.competition_id::text,
 		       football.product_team_merge_at(s.team_id, statement_timestamp())::text,
@@ -260,9 +599,16 @@ func (store *PostgresProductStore) attachFixtureStandings(
 		WHERE s.competition_id = ANY($1::uuid[])
 		  AND s.source_provider_code <> $2
 		  AND s.position > 0
-	`, compIDs, calculatedStandingsProvider)
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM football.product_standings_snapshots snap
+		      WHERE snap.competition_id = s.competition_id
+		        AND snap.source_kind = $3
+		        AND snap.validation_status = 'COMPLETE'
+		  )
+	`, compIDs, calculatedStandingsProvider, standingSourceKindObserved)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -272,7 +618,7 @@ func (store *PostgresProductStore) attachFixtureStandings(
 		var position int
 		var updatedAt time.Time
 		if err := rows.Scan(&compID, &teamID, &position, &stage, &groupName, &seasonLabel, &updatedAt); err != nil {
-			return err
+			return nil, err
 		}
 		index.add(compID, teamID, standingEntry{
 			position:  position,
@@ -283,47 +629,7 @@ func (store *PostgresProductStore) attachFixtureStandings(
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-
-	for gi := range groups {
-		comp := groups[gi].Competition
-		for fi := range groups[gi].Fixtures {
-			fix := &groups[gi].Fixtures[fi]
-			eligible, scope, groupKey, groupDisplay := classifyFixtureStandingScope(comp, fix.Round)
-			if !eligible {
-				continue
-			}
-			var homeEntry, awayEntry *standingEntry
-			if scope == standingScopeGroup && groupKey == "" {
-				var sharedKey string
-				sharedKey, homeEntry, awayEntry = index.resolveSharedGroup(
-					comp.ID, fix.Home.ID, fix.Away.ID, comp.Season, *fix,
-				)
-				if sharedKey != "" {
-					groupDisplay = formatGroupDisplay(sharedKey)
-				}
-			} else {
-				homeEntry = index.lookup(comp.ID, groupKey, fix.Home.ID, comp.Season, *fix)
-				awayEntry = index.lookup(comp.ID, groupKey, fix.Away.ID, comp.Season, *fix)
-			}
-			if homeEntry != nil {
-				fix.Home.Standing = &TeamStanding{
-					Position: homeEntry.position,
-					Label:    standingLabel(homeEntry.position, scope, groupDisplay),
-					Scope:    scope,
-					Group:    groupDisplay,
-				}
-			}
-			if awayEntry != nil {
-				fix.Away.Standing = &TeamStanding{
-					Position: awayEntry.position,
-					Label:    standingLabel(awayEntry.position, scope, groupDisplay),
-					Scope:    scope,
-					Group:    groupDisplay,
-				}
-			}
-		}
-	}
-	return nil
+	return index, nil
 }
