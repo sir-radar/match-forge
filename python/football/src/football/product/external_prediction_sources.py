@@ -785,6 +785,7 @@ def _collect_pages(
             "freesupertips_eu",
             "soccervital",
             "predictz",
+            "statarea",
             "eaglepredict",
         },
     )
@@ -949,6 +950,20 @@ def _relative_page(
 
 _R2BET_PICKS = "https://r2bet.com/index.php/best_football_prediction"
 
+def _statarea_page_url(target: date, today: date) -> str:
+    from football.product.external_prediction_statarea import statarea_page_url
+
+    return statarea_page_url(target, today)
+
+
+def _parse_statarea_page(
+    html: str, prediction_date: date, source_page: str, rejected: Counter[str]
+) -> tuple[ImportedPrediction, ...]:
+    from football.product.external_prediction_statarea import parse_statarea
+
+    return parse_statarea(html, prediction_date, source_page, rejected)
+
+
 def _eaglepredict_page_url(target: date, today: date) -> str | None:
     from football.product.external_prediction_eaglepredict import eaglepredict_page_url
 
@@ -1026,6 +1041,7 @@ _ADAPTERS = (
     ),
     SourceAdapter("soccervital", soccervital_page_url, parse_soccervital),
     SourceAdapter("predictz", predictz_page_url, parse_predictz),
+    SourceAdapter("statarea", _statarea_page_url, _parse_statarea_page),
     SourceAdapter("eaglepredict", _eaglepredict_page_url, _parse_eaglepredict_page),
 )
 _KNOWN_SOURCES = frozenset(adapter.source_code for adapter in _ADAPTERS) | {"forebet"}

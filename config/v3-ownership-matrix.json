@@ -267,6 +267,16 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "club_strength_observations": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "club_strength_sync_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
     "competition_fixture_moves": {
       "direct_writes": false,
       "domain": "identity",
