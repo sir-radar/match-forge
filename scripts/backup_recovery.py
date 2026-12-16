@@ -417,6 +417,18 @@ def capture_recovery(
         "application.tar": digest_file(output / "application.tar"),
         "recovery-files.json": digest_file(output / "recovery-files.json"),
     }
+    report["components"] = {
+        name: {
+            "bytes": (output / name).stat().st_size,
+            "sha256": digest,
+        }
+        for name, digest in report["checksums"].items()
+    }
+    report["components"]["registered_files"] = {
+        "count": len(report["files"]["files"]),
+        "bytes": report["files"]["logical_bytes"],
+    }
+    report["verification_status"] = "PENDING"
     report["stage_timings"] = timings
     report["duration_seconds"] = time.monotonic() - started
     if report["files"]["status"] == "COMPLETE":

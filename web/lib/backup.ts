@@ -98,7 +98,7 @@ const SCOPE_LABELS: Record<BackupScope, string> = {
 };
 export const backupScopeLabel = (scope: BackupScope | null | undefined) => scope ? SCOPE_LABELS[scope] : "Not recorded";
 export const STATE_LABELS: Record<BackupState, string> = {
-  QUEUED: "Preparing", RUNNING: "Running", PAUSING: "Pausing", PAUSED: "Paused", CANCELLING: "Cancelling",
+  QUEUED: "Queued", RUNNING: "Running", PAUSING: "Pausing", PAUSED: "Paused", CANCELLING: "Cancelling",
   CANCELLED: "Cancelled", FAILED: "Failed", COMPLETED: "Completed",
 };
 export const STAGE_LABELS: Record<BackupStage, string> = {

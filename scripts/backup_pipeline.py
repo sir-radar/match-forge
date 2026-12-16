@@ -357,11 +357,14 @@ class Pipeline:
             "excluded_dependencies": len(plan.get("excluded", [])) if plan else 0,
             "status": status,
             "verified": True,
+            "verification_status": "VERIFIED",
             "full_recovery": plan is None,
             "unavailable_dependencies": len(plan["unavailable"]) if plan else 0,
             "verified_at": datetime.now(UTC).isoformat(),
             "captured_at": captured["captured_at"],
+            "snapshot_lsn": captured.get("snapshot_lsn"),
             "postgres_version": captured["postgres_version"],
+            "components": captured.get("components"),
             "capture_evidence": {
                 "database": captured["database_identity"],
                 "manifest_sha256": sizes["manifest_sha256"],
@@ -513,17 +516,30 @@ def apply_retention(config: BackupConfig, job: JobControl) -> None:
 def forget_expired(config: BackupConfig, connection: psycopg.Connection[Any]) -> int:
     """Delete every expired snapshot still present, including any an earlier run missed."""
     restic, _ = destination(config)
-    present = {item["id"] for item in json.loads(restic.run("snapshots", "--json"))}
+    snapshots = json.loads(restic.run("snapshots", "--json"))
+    present = {item["id"] for item in snapshots}
+    latest_verified_row = connection.execute(
+        "SELECT snapshot_id FROM football.backup_jobs "
+        "WHERE state = 'COMPLETED' AND expired_at IS NULL AND repository_id = %s "
+        "ORDER BY finished_at DESC LIMIT 1",
+        (config.repository_id,),
+    ).fetchone()
+    protected_ids = (
+        {latest_verified_row[0]} if latest_verified_row and latest_verified_row[0] else set()
+    )
     expired = sorted(
-        present
-        & {
-            row[0]
-            for row in connection.execute(
-                "SELECT snapshot_id FROM football.backup_jobs "
-                "WHERE expired_at IS NOT NULL AND repository_id = %s",
-                (config.repository_id,),
-            )
-        }
+        (
+            present
+            & {
+                row[0]
+                for row in connection.execute(
+                    "SELECT snapshot_id FROM football.backup_jobs "
+                    "WHERE expired_at IS NOT NULL AND NOT protected AND repository_id = %s",
+                    (config.repository_id,),
+                )
+            }
+        )
+        - protected_ids
     )
     if expired:
         restic.run("forget", *expired)
