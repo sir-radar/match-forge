@@ -19,6 +19,7 @@ from football.forecasting.evaluation import (
     evaluate_match_results,
 )
 from football.forecasting.execution import Sprint2RawForecastV1
+from football.forecasting.metrics import binary_ece, match_outcome
 
 CalibrationStatus = Literal["AVAILABLE", "INSUFFICIENT_HISTORY", "INSUFFICIENT_EVENTS"]
 CalibrationMethod = Literal["multiclass_vector", "platt", "isotonic"]
@@ -488,7 +489,7 @@ def _binary_metric_values(
             / count
         )
         brier = sum((probability - target) ** 2 for probability, target in samples) / count
-        return log_loss, brier, _binary_ece(samples)
+        return log_loss, brier, binary_ece(samples)
 
     return values("MODEL_RAW"), values("MODEL_CALIBRATED")
 
@@ -579,22 +580,6 @@ def _fixed_bins(
     return tuple(results)
 
 
-def _binary_ece(samples: tuple[tuple[float, int], ...]) -> float:
-    grouped: list[list[tuple[float, int]]] = [[] for _ in range(10)]
-    for probability, target in samples:
-        grouped[min(int(probability * 10), 9)].append((probability, target))
-    return sum(
-        len(values)
-        / len(samples)
-        * abs(
-            sum(probability for probability, _target in values) / len(values)
-            - sum(target for _probability, target in values) / len(values)
-        )
-        for values in grouped
-        if values
-    )
-
-
 def _wilson(events: int, count: int) -> tuple[float, float]:
     observed = events / count
     denominator = 1.0 + (_Z_95**2 / count)
@@ -638,11 +623,7 @@ def _binary_outcome(
 
 
 def _match_outcome(outcome: EvaluationMatchOutcomeV1) -> MatchOutcome:
-    if outcome.home_score > outcome.away_score:
-        return "HOME"
-    if outcome.home_score < outcome.away_score:
-        return "AWAY"
-    return "DRAW"
+    return match_outcome(outcome.home_score, outcome.away_score)
 
 
 def _match_outcome_text(value: str) -> MatchOutcome:

@@ -12,6 +12,7 @@ from football.forecasting.evidence import (
     Sprint2EvaluationEvidenceManifestV1,
 )
 from football.forecasting.execution import Sprint2ExecutionResultV1, Sprint2RawForecastV1
+from football.forecasting.metrics import binary_ece, match_outcome_index
 from football.forecasting.uncertainty import (
     MetricDeltaIntervalV1,
     Sprint2BootstrapResultV1,
@@ -592,11 +593,11 @@ def _result_calibration(
     class_samples: list[list[tuple[float, int]]] = [[], [], []]
     for forecast in forecasts:
         outcome = outcomes[forecast.context.match_id]
-        outcome_index = _outcome_index(outcome)
+        outcome_index = match_outcome_index(outcome.home_score, outcome.away_score)
         result = forecast.elo_result if model == "elo" else forecast.dixon_coles_result
         for index, probability in enumerate((result.home, result.draw, result.away)):
             class_samples[index].append((probability, int(index == outcome_index)))
-    values = tuple(_ece(tuple(samples)) for samples in class_samples)
+    values = tuple(binary_ece(tuple(samples)) for samples in class_samples)
     maximum_bias = max(_absolute_bias(tuple(samples)) for samples in class_samples)
     return sum(values) / 3.0, values[0], values[1], values[2], maximum_bias
 
@@ -617,33 +618,11 @@ def _binary_calibration(
             target = outcome.home_score > 0 and outcome.away_score > 0
         samples.append((probability, int(target)))
     resolved = tuple(samples)
-    return _ece(resolved), _absolute_bias(resolved)
-
-
-def _ece(samples: tuple[tuple[float, int], ...]) -> float:
-    grouped: list[list[tuple[float, int]]] = [[] for _ in range(10)]
-    for probability, target in samples:
-        grouped[min(int(probability * 10), 9)].append((probability, target))
-    return sum(
-        len(values)
-        / len(samples)
-        * abs(
-            sum(probability for probability, _target in values) / len(values)
-            - sum(target for _probability, target in values) / len(values)
-        )
-        for values in grouped
-        if values
-    )
+    return binary_ece(resolved), _absolute_bias(resolved)
 
 
 def _absolute_bias(samples: tuple[tuple[float, int], ...]) -> float:
     return abs(sum(probability - target for probability, target in samples) / len(samples))
-
-
-def _outcome_index(outcome: EvaluationMatchOutcomeV1) -> int:
-    if outcome.home_score > outcome.away_score:
-        return 0
-    return 2 if outcome.home_score < outcome.away_score else 1
 
 
 def _probability_integrity(
