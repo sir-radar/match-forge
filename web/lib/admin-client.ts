@@ -4,8 +4,8 @@
 export type AdminJsonRequestOptions<T, E extends Error> = {
   init?: RequestInit;
   parse: (body: unknown) => T;
-  fallbackError: string;
-  createError: (message: string, code?: string) => E;
+  fallbackError: string | ((status: number) => string);
+  createError: (message: string, code?: string, status?: number) => E;
   networkError?: string;
 };
 
@@ -32,9 +32,14 @@ export async function adminJsonRequest<T, E extends Error>(
       ? (parsedBody as Record<string, unknown>)
       : {};
   if (!response.ok) {
+    const fallback =
+      typeof options.fallbackError === "function"
+        ? options.fallbackError(response.status)
+        : options.fallbackError;
     throw options.createError(
-      typeof record.error === "string" ? record.error : options.fallbackError,
+      typeof record.error === "string" ? record.error : fallback,
       typeof record.code === "string" ? record.code : undefined,
+      response.status,
     );
   }
   return options.parse(parsedBody);
