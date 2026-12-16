@@ -309,6 +309,16 @@ export type FormMatch = {
   score_basis?: string;
   competition_scope?: string;
   verification?: "QUALIFIED_HISTORY" | "CANONICAL_RESULT";
+  ht_home_goals?: number | null;
+  ht_away_goals?: number | null;
+  ht_home_corners?: number | null;
+  ht_away_corners?: number | null;
+  ft_home_corners?: number | null;
+  ft_away_corners?: number | null;
+  home_yellow_cards?: number | null;
+  away_yellow_cards?: number | null;
+  home_red_cards?: number | null;
+  away_red_cards?: number | null;
 };
 
 export type FormWindow = {
@@ -1228,6 +1238,16 @@ function optionalFormFields(row: Record<string, unknown>): Partial<FormMatch> {
     if (value !== "QUALIFIED_HISTORY" && value !== "CANONICAL_RESULT") throw new Error("invalid verification");
     fields.verification = value;
   }
+  if (row.ht_home_goals !== undefined) fields.ht_home_goals = nullableNumber(row.ht_home_goals, "ht_home_goals");
+  if (row.ht_away_goals !== undefined) fields.ht_away_goals = nullableNumber(row.ht_away_goals, "ht_away_goals");
+  if (row.ht_home_corners !== undefined) fields.ht_home_corners = nullableNumber(row.ht_home_corners, "ht_home_corners");
+  if (row.ht_away_corners !== undefined) fields.ht_away_corners = nullableNumber(row.ht_away_corners, "ht_away_corners");
+  if (row.ft_home_corners !== undefined) fields.ft_home_corners = nullableNumber(row.ft_home_corners, "ft_home_corners");
+  if (row.ft_away_corners !== undefined) fields.ft_away_corners = nullableNumber(row.ft_away_corners, "ft_away_corners");
+  if (row.home_yellow_cards !== undefined) fields.home_yellow_cards = nullableNumber(row.home_yellow_cards, "home_yellow_cards");
+  if (row.away_yellow_cards !== undefined) fields.away_yellow_cards = nullableNumber(row.away_yellow_cards, "away_yellow_cards");
+  if (row.home_red_cards !== undefined) fields.home_red_cards = nullableNumber(row.home_red_cards, "home_red_cards");
+  if (row.away_red_cards !== undefined) fields.away_red_cards = nullableNumber(row.away_red_cards, "away_red_cards");
   return fields;
 }
 

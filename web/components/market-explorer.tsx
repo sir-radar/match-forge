@@ -117,17 +117,34 @@ export function MarketExplorer({ interpretation, teams, competitionId }: { inter
   const indexOf = (market: Market) => interpretation.markets.indexOf(market);
   const name = (value: string) => withTeams(value, teams.home, teams.away);
   const summary = interpretation.claims.find((claim) => claim.id === "leading_result");
+  const unavailableCount = useMemo(
+    () => interpretation.unavailable.reduce((sum, group) => sum + group.markets.length, 0),
+    [interpretation.unavailable],
+  );
+  const familyCounts = useMemo(() => {
+    const counts: Record<Family, number> = {
+      ALL: interpretation.markets.length,
+      MATCH_RESULT: 0,
+      GOALS: 0,
+      CORRECT_SCORE: 0,
+      COMBINED: 0,
+      UNAVAILABLE: unavailableCount,
+    };
+    for (const item of interpretation.markets) {
+      counts[item.group] = (counts[item.group] ?? 0) + 1;
+    }
+    return counts;
+  }, [interpretation.markets, unavailableCount]);
 
   return <div className="grid gap-3">
     <section className="panel" aria-labelledby={`${ids}-summary`}>
-      <header><h4 id={`${ids}-summary`}>Forecast summary</h4><small>Issued {formatTime(interpretation.issued_at)} · knowledge cutoff {formatTime(interpretation.knowledge_cutoff)}</small></header>
-      {summary && <p>{name(summary.text)}</p>}
-      <p className="mt-2 text-mf-muted">Every probability below is calculated by MatchForge from this one forecast&apos;s score distribution. A probability is not a betting price, a value signal or a record of past accuracy.</p>
+      <header><h4 id={`${ids}-summary`}>Forecast summary</h4><small>Issued {formatTime(interpretation.issued_at)} · cutoff {formatTime(interpretation.knowledge_cutoff)}</small></header>
+      {summary && <p className="text-mf-ink">{name(summary.text)}</p>}
     </section>
 
     <section className="panel grid gap-3" aria-label="Market filters">
       <div className="status-filters flex-wrap" role="group" aria-label="Market family">
-        {FAMILIES.map((item) => <button key={item.key} type="button" aria-pressed={family === item.key} onClick={() => setFamily(item.key)}>{item.label}</button>)}
+        {FAMILIES.map((item) => <button key={item.key} type="button" aria-label={item.label} aria-pressed={family === item.key} onClick={() => setFamily(item.key)}>{item.label} <b>{familyCounts[item.key]}</b></button>)}
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label className="grid gap-1 text-mf-10 uppercase">Search markets<input className="min-h-9 bg-mf-lowest px-2 normal-case" type="search" value={query} placeholder="e.g. GG, double chance, 1X" onChange={(event) => setQuery(event.target.value)} /></label>
@@ -139,9 +156,8 @@ export function MarketExplorer({ interpretation, teams, competitionId }: { inter
     </section>
 
     {family !== "UNAVAILABLE" && <section className="panel" aria-labelledby={`${ids}-ranked`}>
-      <header><h4 id={`${ids}-ranked`}>Most probable supported outcomes</h4><small>Ranked by model probability only</small></header>
-      <p className="mb-2 text-mf-muted">This ranks how likely each outcome is under the forecast. It is not a ranking by betting value, return or historical reliability, and very likely outcomes are often the least informative.</p>
-      {ranked.length ? <ol className="grid gap-1 pl-5">{ranked.map(({ market, selection }) => <li key={`${indexOf(market)}-${selection.key}`}><span className="flex justify-between gap-3"><span>{name(market.label)}: <b>{name(selection.label)}</b></span><b className="font-mono">{formatBounds(selection.bounds)}</b></span></li>)}</ol> : <p>No supported selection meets the current filters.</p>}
+      <header><h4 id={`${ids}-ranked`}>Most probable supported outcomes</h4><small>Model probability only — not a ranking by betting value, return or historical reliability</small></header>
+      {ranked.length ? <ol className="grid list-none gap-1.5 pl-0 sm:grid-cols-2">{ranked.map(({ market, selection }) => <li key={`${indexOf(market)}-${selection.key}`} className="flex items-center justify-between gap-2 rounded-sm bg-mf-lowest px-2.5 py-1.5 text-mf-11"><span className="min-w-0 truncate"><span className="text-mf-muted">{name(market.label)}:</span> <b>{name(selection.label)}</b></span><b className="shrink-0 font-mono tabular-nums text-mf-primary">{formatBounds(selection.bounds)}</b></li>)}</ol> : <p>No supported selection meets the current filters.</p>}
     </section>}
 
     {compared.length > 0 && <section className="panel" aria-labelledby={`${ids}-compare`}>
@@ -149,12 +165,18 @@ export function MarketExplorer({ interpretation, teams, competitionId }: { inter
       <div className="table-scroll"><table className="w-full"><thead><tr><th scope="col">Market</th><th scope="col">Selection</th><th scope="col">Wins</th><th scope="col">Stake returned or split</th></tr></thead><tbody>{compared.map(({ key, market, selection }) => <tr key={key}><td>{name(market.label)}</td><td>{name(selection.label)}</td><td>{formatBounds(selection.settlements.FULL_WIN ?? selection.bounds)}</td><td>{partialText(selection)}</td></tr>)}</tbody></table></div>
     </section>}
 
+    {family === "UNAVAILABLE" && <Unavailable interpretation={interpretation} />}
+    {family !== "UNAVAILABLE" && (visible.length ? <div className="markets-grid">{visible.map((market) => <MarketCard key={indexOf(market)} market={market} index={indexOf(market)} teams={teams} compare={compare} toggle={toggle} />)}</div> : <section className="panel"><p>No supported market matches these filters. Clear the search or choose another line.</p></section>)}
+
+    {family === "ALL" && !query && unavailableCount > 0 && <details className="panel">
+      <summary className="cursor-pointer text-mf-11 font-semibold uppercase">Unavailable markets ({unavailableCount})</summary>
+      <div className="mt-3"><Unavailable interpretation={interpretation} embedded /></div>
+    </details>}
+
     {competitionId && <details className="panel" onToggle={(event) => setShowHistory(event.currentTarget.open)}>
       <summary className="cursor-pointer text-mf-11 font-semibold uppercase">How these markets have performed in this competition</summary>
       {showHistory && <HistoricalReliability competitionId={competitionId} teams={teams} />}
     </details>}
-    {family === "UNAVAILABLE" || (family === "ALL" && !query) ? <Unavailable interpretation={interpretation} /> : null}
-    {family !== "UNAVAILABLE" && (visible.length ? <div className="markets-grid">{visible.map((market) => <MarketCard key={indexOf(market)} market={market} index={indexOf(market)} teams={teams} compare={compare} toggle={toggle} />)}</div> : <section className="panel"><p>No supported market matches these filters. Clear the search or choose another line.</p></section>)}
   </div>;
 }
 
@@ -225,10 +247,12 @@ function HistoricalReliability({ competitionId }: { competitionId: string; teams
   </div>;
 }
 
-function Unavailable({ interpretation }: { interpretation: Interpretation }) {
+function Unavailable({ interpretation, embedded = false }: { interpretation: Interpretation; embedded?: boolean }) {
+  const body = <div className="grid gap-3 md:grid-cols-2">{interpretation.unavailable.map((group) => <div key={group.reason_code}><p className="text-mf-11 text-mf-ink">{group.reason}</p><p className="mt-1 text-mf-10 text-mf-muted">{group.markets.map((market) => market.label).join(" · ")}</p></div>)}</div>;
+  if (embedded) return body;
   return <section className="panel unavailable-registry" aria-label="Markets MatchForge cannot estimate yet">
     <header><h4>Not available yet</h4><small>No probability is shown or implied</small></header>
-    <div className="grid gap-3 md:grid-cols-2">{interpretation.unavailable.map((group) => <div key={group.reason_code}><p>{group.reason}</p><p className="mt-1 text-mf-10">{group.markets.map((market) => market.label).join(" · ")}</p></div>)}</div>
+    {body}
   </section>;
 }
 
