@@ -1,3 +1,4 @@
+import { adminJsonRequest } from "@/lib/admin-client";
 import { ContractError } from "@/lib/admin-errors";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
@@ -261,21 +262,20 @@ export class BackupRequestError extends Error {
 }
 
 async function call<T>(path: string, parse: (value: unknown) => T, body?: object): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`/admin/api/backup${path}`, {
-      method: body ? "POST" : "GET", cache: "no-store", signal: AbortSignal.timeout(32_000),
-      ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
-    });
-  } catch {
-    throw new BackupRequestError("The local API could not be reached. Check that it is running.");
-  }
-  const result: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const message = isObject(result) && typeof result.error === "string" ? result.error : `The request failed (HTTP ${response.status}).`;
-    throw new BackupRequestError(message.charAt(0).toUpperCase() + message.slice(1), response.status === 403);
-  }
-  return parse(result);
+  return adminJsonRequest(`backup${path}`, {
+    init: {
+      method: body ? "POST" : "GET",
+      signal: AbortSignal.timeout(32_000),
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    },
+    parse,
+    fallbackError: (status) => `The request failed (HTTP ${status}).`,
+    createError: (message, _code, status) =>
+      new BackupRequestError(
+        message.charAt(0).toUpperCase() + message.slice(1),
+        status === 403,
+      ),
+  });
 }
 
 const asIs = <T,>(value: unknown) => requireObject(value) as T;
