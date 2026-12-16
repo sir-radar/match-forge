@@ -476,7 +476,7 @@ def run_backfill(
             parsed_competitions.add(match.provider_competition_id)
             parsed_seasons.add(match.season)
             result = store.import_match(match, snapshot, observed_at)
-            _count_result(summary, result)
+            summary.record_result(result)
             connection.commit()
         store.complete_resource_import(resource_id)
         connection.commit()
@@ -556,18 +556,3 @@ def _country_from_path(parts: list[str]) -> str | None:
 def _division_number(code: str) -> int | None:
     match = re.search(r"(\d+)$", code)
     return int(match.group(1)) if match else None
-
-
-def _count_result(summary: BackfillSummary, result: str) -> None:
-    if result == "inserted":
-        summary.matches_inserted += 1
-    elif result == "existing":
-        summary.matches_existing += 1
-    elif result == "conflict":
-        summary.result_conflicts += 1
-    elif result == "identity_conflict":
-        summary.identity_conflicts += 1
-    elif result == "kickoff_revision":
-        summary.kickoff_revisions += 1
-    else:
-        summary.mapping_failures += 1

@@ -13,6 +13,7 @@ from football.product.football_data_uk import (
     discover_resources,
     parse_csv_resource,
 )
+from football.product.historical_backfill import BackfillSummary
 
 
 def test_closed_seasons_can_skip_unchanged_remote_archives() -> None:
@@ -159,3 +160,24 @@ def test_scottish_archive_members_keep_country_tier_and_native_identity(
     assert matches[0].kickoff_precision == "EXACT"
     assert matches[1].kickoff_at == datetime(2000, 8, 12, 23, 59, 59, 999999, tzinfo=UTC)
     assert matches[1].kickoff_precision == "DATE_ONLY"
+
+
+def test_backfill_summary_record_result_counts_all_categories() -> None:
+    summary = BackfillSummary(provider="football_data_uk")
+    for outcome in (
+        "inserted",
+        "existing",
+        "conflict",
+        "identity_conflict",
+        "kickoff_revision",
+        "unexpected",
+        "",
+    ):
+        summary.record_result(outcome)
+
+    assert summary.matches_inserted == 1
+    assert summary.matches_existing == 1
+    assert summary.result_conflicts == 1
+    assert summary.identity_conflicts == 1
+    assert summary.kickoff_revisions == 1
+    assert summary.mapping_failures == 2
