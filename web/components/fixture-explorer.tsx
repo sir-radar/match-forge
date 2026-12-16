@@ -16,6 +16,7 @@ import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, buildFixtureNameMap, filterFix
 import { FixtureFilters } from "@/components/fixture-filters";
 import { formatCompetitionDisplayName } from "@/lib/competition-display";
 import { RivalryBadge } from "@/components/rivalry-badge";
+import { TeamName } from "@/components/team-name";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateButton } from "@/components/fixture-duplicates";
 import { DuplicateResolutionButton, DuplicateResolutionStatus, type DuplicateResolutionControl, useDuplicateResolution } from "@/components/duplicate-resolution";
@@ -232,7 +233,7 @@ function FixtureRow({ fixture, competition, possibleDuplicates, expanded, toggle
   return <article data-fixture-id={fixture.id} className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={panelId} onClick={toggle}>
       <FixtureKickoffStatus fixture={fixture} now={now} />
-      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><span className="away-team"><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.high_probability_markets && fixture.high_probability_markets.qualifying_count > 0 && <HighProbabilityMarker summary={fixture.high_probability_markets} fixtureStatus={fixture.status} />}</span>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
+      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong><TeamName team={fixture.home} /><Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><span className="away-team"><strong><TeamName team={fixture.away} /><Scorers fixture={fixture} side="AWAY" /></strong>{fixture.high_probability_markets && fixture.high_probability_markets.qualifying_count > 0 && <HighProbabilityMarker summary={fixture.high_probability_markets} fixtureStatus={fixture.status} />}</span>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>
