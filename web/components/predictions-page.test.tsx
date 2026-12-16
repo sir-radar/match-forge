@@ -854,6 +854,40 @@ describe("PredictionsPage", () => {
     expect(sourceSelect.value).toBe("btfstats");
     expect(sourceSelect.options[0]?.textContent).toBe("BTFStats");
   });
+
+  it("renders a Derived badge for scoreline-derived selections and exposes derived market filters", async () => {
+    const derivedRow = {
+      ...prediction,
+      id: "pred-derived-1",
+      prediction_date: "2026-12-16",
+      source: "btfstats",
+      market: "TEAM_GOALS",
+      selection: "HOME_OVER_0_5",
+      provider_metadata: {
+        provenance: "SCORELINE_DERIVED",
+        predicted_scoreline: "1-3",
+      },
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("external-prediction-sources")
+        ? { sources: [{ ...source, code: "btfstats", name: "BTFStats" }] }
+        : { ...predictionPage([derivedRow], url), checkpoint: "v1;predictions=1" };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(<PredictionsPage initialDate="2026-12-16" lockedSource="btfstats" pageTitle="BTFStats predictions" />);
+    expect(await screen.findByText("Derived")).toBeInTheDocument();
+    const marketSelect = screen.getByLabelText("Market") as HTMLSelectElement;
+    const optionValues = Array.from(marketSelect.options).map((opt) => opt.value);
+    expect(optionValues).toContain("TEAM_GOALS");
+    expect(optionValues).toContain("TEAM_TO_SCORE");
+    expect(optionValues).toContain("ODD_EVEN_GOALS");
+    expect(optionValues).toContain("GOALS_BTTS");
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

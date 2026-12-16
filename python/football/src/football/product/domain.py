@@ -372,6 +372,29 @@ def _total_goal_distribution(home: Sequence[float], away: Sequence[float]) -> tu
     return tuple(values)
 
 
+_DOMAIN_CLEAN_SHEET_MAP: dict[tuple[str, str], tuple[str, bool]] = {
+    ("CLEAN_SHEET", "HOME_YES"): ("home_clean_sheet", False),
+    ("CLEAN_SHEET", "HOME_NO"): ("home_clean_sheet", True),
+    ("CLEAN_SHEET", "AWAY_YES"): ("away_clean_sheet", False),
+    ("CLEAN_SHEET", "AWAY_NO"): ("away_clean_sheet", True),
+    ("TEAM_TO_SCORE", "HOME_YES"): ("away_clean_sheet", True),
+    ("TEAM_TO_SCORE", "HOME_NO"): ("away_clean_sheet", False),
+    ("TEAM_TO_SCORE", "AWAY_YES"): ("home_clean_sheet", True),
+    ("TEAM_TO_SCORE", "AWAY_NO"): ("home_clean_sheet", False),
+}
+
+
+def _total_goals_probability(selection: str, values: Mapping[str, float]) -> float | None:
+    direct = values.get(selection.lower())
+    if direct is not None:
+        return direct
+    if selection.startswith("TOTAL_OVER_"):
+        opposite = values.get(f"total_under_{selection.removeprefix('TOTAL_OVER_').lower()}")
+        return None if opposite is None else 1.0 - opposite
+    opposite = values.get(f"total_over_{selection.removeprefix('TOTAL_UNDER_').lower()}")
+    return None if opposite is None else 1.0 - opposite
+
+
 def _selection_probability(
     market: str, selection: str, values: Mapping[str, float]
 ) -> float | None:
@@ -390,6 +413,12 @@ def _selection_probability(
     if (market, selection) == ("BTTS", "BTTS_NO"):
         btts_yes = values.get("btts_yes")
         return None if btts_yes is None else 1.0 - btts_yes
+    if market == "TOTAL_GOALS" and selection.startswith(("TOTAL_OVER_", "TOTAL_UNDER_")):
+        return _total_goals_probability(selection, values)
+    if cs_spec := _DOMAIN_CLEAN_SHEET_MAP.get((market, selection)):
+        key, invert = cs_spec
+        prob = values.get(key)
+        return None if prob is None else (1.0 - prob if invert else prob)
     if market == "DRAW_NO_BET" and selection in {"HOME", "AWAY"}:
         home_p, away_p = values.get("home"), values.get("away")
         if home_p is None or away_p is None or (home_p + away_p) <= 0:

@@ -14,6 +14,16 @@ from football.markets.rectification import (
     record_alias_override,
     record_prediction_market_resolution,
 )
+from football.markets.scoreline_derivation import (
+    DERIVATION_METHOD,
+    PROVENANCE_PROVIDER_NATIVE,
+    PROVENANCE_SCORELINE_DERIVED,
+    SCORELINE_DERIVATION_VERSION,
+    DerivedMarketSelection,
+    ScorelineDerivationResult,
+    derive_scoreline_markets,
+    market_slot,
+)
 from football.markets.settlement import (
     MatchSettlementData,
     SettlementOutcome,
@@ -34,6 +44,8 @@ from football.markets.taxonomy import (
 )
 
 __all__ = [
+    "DERIVATION_METHOD",
+    "DerivedMarketSelection",
     "EXTERNAL_RECOGNITION_MARKETS",
     "EXTERNAL_SETTLEMENT_MARKETS",
     "ImmutableMarketResolutionError",
@@ -44,14 +56,20 @@ __all__ = [
     "MarketPeriod",
     "MarketSpec",
     "MatchSettlementData",
+    "PROVENANCE_PROVIDER_NATIVE",
+    "PROVENANCE_SCORELINE_DERIVED",
     "ProviderCoverageSummary",
     "RequiredData",
+    "SCORELINE_DERIVATION_VERSION",
+    "ScorelineDerivationResult",
     "SettlementOutcome",
+    "derive_scoreline_markets",
     "get_market_spec",
     "interpret_market",
     "load_active_alias_overrides",
     "map_external_market",
     "market_aliases_map",
+    "market_slot",
     "markets_by_category",
     "normalize_market_text",
     "provider_market_coverage_report",

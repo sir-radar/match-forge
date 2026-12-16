@@ -312,9 +312,9 @@ def test_parse_btfstats_scenario_and_avg_goals_without_tips() -> None:
     rejected: Counter[str] = Counter()
     rows = parse_btfstats(payload, day, url, rejected)
     assert not rejected
-    assert len(rows) == 1
+    assert len(rows) > 1
 
-    scenario = rows[0]
+    scenario = next(r for r in rows if r.market == "CORRECT_SCORE")
     assert scenario.market == "CORRECT_SCORE"
     assert scenario.selection == "SCORE_1_0"
     assert scenario.original_selection == "Scenario 1-0"
@@ -323,6 +323,7 @@ def test_parse_btfstats_scenario_and_avg_goals_without_tips() -> None:
     assert scenario.kickoff_at == datetime.fromtimestamp(1797433200, tz=UTC)
     assert scenario.source_odds is None
     assert scenario.provider_metadata == {
+        "provenance": "PROVIDER_NATIVE",
         "prediction_kind": "scenario",
         "scenario_score": "1-0",
         "scenario_prob_pct": 13.0,
@@ -385,9 +386,9 @@ def test_parse_btfstats_scenario_formats(raw_sc: object, expected_selection: str
     rejected: Counter[str] = Counter()
     rows = parse_btfstats(payload, day, url, rejected)
     assert not rejected
-    assert len(rows) == 1
-    assert rows[0].market == "CORRECT_SCORE"
-    assert rows[0].selection == expected_selection
+    cs_rows = [r for r in rows if r.market == "CORRECT_SCORE"]
+    assert len(cs_rows) == 1
+    assert cs_rows[0].selection == expected_selection
 
 
 def test_parse_btfstats_missing_and_malformed_scenario_fields() -> None:
@@ -471,11 +472,27 @@ def test_parse_btfstats_tips_and_scenario_avoid_cs_conflict() -> None:
     collection = collections[0]
     assert collection.status == "ENABLED"
     assert collection.conflicts == 0
-    assert [(r.home_team, r.market, r.selection) for r in collection.rows] == [
+    native_rows = [
+        (r.home_team, r.market, r.selection)
+        for r in collection.rows
+        if (r.provider_metadata or {}).get("provenance") == "PROVIDER_NATIVE"
+    ]
+    assert native_rows == [
         ("Home A", "RESULT_1X2", "HOME_WIN"),
         ("Home A", "CORRECT_SCORE", "SCORE_2_1"),
         ("Home B", "CORRECT_SCORE", "SCORE_2_0"),
     ]
+    # Home A has native RESULT_1X2=HOME_WIN matching 2-1, so no duplicate RESULT_1X2 is emitted.
+    home_a_1x2 = [
+        r for r in collection.rows if r.home_team == "Home A" and r.market == "RESULT_1X2"
+    ]
+    assert len(home_a_1x2) == 1
+    assert home_a_1x2[0].source_odds == 1.85
+    # Home B has native CS 2-0 overriding card.sc 1-0; derived markets come from 2-0.
+    home_b_margin = next(
+        r for r in collection.rows if r.home_team == "Home B" and r.market == "WINNING_MARGIN"
+    )
+    assert home_b_margin.selection == "HOME_BY_2"
 
 
 def test_btfstats_error_states_and_historical_date() -> None:
@@ -525,6 +542,121 @@ def test_btfstats_error_states_and_historical_date() -> None:
     )
     assert hist_col.status == "ENABLED"
     assert hist_col.date_verified is True
-    assert len(hist_col.rows) == 1
-    assert hist_col.rows[0].prediction_date == past_day
-    assert hist_col.rows[0].selection == "SCORE_2_1"
+    assert len(hist_col.rows) > 1
+    cs_row = next(r for r in hist_col.rows if r.market == "CORRECT_SCORE")
+    assert cs_row.prediction_date == past_day
+    assert cs_row.selection == "SCORE_2_1"
+
+
+def test_parse_btfstats_derived_provenance_conflicts_and_leakage_prevention() -> None:
+    day = date(2026, 12, 16)
+    url = btfstats_page_url(day, day)
+    payload = _scenario_payload(
+        fixtures=[
+            {
+                "id": 601,
+                "ts": 1797433200,
+                "country": "England",
+                "league": "Championship",
+                "lid": 12,
+                "home": "Club One",
+                "away": "Club Two",
+                "hid": 101,
+                "aid": 102,
+                "status": "FIN",
+                "score": "0-0",
+                "ht": "0-0",
+                "card": {
+                    "sc": [1, 3],
+                    "scp": 11,
+                    "p1": 22,
+                    "px": 24,
+                    "p2": 54,
+                    "o25": 62,
+                    "bts": 58,
+                },
+                "tips": [
+                    {"p": "FT", "type": 0, "sel": "Home", "o": 3.4, "b": "bet365"},
+                    {"p": "FT", "type": 4, "sel": "GG", "o": 1.72, "b": "bet365"},
+                ],
+            },
+            {
+                "id": 602,
+                "ts": 1797433200,
+                "country": "England",
+                "league": "Championship",
+                "home": "Finished Only",
+                "away": "No Card",
+                "status": "FIN",
+                "score": "4-1",
+                "ht": "2-0",
+                "card": None,
+                "tips": [],
+            },
+        ]
+    )
+    collections = collect_sources(
+        day,
+        requested_source="btfstats",
+        today=day,
+        fetcher=lambda _url: payload,
+    )
+    assert len(collections) == 1
+    col = collections[0]
+    assert col.conflicts == 0
+    assert all(r.home_team != "Finished Only" for r in col.rows)
+
+    # Native 1X2 (HOME_WIN) conflicts with 1-3 (AWAY_WIN) -> native wins, conflict recorded.
+    r1x2 = [r for r in col.rows if r.market == "RESULT_1X2"]
+    assert len(r1x2) == 1
+    assert r1x2[0].selection == "HOME_WIN"
+    assert r1x2[0].source_odds == 3.4
+    assert (r1x2[0].provider_metadata or {})["provenance"] == "PROVIDER_NATIVE"
+
+    # Native BTTS (BTTS_YES) agrees with 1-3 -> single native row, no duplicate.
+    btts_rows = [r for r in col.rows if r.market == "BTTS"]
+    assert len(btts_rows) == 1
+    assert btts_rows[0].selection == "BTTS_YES"
+    assert btts_rows[0].source_odds == 1.72
+    assert (btts_rows[0].provider_metadata or {})["provenance"] == "PROVIDER_NATIVE"
+
+    cs = next(r for r in col.rows if r.market == "CORRECT_SCORE")
+    assert cs.selection == "SCORE_1_3"
+    assert (cs.provider_metadata or {})["derived_conflicts"] == [
+        {
+            "market": "RESULT_1X2",
+            "slot": "",
+            "derived_selection": "AWAY_WIN",
+            "native_selection": "HOME_WIN",
+        }
+    ]
+
+    # Derived TOTAL_GOALS lines must have SCORELINE_DERIVED provenance and no leaked odds/probs.
+    over_25 = next(
+        r
+        for r in col.rows
+        if r.market == "TOTAL_GOALS" and r.selection == "TOTAL_OVER_2_5"
+    )
+    assert over_25.source_odds is None
+    assert over_25.source_bookmaker is None
+    assert over_25.provider_metadata == {
+        "provider_league_id": 12,
+        "provider_home_id": 101,
+        "provider_away_id": 102,
+        "provenance": "SCORELINE_DERIVED",
+        "derivation_method": "FULL_TIME_SCORELINE_DETERMINISTIC",
+        "derivation_version": "scoreline-derivation-v1",
+        "derived_from_market": "CORRECT_SCORE",
+        "derived_from_selection": "SCORE_1_3",
+        "predicted_scoreline": "1-3",
+        "source_provider": "btfstats",
+    }
+
+    # Repeated parsing is idempotent in PredictionGroups.
+    groups = PredictionGroups()
+    for row in parse_btfstats(payload, day, url, Counter()):
+        groups.add(row)
+    for row in parse_btfstats(payload, day, url, Counter()):
+        groups.add(row)
+    assert not groups.conflicted
+    assert len(groups.accepted()) == len(col.rows)

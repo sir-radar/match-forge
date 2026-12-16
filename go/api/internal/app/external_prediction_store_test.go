@@ -494,3 +494,46 @@ func readArchiveInChunks(t *testing.T, store *PostgresProductStore, total int) [
 	}
 	return ids
 }
+
+func TestExternalConsensusExcludesScorelineDerivedRows(t *testing.T) {
+	store, _ := performanceDatabaseStore(t)
+	ctx := context.Background()
+
+	// Seed one native BTTS_YES and one SCORELINE_DERIVED BTTS_YES on the same verified fixture.
+	// Consensus requires >= 2 independent native sources, so the derived row must NOT create consensus.
+	var fixtureID, sourcePage string
+	err := store.pool.QueryRow(ctx, `
+		SELECT effective_fixture_id::text, source_page
+		FROM football.external_prediction_current
+		WHERE effective_fixture_id IS NOT NULL AND market='RESULT_1X2'
+		LIMIT 1
+	`).Scan(&fixtureID, &sourcePage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO football.external_predictions
+		(prediction_id, revision_sha256, source_code, source_page, prediction_date,
+		 original_date_text, collected_at, fixture_id, competition_text, home_team_text,
+		 away_team_text, market, selection, match_status, provider_metadata)
+		VALUES
+		(gen_random_uuid(), encode(sha256('native-btts'::bytea), 'hex'), 'r2bet', $1, CURRENT_DATE,
+		 'today', now() - interval '2 hours', $2::uuid, 'Test', 'Home', 'Away',
+		 'BTTS', 'BTTS_YES', 'MATCHED', '{"provenance":"PROVIDER_NATIVE"}'::jsonb),
+		(gen_random_uuid(), encode(sha256('derived-btts'::bytea), 'hex'), 'soccervital', $1, CURRENT_DATE,
+		 'today', now() - interval '2 hours', $2::uuid, 'Test', 'Home', 'Away',
+		 'BTTS', 'BTTS_YES', 'MATCHED', '{"provenance":"SCORELINE_DERIVED","predicted_scoreline":"2-1"}'::jsonb)
+	`, sourcePage, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := store.ExternalPredictions(ctx, ExternalPredictionFilters{Page: 1, PageSize: 50, Market: "BTTS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Consensus {
+		if item.Market == "BTTS" {
+			t.Fatalf("scoreline-derived selection must not inflate independent consensus: %+v", item)
+		}
+	}
+}

@@ -136,6 +136,7 @@ const externalArchiveRevisionConflictSQL = `(ep.effective_fixture_id IS NOT NULL
           AND other.source_code=ep.source_code
           AND other.effective_fixture_id=ep.effective_fixture_id
           AND other.market=ep.market
+          AND football.external_market_slot(other.market,other.selection)=football.external_market_slot(ep.market,ep.selection)
           AND other.last_observed_at=ep.last_observed_at
           AND other.selection<>ep.selection
     ) AND NOT EXISTS (
@@ -144,6 +145,7 @@ const externalArchiveRevisionConflictSQL = `(ep.effective_fixture_id IS NOT NULL
           AND newer.source_code=ep.source_code
           AND newer.effective_fixture_id=ep.effective_fixture_id
           AND newer.market=ep.market
+          AND football.external_market_slot(newer.market,newer.selection)=football.external_market_slot(ep.market,ep.selection)
           AND (newer.last_observed_at,newer.prediction_id)>(ep.last_observed_at,ep.prediction_id)
     ))`
 
@@ -512,12 +514,12 @@ func readOptionalConsensus(ctx context.Context, tx pgx.Tx, filters ExternalPredi
 
 func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any) ([]ExternalConsensus, error) {
 	votes := `WITH selections AS (SELECT ep.effective_fixture_id AS fixture_id,ep.market,
-        CASE WHEN ep.market='TOTAL_GOALS' THEN coalesce(substring(ep.selection FROM '([0-9]+_[0-9]+)$'),'')
-             ELSE '' END AS line,
+        football.external_market_slot(ep.market,ep.selection) AS line,
         ep.selection,ep.source_code,pf.kickoff_at,home.name||' vs '||away.name AS fixture,
         ` + externalAgreementSQL + ` AS agreement ` + query + `
         AND ` + externalEligibleSQL + ` AND eps.public_predictions
         AND ep.effective_fixture_id IS NOT NULL AND ep.market<>'UNMAPPED'
+        AND coalesce(raw_ep.provider_metadata->>'provenance','PROVIDER_NATIVE')<>'SCORELINE_DERIVED'
     ), source_picks AS (
         SELECT fixture_id,market,line,source_code,min(selection) AS selection,
             count(DISTINCT selection) AS picks,
