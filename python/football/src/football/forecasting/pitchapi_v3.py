@@ -14,6 +14,7 @@ from scipy.optimize import minimize
 from scipy.stats import poisson, skellam
 
 from football.forecasting.dixon_coles import GoalForecast, GoalMarkets, ScoreMatrix
+from football.temporal.timestamps import is_aware_datetime
 
 PROTOCOL_ID = "PITCHAPI_DOMAIN_STRATIFIED_EVALUATION_V3"
 FEATURE_ID = "MATCHFORGE_TRANSFERABLE_ROLLING_LAST10_V1"
@@ -447,5 +448,5 @@ def _log_ratio(value: float, population: float) -> float:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise TransferableModelError(f"{field_name} must include a timezone")

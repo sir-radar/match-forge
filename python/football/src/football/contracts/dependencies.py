@@ -7,6 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from football.contracts.source import canonical_json_bytes
+from football.temporal.timestamps import is_aware_datetime
 
 DependencyObjectKindV1 = Literal[
     "SOURCE_RESOURCE",
@@ -182,5 +183,5 @@ class DerivedStateRecordV1:
 
 
 def _aware(value: datetime, label: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise DependencyContractError(f"{label} must include a timezone")

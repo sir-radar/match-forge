@@ -9,6 +9,8 @@ from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
+from football.temporal.timestamps import is_aware_datetime
+
 FEATURE_ID = "MATCHFORGE_SECONDARY_MATCHUP_PRIOR_V1"
 HALF_LIFE_DAYS = 180.0
 MAXIMUM_AGE_DAYS = 730.0
@@ -220,5 +222,5 @@ def _season_start(value: str) -> int:
 
 
 def _aware(value: datetime, name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise H2HResidualError(f"{name} must include a timezone")

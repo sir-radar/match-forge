@@ -10,6 +10,7 @@ from typing import Protocol, TypedDict, cast
 from uuid import UUID
 
 from football.contracts.source import canonical_json_bytes
+from football.temporal.timestamps import is_aware_datetime
 
 PROBABILITY_TOLERANCE = 1e-10
 
@@ -650,7 +651,7 @@ def _probabilities(values: tuple[float, ...], name: str) -> None:
 
 
 def _aware(value: datetime, name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ValueError(f"{name} must include a timezone")
 
 

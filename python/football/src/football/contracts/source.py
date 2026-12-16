@@ -4,10 +4,12 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Literal, cast
 from urllib.parse import urlsplit
+
+from football.temporal.timestamps import format_utc_z
 
 SHA1_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 PROVIDER_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -140,7 +142,7 @@ class SourceManifest:
             raise SourceContractError("source manifest resource paths must be unique")
 
     def to_dict(self) -> dict[str, object]:
-        acquired_at = self.acquired_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        acquired_at = format_utc_z(self.acquired_at)
         return {
             "contract": self.contract,
             "provider": self.snapshot.provider,

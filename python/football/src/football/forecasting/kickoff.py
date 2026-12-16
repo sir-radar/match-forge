@@ -18,6 +18,7 @@ from football.contracts.source import canonical_json_bytes
 from football.forecasting.governance import EvaluationCorpusV1
 from football.forecasting.lifecycle import LIFECYCLE_CLAIM_VERSION
 from football.storage.locks import LockClass, LockRequest, acquire_locks
+from football.temporal.timestamps import is_aware_datetime
 
 KICKOFF_CLAIM_VERSION = "statsbomb-england-local-kickoff-v1"
 KICKOFF_TIMEZONE = "Europe/London"
@@ -527,5 +528,5 @@ def _register_claim(
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise KickoffClaimError(f"{field_name} must include a timezone")

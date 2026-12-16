@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -117,7 +117,7 @@ class ForecastMatchContextV1:
             "match_id": str(self.match_id),
             "competition_id": str(self.competition_id),
             "season_id": str(self.season_id),
-            "kickoff_at": self.kickoff_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "kickoff_at": format_utc_z(self.kickoff_at),
             "home_team_id": str(self.home_team_id),
             "away_team_id": str(self.away_team_id),
         }

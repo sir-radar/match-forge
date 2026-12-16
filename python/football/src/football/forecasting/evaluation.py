@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from football.forecasting.contracts import MatchResultProbabilitiesV1
+from football.temporal.timestamps import is_aware_datetime
 
 MatchOutcome = Literal["HOME", "DRAW", "AWAY"]
 _OUTCOMES: tuple[MatchOutcome, ...] = ("HOME", "DRAW", "AWAY")
@@ -297,5 +298,5 @@ def _actual(outcome: MatchOutcome) -> tuple[float, float, float]:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise EvaluationContractError(f"{field_name} must include a timezone")
