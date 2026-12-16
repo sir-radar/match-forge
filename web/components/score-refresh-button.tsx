@@ -8,8 +8,9 @@ import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { buildScoreRefreshRepairFailureNotification, reportOperationalNotification } from "@/lib/operational-notifications";
 import {
-  type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, readStoredScoreRefresh, scoreRefreshFinished, scoreRefreshHasWarnings,
-  scoreRefreshMessage, scoreRefreshPollDelay, scoreRefreshProgressMessage, scoreRefreshScopeKey, writeStoredScoreRefresh,
+  NO_AWAITING_RESULTS_MESSAGE, type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, readStoredScoreRefresh, scoreRefreshFinished,
+  scoreRefreshHasWarnings, scoreRefreshMessage, scoreRefreshPollDelay, scoreRefreshProgressMessage,
+  scoreRefreshScopeKey, writeStoredScoreRefresh,
 } from "@/lib/score-refresh";
 
 // The page stops watching after this; the refresh itself continues on the server,
@@ -20,6 +21,7 @@ type WatchState =
   | { kind: "starting" }
   | { kind: "watching"; refresh: ScoreRefresh }
   | { kind: "finished"; refresh: ScoreRefresh }
+  | { kind: "empty"; seq: number }
   | { kind: "watch_timeout"; refresh: ScoreRefresh }
   | { kind: "error"; message: string; seq: number };
 
@@ -41,12 +43,16 @@ export function scoreRefreshDateLabel(date: string): string {
   return Number.isNaN(parsed.getTime()) ? date : parsed.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-// Refreshes the scores of existing fixtures of the selected matchday, across all
-// competitions. Scores appear as the day's live events arrive; this starts or joins
-// the server-side refresh and reports how it ended. Changing the day abandons the
-// watch (never the refresh); returning to the day, or reloading, rejoins a refresh
-// still running instead of starting another.
-export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefreshControl {
+// Refreshes the scores of fixtures currently classified under Awaiting Results for
+// the selected matchday. Changing the day abandons the watch (never the refresh);
+// returning to the day, or reloading, rejoins a refresh still running instead of
+// starting another.
+export function useScoreRefresh(
+  date: string,
+  onFinished: () => void,
+  awaitingFixtureIds?: string[],
+  fixtureNames?: Record<string, string>,
+): ScoreRefreshControl {
   const [watch, setWatch] = useState<Watch | null>(null);
   const errorSeq = useRef(0);
   const controller = useRef<AbortController | null>(null);
@@ -107,7 +113,15 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
     return () => controller.current?.abort();
   }, [date, follow]);
 
-  const start = useCallback(() => follow((signal) => api.startScoreRefresh(date, signal), false), [date, follow]);
+  const start = useCallback(() => {
+    if (awaitingFixtureIds !== undefined && awaitingFixtureIds.length === 0) {
+      controller.current?.abort();
+      errorSeq.current += 1;
+      setWatch({ date, state: { kind: "empty", seq: errorSeq.current } });
+      return;
+    }
+    follow((signal) => api.startScoreRefresh(date, signal, undefined, awaitingFixtureIds), false);
+  }, [awaitingFixtureIds, date, follow]);
 
   const shown = watch?.date === date ? watch.state : null;
   const running = shown !== null && (shown.kind === "starting" || shown.kind === "watching");
@@ -115,11 +129,13 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
   const message = shown === null ? ""
     : shown.kind === "starting" ? scoreRefreshProgressMessage(null, scope, scoreRefreshDateLabel).replace(" · queued", "…")
     : shown.kind === "watching" ? scoreRefreshProgressMessage(shown.refresh, scope, scoreRefreshDateLabel)
+    : shown.kind === "empty" ? NO_AWAITING_RESULTS_MESSAGE
     : shown.kind === "error" ? shown.message
-    : shown.kind === "watch_timeout" ? "Score refresh is still running in the background. Return to this day or click Refresh all scores to check progress."
-    : scoreRefreshMessage(shown.refresh);
+    : shown.kind === "watch_timeout" ? "Score refresh is still running in the background. Return to this day or click Refresh Score to check progress."
+    : scoreRefreshMessage(shown.refresh, fixtureNames);
   const feedbackKey = shown === null ? null
     : shown.kind === "starting" ? `score-refresh:${date}:starting`
+    : shown.kind === "empty" ? `score-refresh:${date}:empty:${shown.seq}`
     : shown.kind === "error" ? `score-refresh:${date}:error:${shown.seq}`
     : shown.kind === "watch_timeout" ? `score-refresh:${shown.refresh.run_id}:timeout`
     : shown.kind === "watching" ? `score-refresh:${shown.refresh.run_id}:watching`
@@ -127,7 +143,7 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
   const isError = shown?.kind === "error" || (shown?.kind === "finished" && (shown.refresh.status !== "SUCCEEDED" || shown.refresh.result?.outcome === "FAILED"));
   const hasWarnings = shown?.kind === "finished" && scoreRefreshHasWarnings(shown.refresh);
   const tone: FeedbackTone = isError ? "error" : shown?.kind === "finished" ? (hasWarnings ? "warning" : "success") : "info";
-  const autoExpireMs = shown?.kind === "finished" && !isError && !hasWarnings ? CLEAN_SUCCESS_EXPIRE_MS : undefined;
+  const autoExpireMs = (shown?.kind === "empty" || (shown?.kind === "finished" && !isError && !hasWarnings)) ? CLEAN_SUCCESS_EXPIRE_MS : undefined;
   return { date, future: date > displayDay(), running, message, feedbackKey, tone, autoExpireMs, start };
 }
 

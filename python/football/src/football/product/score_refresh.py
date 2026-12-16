@@ -66,12 +66,18 @@ def matchday_window(day: date, timezone: str) -> tuple[datetime, datetime]:
 
 
 def run_concurrently(steps: Sequence[tuple[str, ProviderStep]]) -> dict[str, object]:
-    """Run independent provider steps at once; one slow provider never blocks another."""
+    """Run independent provider steps at once; one slow or failing provider never blocks another."""
     if not steps:
         return {}
     with ThreadPoolExecutor(max_workers=len(steps), thread_name_prefix="score-refresh") as pool:
         futures = {name: pool.submit(step) for name, step in steps}
-        return {name: future.result() for name, future in futures.items()}
+        results: dict[str, object] = {}
+        for name, future in futures.items():
+            try:
+                results[name] = future.result()
+            except Exception as error:  # noqa: BLE001 - isolate provider failures
+                results[name] = {"status": "FAILED", "error": str(error)[:200]}
+        return results
 
 
 def resolve_competition_root(
@@ -92,8 +98,10 @@ def matchday_summary(
     window: tuple[datetime, datetime],
     *,
     competition_root: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
 ) -> dict[str, object]:
-    """Where each served fixture of the matchday stands after the refresh."""
+    """Where each served fixture in scope stands after the refresh."""
+    scoped_ids = list(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
     rows = connection.execute(
         """WITH served AS (
             SELECT f.fixture_id,f.status,f.kickoff_at,
@@ -102,6 +110,7 @@ def matchday_summary(
                              AND c.recovery_reason <> 'HISTORY_UNQUALIFIED') AS incomplete
             FROM football.product_fixtures f
             WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s
+              AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
               AND (%(competition_root)s::uuid IS NULL
                    OR football.product_competition_root(f.competition_id)=%(competition_root)s)
               AND NOT EXISTS (
@@ -115,7 +124,12 @@ def matchday_summary(
         FROM served s
         LEFT JOIN football.product_result_recovery_state st ON st.fixture_id=s.fixture_id
         GROUP BY s.fixture_id,s.status,s.kickoff_at,s.incomplete""",
-        {"start": window[0], "end": window[1], "competition_root": competition_root},
+        {
+            "start": window[0],
+            "end": window[1],
+            "competition_root": competition_root,
+            "fixture_ids": scoped_ids,
+        },
     ).fetchall()
     connection.commit()
     fixtures: dict[str, str] = {}
@@ -159,6 +173,66 @@ def bind_write_scope(connection: Connection[Any], scope: str) -> None:
     _idle(connection)
     connection.execute("SELECT set_config('matchforge.write_scope', %s, false)", (scope,))
     connection.commit()
+
+
+def select_eligible_awaiting_fixtures(
+    connection: Connection[Any],
+    fixture_ids: Sequence[UUID],
+    *,
+    window: tuple[datetime, datetime] | None = None,
+    competition_root: UUID | None = None,
+    now: datetime | None = None,
+) -> tuple[list[tuple[UUID, datetime, str]], list[UUID], dict[str, str]]:
+    """Revalidate submitted fixture IDs against authoritative Awaiting Results rules.
+
+    Queries only the submitted IDs (never the full day) and excludes settled,
+    upcoming, in-play (<4h), not-played, out-of-window, or duplicate-member rows.
+    """
+    unique_ids = list(dict.fromkeys(fixture_ids))
+    if not unique_ids:
+        return [], [], {}
+    start, end = window if window is not None else (None, None)
+    rows = connection.execute(
+        f"""SELECT f.fixture_id, f.kickoff_at, f.status, f.home_score, f.away_score,
+                   ht.name || ' vs ' || at.name AS fixture_name
+            FROM football.product_fixtures f
+            JOIN football.product_teams ht ON ht.team_id = f.home_team_id
+            JOIN football.product_teams at ON at.team_id = f.away_team_id
+            WHERE f.fixture_id = ANY(%(fixture_ids)s::uuid[])
+              AND (%(start)s::timestamptz IS NULL OR f.kickoff_at >= %(start)s)
+              AND (%(end)s::timestamptz IS NULL OR f.kickoff_at < %(end)s)
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id) = %(competition_root)s)
+              AND {SERVED.format(f="f")}""",
+        {
+            "fixture_ids": unique_ids,
+            "start": start,
+            "end": end,
+            "competition_root": competition_root,
+        },
+    ).fetchall()
+    connection.commit()
+
+    moment = now or datetime.now(UTC)
+    by_id = {row[0]: row for row in rows}
+    eligible: list[tuple[UUID, datetime, str]] = []
+    skipped: list[UUID] = []
+    names: dict[str, str] = {}
+    for fid in unique_ids:
+        row = by_id.get(fid)
+        if row is None:
+            skipped.append(fid)
+            continue
+        _, kickoff_at, status, home_score, away_score, fixture_name = row
+        names[str(fid)] = str(fixture_name or fid)
+        score_missing = home_score is None or away_score is None
+        if matchday_integrity.is_awaiting_result(
+            status, kickoff_at, moment, score_missing=score_missing
+        ):
+            eligible.append((fid, kickoff_at, status))
+        else:
+            skipped.append(fid)
+    return eligible, skipped, names
 
 
 def matchday_fixtures(
@@ -291,8 +365,11 @@ def _classify_fixture_outcome(
     repair_targets: dict[str, tuple[str, str]],
     *,
     providers_disabled: bool,
+    fixture_names: Mapping[str, str] | None = None,
 ) -> tuple[str, dict[str, object]]:
-    fid, status, upcoming, incomplete, identity_status, outcomes_raw, by_provider = row
+    fid, status, upcoming, incomplete, identity_status, outcomes_raw, by_provider = row[:7]
+    row_name = str(row[7]) if len(row) > 7 and row[7] else ""
+    fixture_name = row_name or (fixture_names.get(fid, "") if fixture_names else "")
     outcomes = set(outcomes_raw or ())
     providers_checked = dict(by_provider) if isinstance(by_provider, Mapping) else {}
     is_consensus = fid in consensus_applied
@@ -322,6 +399,8 @@ def _classify_fixture_outcome(
         "consensus_applied": is_consensus,
         "providers_checked": providers_checked,
     }
+    if fixture_name:
+        entry["fixture_name"] = fixture_name
     if repair_target is not None:
         entry["repair_worker"] = repair_target[0]
     return fid, entry
@@ -336,16 +415,23 @@ def build_fixture_outcomes(
     consensus: Mapping[str, Any] | None = None,
     repair_plan: Mapping[str, Any] | None = None,
     competition_root: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
+    fixture_names: Mapping[str, str] | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Build per-fixture coverage dispositions for every served fixture in ``window``."""
+    """Build per-fixture coverage dispositions for served fixtures in scope."""
+    scoped_ids = list(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
     rows = connection.execute(
         """WITH served AS (
             SELECT f.fixture_id, f.status, f.kickoff_at, f.identity_status,
+                   ht.name || ' vs ' || at.name AS fixture_name,
                    EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
                            WHERE c.fixture_id = f.fixture_id
                              AND c.recovery_reason <> 'HISTORY_UNQUALIFIED') AS incomplete
             FROM football.product_fixtures f
+            JOIN football.product_teams ht ON ht.team_id = f.home_team_id
+            JOIN football.product_teams at ON at.team_id = f.away_team_id
             WHERE f.kickoff_at >= %(start)s AND f.kickoff_at < %(end)s
+              AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
               AND (%(competition_root)s::uuid IS NULL
                    OR football.product_competition_root(f.competition_id) = %(competition_root)s)
               AND NOT EXISTS (
@@ -360,11 +446,18 @@ def build_fixture_outcomes(
                    jsonb_object_agg(st.provider_code, st.outcome)
                        FILTER (WHERE st.provider_code IS NOT NULL),
                    '{}'::jsonb
-               )
+               ),
+               s.fixture_name
         FROM served s
         LEFT JOIN football.product_result_recovery_state st ON st.fixture_id = s.fixture_id
-        GROUP BY s.fixture_id, s.status, s.kickoff_at, s.incomplete, s.identity_status""",
-        {"start": window[0], "end": window[1], "competition_root": competition_root},
+        GROUP BY s.fixture_id, s.status, s.kickoff_at,
+                 s.incomplete, s.identity_status, s.fixture_name""",
+        {
+            "start": window[0],
+            "end": window[1],
+            "competition_root": competition_root,
+            "fixture_ids": scoped_ids,
+        },
     ).fetchall()
     connection.commit()
 
@@ -384,9 +477,101 @@ def build_fixture_outcomes(
             verification_needed,
             repair_targets,
             providers_disabled=providers_disabled,
+            fixture_names=fixture_names,
         )
         outcomes[fid] = entry
     return dict(sorted(outcomes.items()))
+
+
+_FAILED_DISPOSITIONS = frozenset(
+    {
+        "PROVIDER_UNAVAILABLE",
+        "PROVIDER_RATE_LIMITED",
+        "PROVIDER_DISABLED",
+        "VERIFICATION_FAILED",
+        "REPAIR_DISPATCH_FAILED",
+    }
+)
+_RESOLVED_DISPOSITIONS = frozenset({"SCORE_UPDATED", "ALREADY_CORRECT", "CONSENSUS_APPLIED"})
+_NON_PROBLEM_DISPOSITIONS = _RESOLVED_DISPOSITIONS | frozenset({"NOT_YET_PLAYED", "NOT_APPLICABLE"})
+
+
+def _problem_fixtures(
+    fixture_outcomes: Mapping[str, Mapping[str, object]] | None,
+    *,
+    limit: int = 10,
+) -> list[dict[str, str]]:
+    if not fixture_outcomes:
+        return []
+    problems: list[dict[str, str]] = []
+    for fid, item in sorted(fixture_outcomes.items()):
+        disp = str(item.get("disposition") or "")
+        if not disp or disp in _NON_PROBLEM_DISPOSITIONS:
+            continue
+        problems.append(
+            {
+                "fixture_id": fid,
+                "fixture_name": str(item.get("fixture_name") or fid),
+                "disposition": disp,
+                "reason": str(item.get("reason") or ""),
+            }
+        )
+        if len(problems) >= limit:
+            break
+    return problems
+
+
+def empty_refresh_summary(
+    window: tuple[datetime, datetime],
+    *,
+    requested_count: int,
+    skipped_count: int,
+    competition_root: UUID | None = None,
+) -> dict[str, object]:
+    """Completed summary when 0 submitted fixtures remain eligible after revalidation."""
+    summary: dict[str, object] = {
+        "status": "COMPLETED",
+        "scope": "SCORE_REFRESH",
+        "window_start": window[0].isoformat(),
+        "window_end": window[1].isoformat(),
+        "recovered": 0,
+        "recovered_fixtures": [],
+        "matchday": {},
+        "fixture_states": {},
+        "fixture_outcomes": {},
+        "problem_fixtures": [],
+        "execution_status": "SUCCEEDED",
+        "coverage_status": "COMPLETE",
+        "providers": {},
+        "provider_errors": {},
+        "awaiting_results_examined": 0,
+        "db_recovered": 0,
+        "statuses_corrected": 0,
+        "fixtures_in_scope": 0,
+        "requested_fixtures": requested_count,
+        "result": {
+            "outcome": "COMPLETE",
+            "execution_status": "SUCCEEDED",
+            "coverage_status": "COMPLETE",
+            "selected": 0,
+            "resolved": 0,
+            "refreshed": 0,
+            "no_new_score": 0,
+            "unresolved": 0,
+            "failed": 0,
+            "unresolved_associations": 0,
+            "consensus_applied": 0,
+            "waiting_for_verification": 0,
+            "waiting_for_repair": 0,
+            "skipped": skipped_count,
+            "temporarily_unavailable": 0,
+            "providers_total": 0,
+            "providers_failed": 0,
+        },
+    }
+    if competition_root is not None:
+        summary["competition_id"] = str(competition_root)
+    return summary
 
 
 def refresh_summary(
@@ -399,6 +584,10 @@ def refresh_summary(
     competition_root: UUID | None = None,
     consensus: Mapping[str, Any] | None = None,
     repair_plan: Mapping[str, Any] | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
+    requested_count: int | None = None,
+    skipped_count: int | None = None,
+    fixture_names: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """One compact run summary. A provider failure is reported, not a run failure:
     other providers' results stand and the fixtures stay with scheduled recovery."""
@@ -412,7 +601,9 @@ def refresh_summary(
         recovered |= set(prepass.get("remediated_fixtures", ()))
     if consensus:
         recovered |= {str(fid) for fid in consensus.get("applied", ()) or ()}
-    matchday = matchday_summary(connection, window, competition_root=competition_root)
+    matchday = matchday_summary(
+        connection, window, competition_root=competition_root, fixture_ids=fixture_ids
+    )
     fixture_outcomes = build_fixture_outcomes(
         connection,
         window,
@@ -421,14 +612,20 @@ def refresh_summary(
         consensus=consensus,
         repair_plan=repair_plan,
         competition_root=competition_root,
+        fixture_ids=fixture_ids,
+        fixture_names=fixture_names,
     )
+    selected_count = len(fixture_ids) if fixture_ids is not None else len(fixture_outcomes)
     result_block = refresh_result(
         cast(Mapping[str, int], matchday["counts"]),
         len(recovered),
         providers,
         errors,
         fixture_outcomes=fixture_outcomes,
+        selected_count=selected_count,
+        skipped_count=skipped_count,
     )
+    problems = _problem_fixtures(fixture_outcomes)
     summary: dict[str, object] = {
         "status": "COMPLETED",
         "scope": "SCORE_REFRESH",
@@ -439,11 +636,14 @@ def refresh_summary(
         "matchday": matchday["counts"],
         "fixture_states": matchday["fixtures"],
         "fixture_outcomes": fixture_outcomes,
+        "problem_fixtures": problems,
         "execution_status": result_block["execution_status"],
         "coverage_status": result_block["coverage_status"],
         "providers": {name: _provider_brief(result) for name, result in providers.items()},
         "provider_errors": dict(errors),
     }
+    if requested_count is not None:
+        summary["requested_fixtures"] = requested_count
     if competition_root is not None:
         summary["competition_id"] = str(competition_root)
     if prepass is not None:
@@ -486,6 +686,8 @@ def refresh_result(
     errors: Mapping[str, str],
     *,
     fixture_outcomes: Mapping[str, Mapping[str, object]] | None = None,
+    selected_count: int | None = None,
+    skipped_count: int | None = None,
 ) -> dict[str, object]:
     """The reader-facing outcome: safe counts only, never provider diagnostics.
 
@@ -516,6 +718,14 @@ def refresh_result(
         execution_status = "SUCCEEDED"
 
     consensus_count, waiting_verification, waiting_repair = _outcome_counts(fixture_outcomes)
+    failed_fixtures = sum(
+        1
+        for item in (fixture_outcomes or {}).values()
+        if str(item.get("disposition") or "") in _FAILED_DISPOSITIONS
+    )
+    skipped_total = (skipped_count or 0) + sum(
+        int(counts.get(k, 0)) for k in ("UPCOMING", "IN_PROGRESS", "NOT_PLAYED")
+    )
 
     if execution_status == "FAILED":
         coverage_status = "BLOCKED"
@@ -534,14 +744,17 @@ def refresh_result(
         "outcome": outcome,
         "execution_status": execution_status,
         "coverage_status": coverage_status,
+        "selected": selected_count if selected_count is not None else sum(counts.values()),
+        "resolved": refreshed,
         "refreshed": refreshed,
         "no_new_score": max(0, verified - refreshed),
         "unresolved": unresolved,
+        "failed": failed_fixtures,
         "unresolved_associations": association,
         "consensus_applied": consensus_count,
         "waiting_for_verification": waiting_verification,
         "waiting_for_repair": waiting_repair,
-        "skipped": sum(int(counts.get(k, 0)) for k in ("UPCOMING", "IN_PROGRESS", "NOT_PLAYED")),
+        "skipped": skipped_total,
         "temporarily_unavailable": unavailable,
         "providers_total": total,
         "providers_failed": len(failed),

@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { waitForPoll } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
+import type { FixtureGroup } from "@/lib/contracts";
 import { displayDay } from "@/lib/display-date";
+import { selectAwaitingResultFixtureIds } from "@/lib/fixture-filters";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { useVisibleFeedbackKeys } from "@/lib/operation-feedback";
 import {
-  type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, scoreRefreshFinished, scoreRefreshHasWarnings, scoreRefreshMessage,
+  noAwaitingResultsMessage, type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, scoreRefreshFinished, scoreRefreshHasWarnings, scoreRefreshMessage,
   scoreRefreshPollDelay, scoreRefreshProgressMessage,
 } from "@/lib/score-refresh";
 import { scoreRefreshDateLabel } from "@/components/score-refresh-button";
@@ -29,6 +31,7 @@ type ActionWatch = (
   | { kind: "starting" }
   | { kind: "watching"; run: AnyRun }
   | { kind: "finished"; run: AnyRun }
+  | { kind: "empty"; message: string; seq: number }
   | { kind: "watch_timeout"; run: AnyRun }
   | { kind: "error"; message: string; seq: number }
 ) & { competitionName?: string };
@@ -76,7 +79,7 @@ function formatRunMessage(kind: CompetitionActionKind, state: ActionWatch, date:
   if (state.kind === "starting") {
     return kind === "scores" ? `${scoreRefreshProgressMessage(null, scope, scoreRefreshDateLabel).replace(" · queued", "")}…` : kind === "duplicates" ? "Resolving duplicates…" : "Correcting fixture dates…";
   }
-  if (state.kind === "error") return state.message;
+  if (state.kind === "empty" || state.kind === "error") return state.message;
   if (state.kind === "watch_timeout") {
     return "Operation is still running in the background. Return to this day or click the icon to check progress.";
   }
@@ -96,6 +99,9 @@ function feedbackMeta(
 ): { key: string; tone: FeedbackTone; autoExpireMs?: number } {
   if (state.kind === "starting") {
     return { key: `comp-${kind}:${date}:${competitionId}:starting`, tone: "info" };
+  }
+  if (state.kind === "empty") {
+    return { key: `comp-${kind}:${date}:${competitionId}:empty:${state.seq}`, tone: "info", autoExpireMs: CLEAN_SUCCESS_EXPIRE_MS };
   }
   if (state.kind === "error") {
     return { key: `comp-${kind}:${date}:${competitionId}:error:${state.seq}`, tone: "error" };
@@ -150,7 +156,7 @@ export type CompetitionIntegrityControls = {
   feedbackKeys: string[];
 };
 
-export function useCompetitionIntegrity(date: string, onUpdated: () => void): CompetitionIntegrityControls {
+export function useCompetitionIntegrity(date: string, onUpdated: () => void, groups?: FixtureGroup[]): CompetitionIntegrityControls {
   const [watches, setWatches] = useState<Record<string, ActionWatch>>({});
   const controllers = useRef<Record<string, AbortController>>({});
   const errorSeq = useRef(0);
@@ -254,10 +260,21 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
 
   const start = useCallback((competitionId: string, kind: CompetitionActionKind, competitionName?: string) => {
     if (kind === "scores") {
+      const awaitingIds = groups ? selectAwaitingResultFixtureIds(groups, competitionId) : undefined;
+      if (awaitingIds !== undefined && awaitingIds.length === 0) {
+        const key = slotKey(date, competitionId, kind);
+        controllers.current[key]?.abort();
+        errorSeq.current += 1;
+        setWatches((prev) => ({
+          ...prev,
+          [key]: { kind: "empty", message: noAwaitingResultsMessage(competitionName), seq: errorSeq.current, competitionName },
+        }));
+        return;
+      }
       follow(
         competitionId,
         "scores",
-        (signal) => api.startScoreRefresh(date, signal, competitionId),
+        (signal) => api.startScoreRefresh(date, signal, competitionId, awaitingIds),
         (runId, signal) => api.scoreRefresh(runId, signal),
         false,
         competitionName,
@@ -277,7 +294,7 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
         (runId, signal) => fixtureDateCorrection(runId, signal),
       );
     }
-  }, [date, follow]);
+  }, [date, follow, groups]);
 
   const isRunning = useCallback((competitionId: string, kind: CompetitionActionKind) => {
     const state = watches[slotKey(date, competitionId, kind)];

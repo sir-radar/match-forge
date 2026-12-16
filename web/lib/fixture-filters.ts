@@ -51,6 +51,31 @@ export function matchesStatus(fixture: Fixture, status: string) {
   return (filter[2] as readonly FixtureLifecycle[]).includes(fixture.lifecycle_state);
 }
 
+/** Collect all deduplicated fixture IDs currently under Awaiting Results for the day (or one competition). */
+export function selectAwaitingResultFixtureIds(groups: FixtureGroup[], competitionId?: string): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const group of groups) {
+    if (competitionId && group.competition.id !== competitionId) continue;
+    for (const fixture of group.fixtures) {
+      if (!matchesStatus(fixture, "AWAITING_RESULT") || seen.has(fixture.id)) continue;
+      seen.add(fixture.id);
+      ids.push(fixture.id);
+    }
+  }
+  return ids;
+}
+
+export function buildFixtureNameMap(groups: FixtureGroup[]): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const group of groups) {
+    for (const fixture of group.fixtures) {
+      names[fixture.id] = `${fixture.home.name} vs ${fixture.away.name}`;
+    }
+  }
+  return names;
+}
+
 const pendingResultLabels: Partial<Record<FixtureLifecycle, string>> = {
   AWAITING_RESULT: "Awaiting result",
   RECOVERY_IN_PROGRESS: "Checking final",

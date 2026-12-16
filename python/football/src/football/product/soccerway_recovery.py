@@ -247,6 +247,44 @@ class _Pace:
         }
 
 
+def _precheck_soccerway_score_refresh(
+    sync: OperationalProviderSync,
+    run: _Run,
+    request: RecoveryRequest,
+    window_days: frozenset[date] | None,
+    *,
+    score_only: bool,
+    scoped_ids: tuple[UUID, ...] | None,
+    routes: Sequence[str],
+) -> tuple[dict[str, object] | None, frozenset[date] | None]:
+    if not (score_only and scoped_ids is not None and not routes):
+        return None, window_days
+    from football.product.result_recovery import discover_unmapped_fixtures, due_fixtures
+
+    pre_due = list(due_fixtures(sync.connection, "soccerway", request))
+    if sync.kickoff_tolerance is not None:
+        pre_due.extend(
+            discover_unmapped_fixtures(
+                sync.connection, "soccerway", request, sync.kickoff_tolerance
+            )
+        )
+    if not pre_due:
+        return {
+            "selected_dates": 0,
+            "outcomes": {},
+            "counts": SyncCounts().to_dict(),
+            "fixtures": {},
+            "acquisition": run.counts.to_dict(),
+            "listings_read": [],
+            "competitions_read": {},
+            "corroboration": {},
+            "hybrid_acquisition": run.hybrid.to_dict(),
+            "rejected_matches": {},
+            "errors": {},
+        }, window_days
+    return None, frozenset(f.day for f in pre_due)
+
+
 def recover_soccerway_results(
     sync: OperationalProviderSync,
     client: SoccerwayClient,
@@ -254,6 +292,7 @@ def recover_soccerway_results(
     limit: int,
     day: date | None = None,
     fixture_id: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
     routes: Sequence[str] = (),
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
@@ -270,9 +309,22 @@ def recover_soccerway_results(
     automatically targeted ones. A score refresh ``window`` reads only the daily
     listings of the UTC dates it spans and no competition pages.
     """
+    scoped_ids = tuple(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
+    request = RecoveryRequest(limit, day, fixture_id, window, competition_root, scoped_ids)
     run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, score_only=score_only)
     competitions: dict[str, str] = {}
     window_days = _window_days(window)
+    empty_summary, window_days = _precheck_soccerway_score_refresh(
+        sync,
+        run,
+        request,
+        window_days,
+        score_only=score_only,
+        scoped_ids=scoped_ids,
+        routes=routes,
+    )
+    if empty_summary is not None:
+        return empty_summary
     try:
         _read_listings(run, day, window_days)
         forced = bool(routes) or fixture_id is not None
@@ -295,7 +347,7 @@ def recover_soccerway_results(
             operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
             requestable=client.requestable,
         ),
-        RecoveryRequest(limit, day, fixture_id, window, competition_root),
+        request,
     )
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)

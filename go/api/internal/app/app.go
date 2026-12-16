@@ -464,6 +464,10 @@ var resultRecoveryRetryDelay = time.Minute
 // recovery job or by protected storage work. A busy lane is retried on the
 // existing timer, and wake signals coalesce.
 func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-chan struct{}) {
+	var runnerWake <-chan struct{}
+	if waker, ok := application.syncRunner.(interface{ ResultRecoveryWake() <-chan struct{} }); ok {
+		runnerWake = waker.ResultRecoveryWake()
+	}
 	ticker := time.NewTicker(application.config.ResultRecoveryInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -481,6 +485,7 @@ func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-ch
 		case <-ticker.C:
 		case <-retry:
 		case <-wake:
+		case <-runnerWake:
 		}
 	}
 }

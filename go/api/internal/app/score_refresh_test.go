@@ -43,28 +43,30 @@ func postScoreRefresh(t *testing.T, app *App, body string) (*httptest.ResponseRe
 
 func TestScoreRefreshStartsOneMatchdayRecovery(t *testing.T) {
 	runner := &scoreRefreshRunnerStub{}
-	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos"}`)
+	fixA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos","fixture_ids":["`+fixA+`","`+fixA+`"]}`)
 	if response.Code != http.StatusAccepted || len(runner.started) != 1 {
 		t.Fatalf("status %d, started %d: %s", response.Code, len(runner.started), response.Body)
 	}
 	if payload["reused"] != false || payload["run_id"] == "" {
 		t.Fatalf("unexpected payload %v", payload)
 	}
-	assertMatchdayRecovery(t, runner.started[0], "2026-11-29", "Africa/Lagos")
+	assertMatchdayRecovery(t, runner.started[0], "2026-11-29", "Africa/Lagos", fixA)
 }
 
 // assertMatchdayRecovery checks that a started run recovers exactly one matchday.
-func assertMatchdayRecovery(t *testing.T, request SyncRequest, day, timezone string) {
+func assertMatchdayRecovery(t *testing.T, request SyncRequest, day, timezone, fixtureIDs string) {
 	t.Helper()
 	if request.Type != SyncResultRecovery || request.ScoreRefreshMatchday != day ||
-		request.ScoreRefreshTimezone != timezone || request.Date != "" || request.FixtureID != "" {
+		request.ScoreRefreshTimezone != timezone || request.ScoreRefreshFixtureIDs != fixtureIDs ||
+		request.Date != "" || request.FixtureID != "" {
 		t.Fatalf("unexpected request %+v", request)
 	}
 	args, err := syncCommandArgs(request)
-	if err != nil || !strings.Contains(strings.Join(args, " "), "recover-results --matchday "+day+" --timezone "+timezone) {
+	if err != nil || !strings.Contains(strings.Join(args, " "), "recover-results --matchday "+day+" --timezone "+timezone+" --fixture-ids "+fixtureIDs) {
 		t.Fatalf("command %v %v", args, err)
 	}
-	if parameters := syncParameters(request); parameters["score_refresh_matchday"] != day || parameters["score_refresh_timezone"] != timezone {
+	if parameters := syncParameters(request); parameters["score_refresh_matchday"] != day || parameters["score_refresh_timezone"] != timezone || parameters["score_refresh_fixture_ids"] != fixtureIDs {
 		t.Fatalf("parameters %v", parameters)
 	}
 }
@@ -72,7 +74,7 @@ func assertMatchdayRecovery(t *testing.T, request SyncRequest, day, timezone str
 func TestScoreRefreshReusesARecentRunOfTheSameMatchday(t *testing.T) {
 	recent := refreshRun("SUCCEEDED", "2026-11-29", "Africa/Lagos")
 	runner := &scoreRefreshRunnerStub{recent: &recent}
-	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos"}`)
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos","fixture_ids":["00000000-0000-4000-8000-000000000001"]}`)
 	if response.Code != http.StatusOK || len(runner.started) != 0 || payload["reused"] != true || payload["recovered"] != float64(2) {
 		t.Fatalf("recent: %d %v", response.Code, payload)
 	}
@@ -84,12 +86,12 @@ func TestScoreRefreshReusesARecentRunOfTheSameMatchday(t *testing.T) {
 func TestScoreRefreshJoinsTheActiveRunOfTheSameMatchdayOnly(t *testing.T) {
 	active := refreshRun("RUNNING", "2026-11-30", "Africa/Lagos")
 	runner := &scoreRefreshRunnerStub{syncRunnerStub: syncRunnerStub{startErr: syncConflictError{ActiveRun: active}}}
-	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos"}`)
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos","fixture_ids":["00000000-0000-4000-8000-000000000001"]}`)
 	if response.Code != http.StatusAccepted || payload["reused"] != true || payload["status"] != "RUNNING" {
 		t.Fatalf("join: %d %v", response.Code, payload)
 	}
 	// Another matchday's refresh holds the lane: busy, never a join.
-	response, _ = postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-28","timezone":"Africa/Lagos"}`)
+	response, _ = postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-28","timezone":"Africa/Lagos","fixture_ids":["00000000-0000-4000-8000-000000000001"]}`)
 	if response.Code != http.StatusConflict || response.Header().Get("Retry-After") == "" {
 		t.Fatalf("busy: %d %s", response.Code, response.Body)
 	}
@@ -149,7 +151,7 @@ func TestScoreRefreshValidatesOriginContentTypeAndCrossMatchdayCooldown(t *testi
 	}
 
 	// Valid request starts a refresh; an immediate request for a different matchday hits cooldown (429).
-	first := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-29","timezone":"UTC"}`))
+	first := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-29","timezone":"UTC","fixture_ids":["00000000-0000-4000-8000-000000000001"]}`))
 	first.Header.Set("Origin", "http://127.0.0.1:3000")
 	first.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
@@ -158,7 +160,7 @@ func TestScoreRefreshValidatesOriginContentTypeAndCrossMatchdayCooldown(t *testi
 		t.Fatalf("first valid refresh: %d started=%d", response.Code, len(runner.started))
 	}
 
-	second := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-28","timezone":"UTC"}`))
+	second := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-28","timezone":"UTC","fixture_ids":["00000000-0000-4000-8000-000000000001"]}`))
 	second.Header.Set("Origin", "http://127.0.0.1:3000")
 	second.Header.Set("Content-Type", "application/json")
 	response = httptest.NewRecorder()
@@ -184,8 +186,10 @@ func TestScoreRefreshCompetitionScopedStartsConcurrently(t *testing.T) {
 
 	compA := "11111111-1111-4111-8111-111111111111"
 	compB := "22222222-2222-4222-8222-222222222222"
-	respA, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"`+compA+`"}`)
-	respB, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"`+compB+`"}`)
+	fixA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	fixB := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	respA, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"`+compA+`","fixture_ids":["`+fixA+`"]}`)
+	respB, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"`+compB+`","fixture_ids":["`+fixB+`"]}`)
 	if respA.Code != http.StatusAccepted || respB.Code != http.StatusAccepted || len(runner.started) != 2 {
 		t.Fatalf("concurrent competitions: A=%d B=%d started=%d", respA.Code, respB.Code, len(runner.started))
 	}
@@ -308,5 +312,137 @@ func TestScoreRefreshViewSeparatesExecutionAndCoverageStatusAndExposesOutcomes(t
 	}
 	if view.FixtureOutcomes["f1"].Disposition != "CONSENSUS_APPLIED" || !view.FixtureOutcomes["f1"].ConsensusApplied {
 		t.Fatalf("unexpected fixture outcomes: %v", view.FixtureOutcomes)
+	}
+}
+
+type validatingScoreRefreshRunnerStub struct {
+	scoreRefreshRunnerStub
+	eligible []string
+	skipped  int
+}
+
+func (runner *validatingScoreRefreshRunnerStub) ValidateScoreRefreshFixtures(
+	_ context.Context, _, _, _ string, _ []string,
+) ([]string, int, error) {
+	return runner.eligible, runner.skipped, nil
+}
+
+func TestScoreRefreshRequiresValidFixtureIDsWithoutFullDayFallback(t *testing.T) {
+	for _, body := range []string{
+		`{"date":"2026-11-29","timezone":"UTC"}`,
+		`{"date":"2026-11-29","timezone":"UTC","fixture_ids":[]}`,
+		`{"date":"2026-11-29","timezone":"UTC","fixture_ids":["not-a-uuid"]}`,
+	} {
+		runner := &scoreRefreshRunnerStub{}
+		response, _ := postScoreRefresh(t, newAdminTestApp(runner), body)
+		if response.Code != http.StatusBadRequest || len(runner.started) != 0 {
+			t.Fatalf("%s: status=%d started=%d", body, response.Code, len(runner.started))
+		}
+	}
+}
+
+func TestScoreRefreshBackendValidationFiltersIneligibleAndReturnsNoopWhenEmpty(t *testing.T) {
+	fixA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	fixB := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	noopRunner := &validatingScoreRefreshRunnerStub{eligible: nil, skipped: 2}
+	resp, payload := postScoreRefresh(t, newAdminTestApp(noopRunner), `{"date":"2026-11-29","timezone":"UTC","fixture_ids":["`+fixA+`","`+fixB+`"]}`)
+	if resp.Code != http.StatusOK || len(noopRunner.started) != 0 || payload["status"] != "SUCCEEDED" {
+		t.Fatalf("noop: code=%d started=%d payload=%v", resp.Code, len(noopRunner.started), payload)
+	}
+	result := payload["result"].(map[string]interface{})
+	if result["selected"] != float64(0) || result["skipped"] != float64(2) {
+		t.Fatalf("noop result=%v", result)
+	}
+
+	filteredRunner := &validatingScoreRefreshRunnerStub{eligible: []string{fixB}, skipped: 1}
+	resp, _ = postScoreRefresh(t, newAdminTestApp(filteredRunner), `{"date":"2026-11-29","timezone":"UTC","fixture_ids":["`+fixA+`","`+fixB+`"]}`)
+	if resp.Code != http.StatusAccepted || len(filteredRunner.started) != 1 || filteredRunner.started[0].ScoreRefreshFixtureIDs != fixB {
+		t.Fatalf("filtered: code=%d started=%+v", resp.Code, filteredRunner.started)
+	}
+}
+
+func TestScoreRefreshOverlappingVsDisjointActiveRuns(t *testing.T) {
+	fixA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	fixB := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	active := refreshRun("RUNNING", "2026-11-30", "Africa/Lagos")
+	active.Parameters["score_refresh_fixture_ids"] = fixA
+	runner := &scoreRefreshRunnerStub{syncRunnerStub: syncRunnerStub{startErr: syncConflictError{ActiveRun: active}}}
+
+	// Same/subset fixture set joins the active run.
+	resp, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos","fixture_ids":["`+fixA+`"]}`)
+	if resp.Code != http.StatusAccepted || payload["reused"] != true {
+		t.Fatalf("subset join: code=%d payload=%v", resp.Code, payload)
+	}
+
+	// Disjoint fixture set on same matchday gets 409 Conflict instead of silently dropping fixB.
+	resp, _ = postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos","fixture_ids":["`+fixB+`"]}`)
+	if resp.Code != http.StatusConflict {
+		t.Fatalf("disjoint conflict: code=%d body=%s", resp.Code, resp.Body)
+	}
+}
+
+func TestIsAwaitingResultFixtureClassification(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name         string
+		status       string
+		ago          time.Duration
+		scoreMissing bool
+		want         bool
+	}{
+		{"settled finished", "FINISHED", 2 * time.Hour, false, false},
+		{"finished missing score", "FINISHED", 2 * time.Hour, true, true},
+		{"live inside 4h window", "LIVE", 1 * time.Hour, true, false},
+		{"live overdue >4h", "LIVE", 5 * time.Hour, true, true},
+		{"scheduled 0-4h overdue", "SCHEDULED", 2 * time.Hour, true, true},
+		{"suspended 0-4h", "SUSPENDED", 1 * time.Hour, true, true},
+		{"interrupted 0-4h", "INTERRUPTED", 1 * time.Hour, true, true},
+		{"upcoming", "SCHEDULED", -1 * time.Hour, true, false},
+		{"postponed", "POSTPONED", 5 * time.Hour, true, false},
+		{"cancelled", "CANCELLED", 5 * time.Hour, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isAwaitingResultFixture(tc.status, now.Add(-tc.ago), now, tc.scoreMissing); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScoreRefreshViewIncludesProblemFixturesAndCounts(t *testing.T) {
+	run := refreshRun("SUCCEEDED", "2026-12-15", "UTC")
+	run.Summary["result"] = map[string]interface{}{
+		"outcome":    "PARTIAL",
+		"selected":   float64(12),
+		"resolved":   float64(10),
+		"refreshed":  float64(10),
+		"unresolved": float64(1),
+		"failed":     float64(1),
+		"skipped":    float64(2),
+	}
+	run.Summary["problem_fixtures"] = []interface{}{
+		map[string]interface{}{
+			"fixture_id":   "f-fail",
+			"fixture_name": "Arsenal vs Chelsea",
+			"disposition":  "PROVIDER_UNAVAILABLE",
+			"reason":       "Provider unavailable",
+		},
+	}
+	view := scoreRefreshView(run, false)
+	if view.Result["selected"] != 12 || view.Result["resolved"] != 10 || view.Result["failed"] != 1 || view.Result["skipped"] != 2 {
+		t.Fatalf("unexpected counts: %v", view.Result)
+	}
+	if len(view.ProblemFixtures) != 1 || view.ProblemFixtures[0].FixtureName != "Arsenal vs Chelsea" {
+		t.Fatalf("unexpected problem fixtures: %+v", view.ProblemFixtures)
+	}
+}
+
+func TestWakeResultRecoveryCoalescesAndTriggersImmediately(t *testing.T) {
+	runner := &CommandSyncRunner{resultRecoveryWake: make(chan struct{}, 1)}
+	runner.WakeResultRecovery()
+	runner.WakeResultRecovery()
+	if len(runner.ResultRecoveryWake()) != 1 {
+		t.Fatalf("expected coalesced wake length 1, got %d", len(runner.ResultRecoveryWake()))
 	}
 }

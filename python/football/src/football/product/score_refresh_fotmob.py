@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -161,10 +162,14 @@ def select_score_refresh_fotmob_leagues(
     day: date | None = None,
     window: tuple[datetime, datetime] | None = None,
     fixture_id: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
     competition_root: UUID | None = None,
     max_leagues: int | None = None,
 ) -> FotmobLeaguePlan:
     """Select mapped FotMob leagues needed by eligible verified unresolved fixtures."""
+    scoped_ids = list(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
+    if scoped_ids is not None and not scoped_ids:
+        return FotmobLeaguePlan(selected=(), deferred=())
     start, end = _window_bounds(day=day, window=window)
     rows = connection.execute(
         """SELECT f.fixture_id::text,
@@ -186,7 +191,12 @@ def select_score_refresh_fotmob_leagues(
              ON p.id = cm.provider_id
             AND p.code = 'fotmob'
            WHERE f.identity_status = 'VERIFIED'
+             AND f.kickoff_at <= statement_timestamp()
              AND f.status NOT IN ('CANCELLED', 'POSTPONED', 'ABANDONED', 'WALKOVER')
+             AND NOT (
+                 f.status IN ('LIVE', 'HALF_TIME')
+                 AND f.kickoff_at >= statement_timestamp() - interval '4 hours'
+             )
              AND NOT (
                  f.status IN ('FINISHED', 'AWARDED')
                  AND f.home_score IS NOT NULL
@@ -208,6 +218,7 @@ def select_score_refresh_fotmob_leagues(
              AND (%(start)s::timestamptz IS NULL OR f.kickoff_at >= %(start)s::timestamptz)
              AND (%(end)s::timestamptz IS NULL OR f.kickoff_at < %(end)s::timestamptz)
              AND (%(fixture_id)s::uuid IS NULL OR f.fixture_id = %(fixture_id)s::uuid)
+             AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
              AND (
                  %(competition_root)s::uuid IS NULL
                  OR football.product_competition_root(f.competition_id) = %(competition_root)s::uuid
@@ -216,6 +227,7 @@ def select_score_refresh_fotmob_leagues(
             "start": start,
             "end": end,
             "fixture_id": fixture_id,
+            "fixture_ids": scoped_ids,
             "competition_root": competition_root,
         },
     ).fetchall()
@@ -233,6 +245,7 @@ def create_score_refresh_fotmob_client(
     day: date | None = None,
     window: tuple[datetime, datetime] | None = None,
     fixture_id: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
     competition_root: UUID | None = None,
     max_leagues: int | None = None,
     concurrency: int | None = None,
@@ -257,6 +270,7 @@ def create_score_refresh_fotmob_client(
         day=day,
         window=window,
         fixture_id=fixture_id,
+        fixture_ids=fixture_ids,
         competition_root=competition_root,
         max_leagues=effective_max_leagues,
     )
