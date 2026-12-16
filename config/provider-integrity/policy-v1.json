@@ -124,6 +124,11 @@
       "providers": ["soccervital", "football_data_uk"],
       "relation": "UNKNOWN",
       "evidence": "No recorded evidence that SoccerVital and Football-Data.co.uk collect independently; counts as dependent."
+    },
+    {
+      "providers": ["btfscores", "btfstats"],
+      "relation": "DEPENDENT",
+      "evidence": "BTFScores and BTFStats share the BTF network upstream feed, native match IDs, and direct cross-links; never count as independent corroboration."
     }
   ],
   "official_results": {

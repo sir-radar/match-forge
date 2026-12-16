@@ -125,6 +125,9 @@ const (
 	// SyncSoccerVital and SyncSoccerVitalLive run SoccerVital sync and live polling on dedicated lanes.
 	SyncSoccerVital     SyncType = "SOCCERVITAL_SYNC"
 	SyncSoccerVitalLive SyncType = "SOCCERVITAL_LIVE"
+	// SyncBTFScores and SyncBTFScoresLive run BTFScores sync and live polling on dedicated lanes.
+	SyncBTFScores     SyncType = "BTFSCORES_SYNC"
+	SyncBTFScoresLive SyncType = "BTFSCORES_LIVE"
 )
 
 // providerIntegrityKinds are the assessment kinds a PROVIDER_INTEGRITY run may start.
@@ -2016,6 +2019,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			           WHEN 'FOTMOB_SYNC' THEN 'fotmob'
 			           WHEN 'PITCHAPI_SYNC' THEN 'pitchapi'
 			           WHEN 'SOCCERVITAL_SYNC' THEN 'soccervital'
+			           WHEN 'BTFSCORES_SYNC' THEN 'btfscores'
 			           ELSE 'api_football'
 			       END AS provider_code,
 			       finished_at,
@@ -2028,7 +2032,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       COALESCE(summary->'fixture_acquisition'->'days', summary->'days') AS day_summaries
 			FROM football.product_sync_runs
 			WHERE status = 'SUCCEEDED'
-			  AND sync_type IN ('MVP_SYNC', 'SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC', 'SOCCERVITAL_SYNC')
+			  AND sync_type IN ('MVP_SYNC', 'SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC', 'SOCCERVITAL_SYNC', 'BTFSCORES_SYNC')
 			ORDER BY sync_type, finished_at DESC
 		),
 		enrichment_agg AS (
@@ -2037,7 +2041,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       count(DISTINCT r.canonical_fixture_id) FILTER (WHERE r.resource_type = 'STATISTICS') AS enriched_count
 			FROM football.product_provider_resource_observations r
 			JOIN football.product_effective_fixtures f ON f.fixture_id = r.canonical_fixture_id
-			WHERE r.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football', 'soccervital')
+			WHERE r.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football', 'soccervital', 'btfscores')
 			  AND f.kickoff_at >= CURRENT_DATE - interval '7 days'
 			  AND f.kickoff_at < CURRENT_DATE + interval '8 days'
 			GROUP BY r.provider_code, (f.kickoff_at AT TIME ZONE 'UTC')::date
@@ -2348,6 +2352,8 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncRetryRecoverableMappings: "retry-recoverable-mappings",
 		SyncSoccerVital:              "soccervital-sync",
 		SyncSoccerVitalLive:          "soccervital-live",
+		SyncBTFScores:                "btfscores-sync",
+		SyncBTFScoresLive:            "btfscores-live",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)

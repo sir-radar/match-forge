@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
 Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse | SoccervitalResponse
 
-RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football", "soccervital")
+RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football", "soccervital", "btfscores")
 LEASE = timedelta(minutes=15)
 ACCESS_DENIED_BACKOFF = timedelta(hours=6)
 # Finished results are rechecked for provider corrections at these offsets from

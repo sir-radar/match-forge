@@ -88,6 +88,8 @@ type Config struct {
 	SoccerVitalSyncInterval time.Duration
 	// SoccerVitalDetailsLimit bounds per-run result/event detail fetches (0..100, default 10).
 	SoccerVitalDetailsLimit int
+	// BTFScoresEnabled reflects MATCHFORGE_BTFSCORES_ENABLED (default true).
+	BTFScoresEnabled bool
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
 	// off stops browser delivery only; publication and syncs continue.
 	EventStreamsEnabled bool
@@ -184,6 +186,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		SoccerVitalLiveEnabled:     soccerVitalLive,
 		SoccerVitalSyncInterval:    soccerVitalInterval,
 		SoccerVitalDetailsLimit:    soccerVitalLimit,
+		BTFScoresEnabled:           strings.TrimSpace(os.Getenv("MATCHFORGE_BTFSCORES_ENABLED")) != "false",
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {

@@ -54,13 +54,13 @@ var (
 	historyStatuses  = []string{"QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"}
 	// Live Sync filters by provider; each provider owns one acquisition sync type.
 	providerSyncTypes = map[string]SyncType{"fotmob": SyncFotMob, "pitchapi": SyncPitchAPI,
-		"soccerway": SyncSoccerwayLive, "soccervital": SyncSoccerVitalLive, "api_football": SyncMVP}
+		"soccerway": SyncSoccerwayLive, "soccervital": SyncSoccerVitalLive, "btfscores": SyncBTFScoresLive, "api_football": SyncMVP}
 	historySyncTypes = []SyncType{SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
 		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncExternalMatchRecovery, SyncHighProbabilitySettlement, SyncFotMob, SyncPitchAPI,
 		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
 		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures, SyncStatisticsRecovery,
 		SyncProviderIntegrity, SyncProviderCoverageAudit, SyncCoverageGapRepair,
-		SyncRetryRecoverableMappings, SyncSoccerVital, SyncSoccerVitalLive}
+		SyncRetryRecoverableMappings, SyncSoccerVital, SyncSoccerVitalLive, SyncBTFScores, SyncBTFScoresLive}
 )
 
 func parseSyncRunHistoryFilters(request *http.Request) (SyncRunHistoryFilters, error) {
