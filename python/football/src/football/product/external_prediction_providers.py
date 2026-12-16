@@ -667,7 +667,11 @@ def _parse_btfstats_tip(
 
     kickoff_at = _btfstats_unix_utc(fixture.get("ts"))
     raw_id = fixture.get("id")
-    provider_fixture_id = str(raw_id) if raw_id is not None else None
+    provider_fixture_id = (
+        str(raw_id).strip() or None
+        if raw_id is not None and not isinstance(raw_id, bool)
+        else None
+    )
     bookmaker_raw = tip.get("b")
     source_bookmaker = (
         bookmaker_raw.strip() if isinstance(bookmaker_raw, str) and bookmaker_raw.strip() else None
@@ -693,7 +697,7 @@ def _parse_btfstats_tip(
         mapped,
         kickoff_at=kickoff_at,
         source_timezone="UTC" if kickoff_at is not None else None,
-        provider_code="btfstats",
+        provider_code="btfstats" if provider_fixture_id else None,
         provider_fixture_id=provider_fixture_id,
         source_odds=_btfstats_positive_float(tip.get("o")),
         source_bookmaker=source_bookmaker,
