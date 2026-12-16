@@ -1038,6 +1038,16 @@
       "kind": "derived",
       "writer": "matchforge_worker"
     },
+    "product_standings_snapshot_entries": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
+    "product_standings_snapshots": {
+      "domain": "analytics",
+      "kind": "derived",
+      "writer": "matchforge_worker"
+    },
     "product_sync_run_lane_claims": {
       "domain": "operations",
       "kind": "operational",
