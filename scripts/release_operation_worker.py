@@ -879,6 +879,7 @@ class Worker:
         changed = False
         if progress["status"] not in {"RETRY_SCHEDULED", "FAILED", "BLOCKED"} | WAITING_AGAIN:
             changed = progress.pop("failure", None) is not None
+            changed = progress.pop("error", None) is not None or changed
             # A successful step ends the run of automatic restarts after failures.
             changed = progress.pop("auto_recoveries", None) is not None or changed
         changed = progress.pop("connection_waits", None) is not None or changed
@@ -1511,6 +1512,10 @@ class Worker:
         reference = declaration_digest(operation, activation)
         progress["declaration_sha256"] = reference
         progress["cutoff"] = activation["cutoff"]
+        progress.update(status="RUNNING", reason=None, executing_sha=running["sha"])
+        progress.pop("error", None)
+        progress.pop("failure", None)
+        self.save(operation["id"], progress)
         handler = operations.execution_handler(operation)
         reviewed = {
             operations.FIXTURE_KICKOFF_HANDLER: self.recover_reviewed_kickoffs,
@@ -3799,6 +3804,8 @@ class Worker:
     def complete(
         self, key: str, progress: dict[str, Any], running: dict[str, Any], result: str
     ) -> bool:
+        progress.pop("error", None)
+        progress.pop("failure", None)
         progress.update(
             status="COMPLETED",
             completed_at=iso(self.now()),

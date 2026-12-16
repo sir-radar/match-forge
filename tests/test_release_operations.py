@@ -2653,3 +2653,99 @@ def test_resolution_operation_handlers_request_writable_connections(
 
     assert len(connect_calls) == 4
     assert all(call.get("read_only") is False for call in connect_calls)
+
+
+def test_execute_clears_stale_blocked_status_while_running_and_on_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    old_sha = "a" * 40
+    new_sha = "b" * 40
+    operation = ledger_operation(
+        id="retry-mappings",
+        handler=operations.RETRY_RECOVERABLE_MAPPINGS_HANDLER,
+    )
+    state = serving_state(operation, releases=[])
+    state["running"]["sha"] = new_sha
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "check_migrations", lambda *_a, **_kw: None)
+    monkeypatch.setattr(worker.agent, "probe_running", lambda _running: {"status": "ok"})
+
+    observed_during_run: dict[str, Any] = {}
+
+    def fake_handler(op: dict[str, Any], prog: dict[str, Any], running: dict[str, Any]) -> bool:
+        status_path = worker.directory / "operation-status" / f"{op['id']}.json"
+        observed_during_run.update(json.loads(status_path.read_text()))
+        return worker.complete(op["id"], prog, running, "Recovered.")
+
+    monkeypatch.setattr(worker, "retry_recoverable_mappings", fake_handler)
+
+    progress: dict[str, Any] = {
+        "status": "BLOCKED",
+        "following_sha": old_sha,
+        "reason": "Recoverable mapping retry failed: ReadOnlySqlTransaction",
+        "error": f"{module.RELEASE_HEALED_BLOCKS[0]}: cannot execute INSERT",
+        "failure": {
+            "at": "2026-12-16T13:01:34Z",
+            "error": f"{module.RELEASE_HEALED_BLOCKS[0]}: cannot execute INSERT",
+            "sha": old_sha,
+            "summary": "ReadOnlySqlTransaction",
+        },
+    }
+    activation = state["operation_activation"][operation["id"]]
+    assert worker.run_operation(operation, activation, progress, state["running"]) is True
+
+    assert observed_during_run["status"] == "RUNNING"
+    assert observed_during_run["executing_sha"] == new_sha
+    assert observed_during_run["reason"] is None
+    assert "error" not in observed_during_run
+    assert "failure" not in observed_during_run
+
+    final = json.loads((worker.directory / "operation-status" / "retry-mappings.json").read_text())
+    assert final["status"] == "COMPLETED"
+    assert final["verified_sha"] == new_sha
+    assert final["reason"] is None
+    assert "error" not in final
+    assert "failure" not in final
+
+
+def test_execute_records_new_failure_if_handler_blocks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    old_sha = "a" * 40
+    new_sha = "b" * 40
+    operation = ledger_operation(
+        id="retry-mappings",
+        handler=operations.RETRY_RECOVERABLE_MAPPINGS_HANDLER,
+    )
+    state = serving_state(operation, releases=[])
+    state["running"]["sha"] = new_sha
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "check_migrations", lambda *_a, **_kw: None)
+    monkeypatch.setattr(worker.agent, "probe_running", lambda _running: {"status": "ok"})
+
+    def failing_handler(
+        _op: dict[str, Any], _prog: dict[str, Any], _running: dict[str, Any]
+    ) -> bool:
+        raise module.Block("New failure on new sha")
+
+    monkeypatch.setattr(worker, "retry_recoverable_mappings", failing_handler)
+
+    progress: dict[str, Any] = {
+        "status": "BLOCKED",
+        "following_sha": old_sha,
+        "reason": "Old block",
+        "error": f"{module.RELEASE_HEALED_BLOCKS[0]}: old error",
+        "failure": {"at": "2026-12-16T13:01:34Z", "error": "old", "sha": old_sha},
+    }
+    activation = state["operation_activation"][operation["id"]]
+    assert worker.run_operation(operation, activation, progress, state["running"]) is False
+
+    final = json.loads((worker.directory / "operation-status" / "retry-mappings.json").read_text())
+    assert final["status"] == "BLOCKED"
+    assert final["reason"] == "New failure on new sha"
+    assert final["failure"]["sha"] == new_sha
+    assert final["failure"]["error"] == "New failure on new sha"
