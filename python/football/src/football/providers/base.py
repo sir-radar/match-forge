@@ -130,7 +130,7 @@ class UrllibHttpTransport:
                     delay = requested
             except (URLError, OSError, ProviderIncompleteBodyError) as error:
                 failure = error
-                retryable = not _is_cert_verification_error(error)
+                retryable = not is_cert_verification_error(error)
                 status = None
             else:
                 if len(payload) > max_bytes:
@@ -174,7 +174,7 @@ class UrllibHttpTransport:
                     preload_content=False,
                 )
             except (urllib3.exceptions.HTTPError, OSError) as error:
-                if not _is_cert_verification_error(error) and attempt < self._max_attempts:
+                if not is_cert_verification_error(error) and attempt < self._max_attempts:
                     sleep(delay)
                     continue
                 raise ProviderFetchError(
@@ -192,7 +192,7 @@ class UrllibHttpTransport:
                     timeout_seconds=timeout_seconds,
                 )
             except (urllib3.exceptions.HTTPError, OSError, ProviderIncompleteBodyError) as error:
-                if not _is_cert_verification_error(error) and attempt < self._max_attempts:
+                if not is_cert_verification_error(error) and attempt < self._max_attempts:
                     sleep(delay)
                     continue
                 raise ProviderFetchError(
@@ -228,7 +228,7 @@ class UrllibHttpTransport:
                     f"provider fetch failed for {url}: attempt {attempt}/"
                     f"{self._max_attempts}; exception=HTTPError; http_status={resp.status}"
                 )
-            raw = _read_stream_bounded(
+            raw = read_stream_bounded(
                 resp.stream(65536, decode_content=False),
                 headers=resp.headers,
                 max_bytes=max_bytes,
@@ -264,7 +264,7 @@ class FootballDataProvider(Protocol):
     def fetch(self, resource: SourceResource) -> bytes: ...
 
 
-def _decoded_body(payload: bytes, encoding: str | None, max_bytes: int, url: str) -> bytes:
+def decode_http_body(payload: bytes, encoding: str | None, max_bytes: int, url: str) -> bytes:
     """Decompress a gzip body without letting it expand past ``max_bytes``."""
     if (encoding or "").strip().lower() != "gzip":
         return payload
@@ -280,12 +280,15 @@ def _decoded_body(payload: bytes, encoding: str | None, max_bytes: int, url: str
     return body
 
 
+_decoded_body = decode_http_body
+
+
 def _validate_transport_limits(max_bytes: int, timeout_seconds: float) -> None:
     if max_bytes <= 0 or timeout_seconds <= 0 or not isfinite(timeout_seconds):
         raise ProviderFetchError("positive finite transport limits required")
 
 
-def _is_cert_verification_error(error: BaseException) -> bool:
+def is_cert_verification_error(error: BaseException) -> bool:
     """Return True when ``error`` or its cause chain represents a TLS certificate failure."""
     queue: list[BaseException] = [error]
     seen: set[int] = set()
@@ -330,7 +333,7 @@ def _build_http_response(
     )
 
 
-def _read_stream_bounded(
+def read_stream_bounded(
     chunks_iter: Iterable[bytes],
     *,
     headers: Any,

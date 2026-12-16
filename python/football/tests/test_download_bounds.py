@@ -424,3 +424,30 @@ def test_pooled_transport_enforces_bounds_content_length_deadline_and_gzip(
     transport._pool = FakePool([redirect])
     with pytest.raises(ProviderFetchError, match="redirect refused: 302"):
         transport.get("https://example.test/302", timeout_seconds=1, max_bytes=64)
+
+
+def test_pitchapi_transport_does_not_retry_certificate_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.providers.pitchapi import UrllibPitchApiTransport
+
+    attempts = 0
+    delays: list[float] = []
+
+    def untrusted(*_args: object, **_kwargs: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        raise URLError(SSLCertVerificationError("certificate verify failed"))
+
+    monkeypatch.setattr("football.providers.pitchapi.open_bounded", untrusted)
+    transport = UrllibPitchApiTransport(max_attempts=3, sleep_fn=delays.append)
+    with pytest.raises(ProviderFetchError, match="PitchAPI transport failed"):
+        transport.get(
+            "https://api.pitchapi.dev/v1/matches",
+            api_key="test-key",
+            connection_timeout_seconds=1.0,
+            request_timeout_seconds=1.0,
+            max_bytes=1024,
+        )
+    assert attempts == 1
+    assert delays == []
