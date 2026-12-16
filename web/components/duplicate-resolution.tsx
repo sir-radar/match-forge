@@ -1,7 +1,7 @@
 "use client";
 
 import { useMatchdayRun, type MatchdayWatch } from "@/hooks/use-matchday-run";
-import { Icon } from "@/components/icon";
+import { IconActionButton } from "@/components/icon-action-button";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { useDuplicateSelection } from "@/components/fixture-duplicates";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -60,9 +60,20 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
 
 export function DuplicateResolutionButton({ control }: { control: DuplicateResolutionControl }) {
   const label = "Resolve every safely identifiable duplicate on this day";
-  return <button type="button" className="score-refresh" aria-label={label} title={label} disabled={control.running} aria-busy={control.running} onClick={control.start} data-testid="resolve-duplicates">
-    <Icon name="refresh" className={control.running ? "spinning" : ""} /><span>Resolve Duplicates</span>
-  </button>;
+  const tooltip = control.running ? "Resolving duplicates…" : "Resolve Duplicates";
+  return (
+    <IconActionButton
+      icon="git-merge"
+      label={label}
+      tooltip={tooltip}
+      spinning={control.running}
+      busy={control.running}
+      onClick={control.start}
+      className="score-refresh"
+      tone="primary"
+      testId="resolve-duplicates"
+    />
+  );
 }
 
 const when = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: DISPLAY_TIME_ZONE });

@@ -589,6 +589,16 @@ type FormMatch struct {
 	ScoreBasis       string    `json:"score_basis,omitempty"`
 	CompetitionScope string    `json:"competition_scope,omitempty"`
 	Verification     string    `json:"verification,omitempty"`
+	HTHomeGoals      *int      `json:"ht_home_goals,omitempty"`
+	HTAwayGoals      *int      `json:"ht_away_goals,omitempty"`
+	HTHomeCorners    *int      `json:"ht_home_corners,omitempty"`
+	HTAwayCorners    *int      `json:"ht_away_corners,omitempty"`
+	FTHomeCorners    *int      `json:"ft_home_corners,omitempty"`
+	FTAwayCorners    *int      `json:"ft_away_corners,omitempty"`
+	HomeYellowCards  *int      `json:"home_yellow_cards,omitempty"`
+	AwayYellowCards  *int      `json:"away_yellow_cards,omitempty"`
+	HomeRedCards     *int      `json:"home_red_cards,omitempty"`
+	AwayRedCards     *int      `json:"away_red_cards,omitempty"`
 }
 
 // FormWindow is one policy-governed selection; FixtureIDs trace every symbol.
@@ -877,6 +887,10 @@ type ExternalPrediction struct {
 	ResultProvider               *string             `json:"result_provider"`
 	ResultUpdatedAt              *time.Time          `json:"result_updated_at"`
 	Rivalry                      *FixtureRivalry     `json:"rivalry"`
+	SourceOdds                   *float64            `json:"source_odds,omitempty"`
+	SourceBookmaker              *string             `json:"source_bookmaker,omitempty"`
+	SourcePublishedAt            *time.Time          `json:"source_published_at,omitempty"`
+	ProviderMetadata             json.RawMessage     `json:"provider_metadata,omitempty"`
 }
 
 // ExternalAssociation explains how a pick was linked to a MatchForge fixture.

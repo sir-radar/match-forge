@@ -296,8 +296,8 @@ describe("FixtureExplorer", () => {
     const group = parseFixtureGroups({ groups: [{ competition, fixtures: [unavailable] }] })[0];
     render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
     expect(await screen.findByRole("heading", { name: "Recent form" })).toBeInTheDocument();
-    expect(screen.getByText("W")).toBeInTheDocument();
-    expect(screen.getByText("D")).toBeInTheDocument();
+    expect(screen.getByText("2–0")).toBeInTheDocument();
+    expect(screen.getByText("1–1")).toBeInTheDocument();
     expect(screen.getAllByText("Not enough qualified match history")).toHaveLength(2);
   });
 
@@ -316,11 +316,14 @@ describe("FixtureExplorer", () => {
     const group = parseFixtureGroups({ groups: [{ competition, fixtures: [fixture] }] })[0];
     render(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} />);
     expect(await screen.findByText("Last 5 official results · newest first →")).toBeInTheDocument();
-    expect(screen.getByLabelText("L 0-3 at Liverpool, 2026-09-20, awarded")).toHaveTextContent("L*");
-    expect(screen.getByText("Form details")).toBeInTheDocument();
+    const awardedTile = screen.getByLabelText("L 3–0 (A) at Liverpool, 2026-09-20, awarded");
+    expect(awardedTile).toHaveTextContent("3–0*");
+    expect(awardedTile).toHaveAttribute("data-venue", "A");
+    expect(screen.getByText(/Form notes \(3\)/)).toBeInTheDocument();
     expect(screen.getByText("Only 2 of 5 results available")).toBeInTheDocument();
     expect(screen.getByText("Oldest match is more than 180 days before kickoff")).toBeInTheDocument();
-    expect(screen.getByText(/at Liverpool.*\(not yet qualified\)/)).toBeInTheDocument();
+    fireEvent.click(awardedTile);
+    expect(screen.getByText(/Canonical result \(not yet qualified history\)/)).toBeInTheDocument();
   });
 
   it("reloads context only when a committed change names it, never its immutable forecast", async () => {
@@ -349,7 +352,7 @@ describe("FixtureExplorer", () => {
       view.rerender(<ExpandedFixture fixture={group.fixtures[0]} competition={group.competition} changes={{ live: 1, context: 1 }} />);
       await act(async () => { await Promise.resolve(); });
       expect(contextRequests).toBe(2);
-      expect(screen.getByText("W")).toBeInTheDocument();
+      expect(screen.getByText("2–0")).toBeInTheDocument();
       expect(forecastRequests()).toBe(1);
       view.unmount();
     } finally { vi.useRealTimers(); }

@@ -9,7 +9,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 // actions also forward the HttpOnly owner session, which the API verifies.
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview|deletions)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/, /^market-thresholds(?:\/history)?$/,
+const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview|deletions)$"), /^sync-runs$/, new RegExp(`^sync-runs/${UUID}$`), /^external-settlement\/preview$/, /^rivalries$/, /^market-thresholds(?:\/history)?$/,
   /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/, /^provider-coverage$/,
   new RegExp(`^backup/jobs(?:/${UUID}(?:/log)?)?$`)];
 const POSTS = new Map<string, string>([
@@ -24,6 +24,7 @@ const POSTS = new Map<string, string>([
   ["resolution/apply", "/v1/admin/resolution/apply"],
   ["resolution/batch-apply", "/v1/admin/resolution/batch-apply"],
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
+  ["sync/settle-external-predictions", "/v1/admin/sync/settle-external-predictions"],
   ["sync/recover-external-fixture-reviews", "/v1/admin/sync/recover-external-fixture-reviews"],
   ["sync/coverage-audit", "/v1/admin/sync/coverage-audit"],
   ["sync/repair-coverage-gaps", "/v1/admin/sync/repair-coverage-gaps"],

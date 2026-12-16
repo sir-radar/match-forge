@@ -130,6 +130,7 @@ export function ResolveAwaitingReviewsControl({
   };
 
   const busy = starting || active;
+  const tooltip = busy ? "Processing Awaiting Fixture Reviews…" : "Resolve Awaiting Fixture Reviews";
   const completedSummary =
     run && run.status === "SUCCEEDED" ? formatSummaryLine(extractRecovery(run)) : null;
 
@@ -138,11 +139,15 @@ export function ResolveAwaitingReviewsControl({
       <button
         type="button"
         disabled={busy}
+        aria-busy={busy}
+        aria-label="Resolve Awaiting Fixture Reviews"
+        title={tooltip}
+        data-tooltip={tooltip}
+        data-testid="resolve-awaiting-reviews"
         onClick={() => void startRecovery()}
-        className="inline-flex items-center gap-1.5 rounded-sm border border-mf-primary/40 bg-mf-primary/15 px-3 py-1.5 font-mono text-mf-11 font-semibold text-mf-primary transition-colors hover:bg-mf-primary/25 disabled:opacity-50"
+        className="icon-action-btn icon-action-toolbar icon-action-primary"
       >
-        <Icon name="refresh" className="h-3.5 w-3.5" />
-        <span>{busy ? "Processing Awaiting Fixture Reviews..." : "Resolve Awaiting Fixture Reviews"}</span>
+        <Icon name="refresh" className={busy ? "spinning" : ""} />
       </button>
       {completedSummary && (
         <span role="status" aria-live="polite" className="font-mono text-mf-11 text-mf-primary">

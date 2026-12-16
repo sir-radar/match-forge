@@ -309,6 +309,16 @@ export type FormMatch = {
   score_basis?: string;
   competition_scope?: string;
   verification?: "QUALIFIED_HISTORY" | "CANONICAL_RESULT";
+  ht_home_goals?: number | null;
+  ht_away_goals?: number | null;
+  ht_home_corners?: number | null;
+  ht_away_corners?: number | null;
+  ft_home_corners?: number | null;
+  ft_away_corners?: number | null;
+  home_yellow_cards?: number | null;
+  away_yellow_cards?: number | null;
+  home_red_cards?: number | null;
+  away_red_cards?: number | null;
 };
 
 export type FormWindow = {
@@ -676,6 +686,10 @@ export type ExternalPrediction = {
   result_provider: string | null;
   result_updated_at: string | null;
   rivalry: FixtureRivalry | null;
+  source_odds?: number | null;
+  source_bookmaker?: string | null;
+  source_published_at?: string | null;
+  provider_metadata?: Record<string, unknown> | null;
 };
 
 export type ExternalAssociation = {
@@ -1224,6 +1238,16 @@ function optionalFormFields(row: Record<string, unknown>): Partial<FormMatch> {
     if (value !== "QUALIFIED_HISTORY" && value !== "CANONICAL_RESULT") throw new Error("invalid verification");
     fields.verification = value;
   }
+  if (row.ht_home_goals !== undefined) fields.ht_home_goals = nullableNumber(row.ht_home_goals, "ht_home_goals");
+  if (row.ht_away_goals !== undefined) fields.ht_away_goals = nullableNumber(row.ht_away_goals, "ht_away_goals");
+  if (row.ht_home_corners !== undefined) fields.ht_home_corners = nullableNumber(row.ht_home_corners, "ht_home_corners");
+  if (row.ht_away_corners !== undefined) fields.ht_away_corners = nullableNumber(row.ht_away_corners, "ht_away_corners");
+  if (row.ft_home_corners !== undefined) fields.ft_home_corners = nullableNumber(row.ft_home_corners, "ft_home_corners");
+  if (row.ft_away_corners !== undefined) fields.ft_away_corners = nullableNumber(row.ft_away_corners, "ft_away_corners");
+  if (row.home_yellow_cards !== undefined) fields.home_yellow_cards = nullableNumber(row.home_yellow_cards, "home_yellow_cards");
+  if (row.away_yellow_cards !== undefined) fields.away_yellow_cards = nullableNumber(row.away_yellow_cards, "away_yellow_cards");
+  if (row.home_red_cards !== undefined) fields.home_red_cards = nullableNumber(row.home_red_cards, "home_red_cards");
+  if (row.away_red_cards !== undefined) fields.away_red_cards = nullableNumber(row.away_red_cards, "away_red_cards");
   return fields;
 }
 
@@ -1339,6 +1363,12 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
       result_provider: item.result_provider === undefined ? null : nullableText(item.result_provider, "result_provider"),
       result_updated_at: item.result_updated_at === undefined ? null : nullableTimestamp(item.result_updated_at, "result_updated_at"),
       rivalry: parseFixtureRivalry(item.rivalry),
+      ...(item.source_odds === undefined ? {} : { source_odds: nullableNumber(item.source_odds, "source_odds") }),
+      ...(item.source_bookmaker === undefined ? {} : { source_bookmaker: nullableText(item.source_bookmaker, "source_bookmaker") }),
+      ...(item.source_published_at === undefined ? {} : { source_published_at: nullableTimestamp(item.source_published_at, "source_published_at") }),
+      ...(item.provider_metadata === undefined || item.provider_metadata === null || typeof item.provider_metadata !== "object" || Array.isArray(item.provider_metadata)
+        ? {}
+        : { provider_metadata: item.provider_metadata as Record<string, unknown> }),
     };
   });
 }

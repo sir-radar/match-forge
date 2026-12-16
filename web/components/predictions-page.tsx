@@ -10,7 +10,7 @@ import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
 import { Icon } from "@/components/icon";
 import { Logo } from "@/components/logo";
-import { usePredictionChunks, type PredictionEndpoint } from "@/hooks/use-prediction-chunks";
+import { usePredictionChunks, type DedicatedPredictionSource, type PredictionEndpoint } from "@/hooks/use-prediction-chunks";
 import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
@@ -69,6 +69,14 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 const mono = "font-mono tabular-nums";
 const control = "h-8 w-full min-w-0 rounded-sm border border-mf-high bg-mf-container px-2 text-mf-10 text-mf-ink outline-none focus:border-mf-secondary";
 
+const DEDICATED_PREDICTION_SOURCES: ReadonlyArray<{ code: DedicatedPredictionSource; label: string }> = [
+  { code: "soccervital", label: "SoccerVital" },
+  { code: "predictz", label: "PredictZ" },
+  { code: "eaglepredict", label: "EaglePredict" },
+  { code: "statarea", label: "Statarea" },
+  { code: "btfstats", label: "BTFStats" },
+];
+
 export function PredictionsPage({
   initialDate,
   initialArchive,
@@ -78,7 +86,7 @@ export function PredictionsPage({
 }: {
   initialDate: string;
   initialArchive?: ExternalPredictionChunk;
-  lockedSource?: "soccervital" | "predictz" | "eaglepredict" | "statarea";
+  lockedSource?: DedicatedPredictionSource;
   pageTitle?: string;
   pageSubtitle?: string;
 }) {
@@ -143,7 +151,7 @@ export function PredictionsPage({
           } : undefined}
         />
         <MetricStrip reviewed={reviewed} tracked={tracked} />
-        <ExternalSettlementControl day={day} source={filters.source} />
+        <ExternalSettlementControl day={day} source={filters.source} onCompleted={refresh} />
         <FiltersBar
           day={day}
           today={initialDate}
@@ -244,7 +252,7 @@ function Intro({
   onRecoveryCompleted,
   onImported,
 }: {
-  lockedSource?: "soccervital" | "predictz" | "eaglepredict" | "statarea";
+  lockedSource?: DedicatedPredictionSource;
   title?: string;
   subtitle?: string;
   onRecoveryCompleted: () => void;
@@ -252,46 +260,48 @@ function Intro({
 }) {
   const tabs: Array<{ href: string; label: string; active: boolean }> = [
     { href: "/predictions", label: "Overview", active: !lockedSource },
-    { href: "/predictions/soccervital", label: "SoccerVital", active: lockedSource === "soccervital" },
-    { href: "/predictions/predictz", label: "PredictZ", active: lockedSource === "predictz" },
-    { href: "/predictions/eaglepredict", label: "EaglePredict", active: lockedSource === "eaglepredict" },
-    { href: "/predictions/statarea", label: "Statarea", active: lockedSource === "statarea" },
+    ...DEDICATED_PREDICTION_SOURCES.map((source) => ({
+      href: `/predictions/${source.code}`,
+      label: source.label,
+      active: lockedSource === source.code,
+    })),
   ];
   return (
     <section className="w-full border-b border-mf-high bg-mf-lowest px-4 py-3">
-      <div className="mx-auto grid max-w-[1720px] gap-3 lg:grid-cols-[minmax(0,1fr)_520px] lg:items-center">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
-          <p className="mt-1 max-w-3xl text-mf-12 leading-5 text-mf-muted">{subtitle ?? "Public predictions are stored for comparison with MatchForge forecasts."}</p>
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-            <nav aria-label="External prediction sources" className="flex flex-wrap items-center gap-1.5">
-              {tabs.map((tab) => (
-                <Link
-                  key={tab.href}
-                  href={tab.href}
-                  aria-current={tab.active ? "page" : undefined}
-                  className={`rounded-sm border px-2.5 py-1 text-mf-11 font-semibold transition-colors ${mono} ${
-                    tab.active
-                      ? "border-mf-primary bg-mf-primary/15 text-mf-primary"
-                      : "border-mf-high bg-mf-low text-mf-muted hover:border-mf-line hover:text-mf-ink"
-                  }`}
-                >
-                  {tab.label}
-                </Link>
-              ))}
-            </nav>
-            <div className="flex flex-wrap items-center gap-2">
-              <ResolveAwaitingReviewsControl source={lockedSource} onCompleted={onRecoveryCompleted} />
-              {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
-            </div>
+      <div className="mx-auto flex max-w-[1720px] flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
+            {subtitle && <p className="text-mf-12 text-mf-muted">{subtitle}</p>}
           </div>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-sm border border-mf-primary/25 bg-mf-low px-2.5 py-1 text-mf-10 uppercase tracking-wide text-mf-primary ${mono}`}
+            title="External selections never change MatchForge forecast probabilities."
+          >
+            <Icon name="verified" className="h-3.5 w-3.5 shrink-0" />
+            <span>Model influence: 0.00%</span>
+          </span>
         </div>
-
-        <div className="flex items-start gap-2 rounded-sm border border-mf-primary/25 bg-mf-low px-3 py-2">
-          <Icon name="verified" className="h-5 w-5 shrink-0 text-mf-primary" />
-          <div className="min-w-0">
-            <strong className={`text-mf-10 uppercase tracking-wide text-mf-primary ${mono}`}>Model influence: 0.00%</strong>
-            <p className="mt-0.5 text-mf-11 leading-4 text-mf-muted">External selections never change MatchForge forecast probabilities.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <nav aria-label="External prediction sources" className="flex flex-wrap items-center gap-1.5">
+            {tabs.map((tab) => (
+              <Link
+                key={tab.href}
+                href={tab.href}
+                aria-current={tab.active ? "page" : undefined}
+                className={`rounded-sm border px-2.5 py-1 text-mf-11 font-semibold transition-colors ${mono} ${
+                  tab.active
+                    ? "border-mf-primary bg-mf-primary/15 text-mf-primary"
+                    : "border-mf-high bg-mf-low text-mf-muted hover:border-mf-line hover:text-mf-ink"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            ))}
+          </nav>
+          <div className="flex flex-wrap items-center gap-2">
+            <ResolveAwaitingReviewsControl source={lockedSource} onCompleted={onRecoveryCompleted} />
+            {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
           </div>
         </div>
       </div>
@@ -395,7 +405,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
   day: string;
   today: string;
   filters: FacetFilters;
-  lockedSource?: "soccervital" | "predictz" | "eaglepredict" | "statarea";
+  lockedSource?: DedicatedPredictionSource;
   sources: ExternalSourceSummary[];
   count: number;
   refreshing: boolean;
@@ -434,7 +444,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
           <select aria-label="Agreement" className={control} value={filters.agreement} onChange={(event) => onFilterChange("agreement", event.target.value)}><option value="">All Statuses</option><option value="AGREES">Agrees</option><option value="WEAK_SUPPORT">Weak support</option><option value="DISAGREES">Disagrees</option><option value="UNABLE_TO_EVALUATE">Unable to evaluate</option></select>
           <div className="col-span-2 flex items-center gap-1 sm:col-span-1">
             <button type="button" aria-label="Reset filters" onClick={onReset} className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-sm bg-mf-high px-2 text-mf-10 text-mf-muted hover:bg-mf-bright ${mono}`}><span aria-hidden="true">↻</span> Reset</button>
-            <button type="button" aria-label="Refresh filtered data" onClick={onRefresh} className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-mf-primary text-mf-on-primary hover:bg-mf-primary-fixed"><span aria-hidden="true">↻</span></button>
+            <button type="button" aria-label="Refresh filtered data" title="Refresh filtered data" onClick={onRefresh} className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-mf-primary text-mf-on-primary hover:bg-mf-primary-fixed"><Icon name="refresh" className={refreshing ? "h-4 w-4 spinning" : "h-4 w-4"} /></button>
           </div>
         </div>
 
@@ -475,10 +485,7 @@ function Consensus({ rows }: { rows: ExternalConsensus[] }) {
     <section className="w-full border-b border-mf-high bg-mf-surface px-4 py-3" aria-labelledby="consensus-title">
       <div className="mx-auto max-w-[1720px]">
         <header className="mb-1.5 flex flex-col justify-between gap-2 border-b border-mf-high pb-1 sm:flex-row sm:items-center">
-          <div>
-            <div className="flex items-center gap-2"><h2 id="consensus-title" className="text-mf-15 font-semibold">Multi-Source External Consensus</h2><span className={`rounded-sm border border-mf-bright bg-mf-high px-1.5 py-0.5 text-mf-9 uppercase text-mf-secondary ${mono}`}>Cluster Evaluation</span></div>
-            <p className="mt-0.5 text-mf-11 text-mf-muted">Informational only · Source concurrence never increments or calibrates MatchForge generative Poisson matrices.</p>
-          </div>
+          <div className="flex items-center gap-2"><h2 id="consensus-title" className="text-mf-15 font-semibold">Multi-Source External Consensus</h2><span className={`rounded-sm border border-mf-bright bg-mf-high px-1.5 py-0.5 text-mf-9 uppercase text-mf-secondary ${mono}`}>Cluster Evaluation</span></div>
           <span className={`text-mf-9 text-mf-outline ${mono}`}>Threshold: 2+ eligible sources · strict majority</span>
         </header>
 
@@ -534,7 +541,13 @@ function Results({ predictions }: { predictions: Predictions }) {
                   : <AssociationSummary item={item} />}</TD>
                 <TD className="text-center text-mf-outline">{kickoffTime(item.kickoff_at)}</TD>
                 <TD className="text-mf-muted">{market(item.market)}</TD>
-                <TD><span className={`rounded-sm border border-mf-bright bg-mf-container px-2 py-0.5 font-semibold ${tone(item.agreement)}`}>{item.selection}</span></TD>
+                <TD><span className={`rounded-sm border border-mf-bright bg-mf-container px-2 py-0.5 font-semibold ${tone(item.agreement)}`}>{item.selection}</span>
+                  {(item.source_odds !== null && item.source_odds !== undefined) && (
+                    <span className="ml-1.5 text-mf-9 text-mf-muted">@ {item.source_odds.toFixed(2)}{item.source_bookmaker ? ` · ${item.source_bookmaker}` : ""}</span>
+                  )}
+                  {typeof item.provider_metadata?.tier === "string" && (
+                    <span className="ml-1.5 rounded-sm border border-mf-high bg-mf-low px-1 py-0.5 text-mf-9 uppercase text-mf-muted">{item.provider_metadata.tier}</span>
+                  )}</TD>
                 <TD className="text-center"><span title={item.result_score_basis ? `Score basis: ${item.result_score_basis}` : undefined}>{item.actual_home_score === null ? "—" : `${item.actual_home_score}–${item.actual_away_score}`}</span></TD>
                 <TD className="text-center"><SettlementBadge state={item.settlement_state} title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined} />
                   {item.settlement_verification_reason && <small className="mt-0.5 block text-mf-muted" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
@@ -550,6 +563,9 @@ function Results({ predictions }: { predictions: Predictions }) {
                       <span><strong className="text-mf-outline">Match status:</strong> {item.match_status}</span>
                       <span><strong className="text-mf-outline">Result provider:</strong> {item.result_provider ?? "—"}</span>
                       <span><strong className="text-mf-outline">Score basis:</strong> {item.result_score_basis ?? "—"}</span>
+                      {item.source_published_at && <span><strong className="text-mf-outline">Published:</strong> {collected(item.source_published_at)}</span>}
+                      {item.source_odds !== null && item.source_odds !== undefined && <span><strong className="text-mf-outline">Provider odds:</strong> {item.source_odds.toFixed(2)}{item.source_bookmaker ? ` (${item.source_bookmaker})` : ""}</span>}
+                      {typeof item.provider_metadata?.rationale === "string" && <span><strong className="text-mf-outline">Rationale:</strong> {item.provider_metadata.rationale}</span>}
                       {item.comparison_reason && <span><strong className="text-mf-outline">Comparison note:</strong> {item.comparison_reason.replaceAll("_", " ")}</span>}
                     </div>
                   </td>
