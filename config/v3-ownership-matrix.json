@@ -407,7 +407,17 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "external_prediction_date_corrections": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "external_prediction_date_reviews": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "external_prediction_deletions": {
       "domain": "external_predictions",
       "kind": "evidence",
       "writer": "matchforge_worker"
