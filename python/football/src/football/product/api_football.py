@@ -8,7 +8,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -23,7 +22,12 @@ from psycopg import Error as PsycopgError
 
 from football.product.history_requests import retry_after_time
 from football.product.kickoff_time import valid_timezone
-from football.providers.base import HttpResponseV1, ProviderFetchError
+from football.providers.base import (
+    HttpResponseV1,
+    ProviderFetchError,
+    decode_http_body,
+    read_stream_bounded,
+)
 
 API_BASE_URL = "https://v3.football.api-sports.io"
 DEFAULT_DAILY_LIMIT = 100
@@ -1019,7 +1023,13 @@ class VpnOffGuard:
         try:
             if response.status >= 400:
                 raise ProviderFetchError(f"VPN trace returned HTTP {response.status}")
-            return _read_urllib3_bounded(response, max_bytes=4096)
+            return read_stream_bounded(
+                response.stream(65536, decode_content=False),
+                headers=response.headers,
+                max_bytes=4096,
+                timeout_seconds=5.0,
+                url=VPN_TRACE_URL,
+            )
         finally:
             with suppress(Exception):
                 response.release_conn()
@@ -1099,9 +1109,19 @@ class _ApiFootballHttpTransport:
                 for key, value in raw_headers.items():
                     msg[key] = value
                 raise urllib.error.HTTPError(url, response.status, "", msg, None)
-            payload = _read_urllib3_bounded(response, max_bytes=_MAX_RESPONSE_BYTES)
-            if response.headers.get("Content-Encoding", "").casefold() == "gzip":
-                payload = _gunzip_bounded(payload, max_bytes=_MAX_RESPONSE_BYTES)
+            payload = read_stream_bounded(
+                response.stream(65536, decode_content=False),
+                headers=response.headers,
+                max_bytes=_MAX_RESPONSE_BYTES,
+                timeout_seconds=30.0,
+                url=url,
+            )
+            payload = decode_http_body(
+                payload,
+                response.headers.get("Content-Encoding"),
+                _MAX_RESPONSE_BYTES,
+                url,
+            )
             content_type = (
                 response.headers.get("Content-Type", "application/json").split(";", 1)[0].strip()
                 or "application/json"
@@ -1130,31 +1150,6 @@ class _ApiFootballHttpTransport:
         finally:
             with suppress(Exception):
                 response.release_conn()
-
-
-def _read_urllib3_bounded(response: Any, *, max_bytes: int) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    for chunk in response.stream(65536, decode_content=False):
-        total += len(chunk)
-        if total > max_bytes:
-            raise ProviderFetchError("HTTP response exceeded maximum size")
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _gunzip_bounded(payload: bytes, *, max_bytes: int) -> bytes:
-    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
-    try:
-        out = decompressor.decompress(payload, max_bytes + 1)
-        if len(out) > max_bytes or decompressor.unconsumed_tail:
-            raise ProviderFetchError("gzipped HTTP response exceeded maximum size")
-        tail = decompressor.flush()
-        if len(out) + len(tail) > max_bytes:
-            raise ProviderFetchError("gzipped HTTP response exceeded maximum size")
-        return out + tail
-    except zlib.error as error:
-        raise ProviderFetchError("invalid gzip response from API-Football") from error
 
 
 _api_transport = _ApiFootballHttpTransport()
