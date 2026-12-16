@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -15,6 +15,7 @@ from football.contracts.source import (
     sha256_bytes,
     validate_relative_posix_path,
 )
+from football.temporal.timestamps import format_utc_z, is_aware_datetime
 
 ModelFamily = Literal[
     "TEAM_ELO",
@@ -582,9 +583,9 @@ def _positive_finite(value: float, field_name: str) -> None:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ForecastContractError(f"{field_name} must include a timezone")
 
 
 def _utc(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return format_utc_z(value)

@@ -22,6 +22,7 @@ from football.normalization.statsbomb_events import (
 )
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.parquet import ImmutableEventParquetStore, ParquetPublicationError
+from football.temporal.timestamps import is_aware_datetime
 from football.validation.statsbomb import (
     EventFileValidationInput,
     MatchValidationContext,
@@ -735,7 +736,7 @@ def _finding_key_payload(finding: ValidationFinding) -> dict[str, Any]:
 
 
 def _require_aware_time(value: datetime) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise DatasetValidationError("validation clock must return a timezone-aware datetime")
 
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from football.contracts.source import canonical_json_bytes
+from football.temporal.timestamps import format_optional_iso
 
 
 class ChangeSetError(ValueError):
@@ -79,7 +80,7 @@ class CanonicalChangeSetV1:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    return format_optional_iso(value)
 
 
 def _validate_range(start: datetime | None, end: datetime | None, label: str) -> None:

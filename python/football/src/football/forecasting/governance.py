@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
@@ -23,6 +23,7 @@ from football.forecasting.evaluation import MatchResultMetricsV1
 from football.ingestion.dependencies import PostgresDependencyStoreV1
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.raw import ImmutableFileStore
+from football.temporal.timestamps import format_utc_z, is_aware_datetime
 
 if TYPE_CHECKING:
     from football.forecasting.baseline_policy import Sprint2BaselineGateDecisionV1
@@ -565,12 +566,12 @@ def _validate_promotion(
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise GovernanceContractError(f"{field_name} must include a timezone")
 
 
 def _utc(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return format_utc_z(value)
 
 
 def _evaluation_markdown(report: Sprint2EvaluationReportV1) -> str:

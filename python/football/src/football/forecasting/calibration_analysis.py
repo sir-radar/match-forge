@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal, cast
 from uuid import UUID
 
@@ -19,6 +19,7 @@ from football.forecasting.evaluation import (
     evaluate_match_results,
 )
 from football.forecasting.execution import Sprint2RawForecastV1
+from football.temporal.timestamps import format_utc_z
 
 CalibrationStatus = Literal["AVAILABLE", "INSUFFICIENT_HISTORY", "INSUFFICIENT_EVENTS"]
 CalibrationMethod = Literal["multiclass_vector", "platt", "isotonic"]
@@ -679,4 +680,4 @@ def _probability_tuple(probabilities: MatchResultProbabilitiesV1) -> tuple[float
 
 
 def _utc(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return format_utc_z(value)
