@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "requalify-resolution-provisional-fixtures",
+      "handler": "requalify-provisional-fixtures@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Promote all eligible PROVISIONAL fixtures to VERIFIED in bounded batches so bound native cases resolve.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    },
+    {
+      "id": "delete-resolution-consolidated-duplicates",
+      "handler": "governed-duplicate-deletion@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Physically delete eligible DUPLICATE_RESOLVED non-canonical fixtures with backups, tombstones, and PROVIDER_INTEGRITY_DELETION_V1 receipts.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["requalify-resolution-provisional-fixtures"]
+    },
+    {
+      "id": "retry-resolution-mappings-after-requalify",
+      "handler": "retry-recoverable-mappings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Re-evaluate recoverable provider mappings and external predictions after requalification and duplicate deletion.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["delete-resolution-consolidated-duplicates"]
+    },
+    {
+      "id": "settle-resolution-external-after-requalify",
+      "handler": "settle-external-predictions@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Settle newly matched external predictions after duplicate fixture consolidation.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["retry-resolution-mappings-after-requalify"]
+    }
+  ]
+}
