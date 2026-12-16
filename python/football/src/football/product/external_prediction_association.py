@@ -252,10 +252,11 @@ ORDER BY f.kickoff_at,f.fixture_id
 
 SOURCE_FACTS = """
 SELECT ep.prediction_id,ep.source_code,ep.prediction_date,ep.competition_text,
-    ep.home_team_text,ep.away_team_text,identity.kickoff_at AS source_kickoff_at,
+    ep.home_team_text,ep.away_team_text,
+    COALESCE(ep.source_kickoff_at, identity.kickoff_at) AS source_kickoff_at,
     identity.conflicting AS conflicting_evidence,
     coalesce(native.state='CONTRADICTED',false) AS native_contradicted
-FROM football.external_predictions ep
+FROM football.external_prediction_effective ep
 JOIN football.external_prediction_fixture_identity identity USING (prediction_id)
 LEFT JOIN football.native_identity_states native ON native.provider_code=identity.provider_code
     AND native.provider_match_id=identity.provider_fixture_id

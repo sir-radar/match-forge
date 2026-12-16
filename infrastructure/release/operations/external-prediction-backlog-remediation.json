@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-external-prediction-date-overlay-migration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that migration 20261216220338 applied the external_prediction_date_corrections and external_prediction_deletions overlay tables and updated external_prediction_effective.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261216220338"],
+      "depends_on": []
+    },
+    {
+      "id": "remediate-external-predictions-backlog",
+      "handler": "remediate-external-predictions-backlog@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Run bounded resumable external prediction backlog remediation (aliases, Case A team merges, duplicate fixtures, Statarea timezone & historical date reconciliation, V9 rematch, and irreconcilable entry deletion).",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["verify-external-prediction-date-overlay-migration"]
+    },
+    {
+      "id": "settle-external-after-backlog-remediation",
+      "handler": "settle-external-predictions@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Settle newly matched and date-reconciled external predictions.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["remediate-external-predictions-backlog"]
+    }
+  ]
+}
