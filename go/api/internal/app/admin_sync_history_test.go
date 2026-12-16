@@ -183,7 +183,7 @@ func TestDatabaseLiveSyncProvidersReportUnknownAsNull(t *testing.T) {
 		}
 	}
 	slices.Sort(codes)
-	if want := []string{"api_football", "fotmob", "pitchapi", "soccervital", "soccerway"}; !slices.Equal(codes, want) {
+	if want := []string{"api_football", "btfscores", "fotmob", "pitchapi", "soccervital", "soccerway"}; !slices.Equal(codes, want) {
 		t.Fatalf("live sync providers = %v, want %v", codes, want)
 	}
 }

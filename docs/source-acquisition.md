@@ -1985,3 +1985,12 @@ primary provider and its repaired mappings.
 - **Endpoint**: `GET https://www.btfstats.com/ajax/matchesData.php?date=YYYY-MM-DD&timezone=UTC` with `X-Requested-With: XMLHttpRequest`. `robots.txt` explicitly permits `/ajax/`.
 - **Data & access**: Returns JSON fixture metadata, bookmaker odds (`o`), bookmaker attribution (`b`), publication timestamp (`at`), Free/VIP tier (`tier`, `free`, `vip`), and market tips (`1X2`, `O/U`, `BTTS`, `HT`/`FT`). `btfstats.com/terms` prohibits copying, downloading, reproducing, or transmitting content without an official licence (`info@btfstats.com`).
 - **Operational gate**: Registered in `external_source_settings` with `lifecycle='ACTIVE'` and `adapter_status='ENABLED'` for local personal non-commercial use (pauseable via Admin External Sources). Shares the `btf_network` upstream family with BTFScores.
+
+## BTFScores fixture, results, and live-score provider
+
+- **Endpoints**:
+  - Daily schedule/live/results HTML: `GET https://www.btfscores.com/classes/sports/soccer-0.php?timezone=UTC&date=YYYY-MM-DD&sort=Sort+league` (`X-Requested-With: XMLHttpRequest`), covering a rolling ±7 day window across senior men's, senior women's, youth, reserves, cups, and lower divisions.
+  - Live delta JSON: `GET https://www.btfscores.com/classes/sports/soccer-5.php?timezone=UTC&date=YYYY-MM-DD&sort=Sort+league&type=0&last=<unix_ts>` (`X-Requested-With: XMLHttpRequest`).
+  - Match detail HTML: `GET https://www.btfscores.com/match/soccer.php?m=m<id>` (half-time/second-half splits and minute-by-minute events where present).
+  - `/widgets/` is restricted by CSP `frame-ancestors` to BTF sister domains and is not a public API.
+- **Access & operational gate**: `/terms-conditions` §6.2 prohibits scraping/systematic extraction without written permission (`info@btfscores.com`); `robots.txt` disallows `/classes/`. Registered in `football.providers` (defaults to `RESTRICTED` / `STAGING_ONLY` in Provider Integrity Center) and enabled by default (`MATCHFORGE_BTFSCORES_ENABLED=true`, reversible via `false`) for local personal testing. Shares the `btf_network` upstream family with BTFStats (`DEPENDENT` in `config/provider-integrity/policy-v1.json`).

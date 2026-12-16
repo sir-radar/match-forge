@@ -38,6 +38,7 @@ from football.product.operational_support import (
     _valid_transition,
 )
 from football.product.result_supersession import supersede_provider_finals
+from football.providers.btfscores import BTFScoresResponse
 from football.providers.fotmob import (
     FotmobResponse,
 )
@@ -59,9 +60,12 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         snapshot_id = stable_id("source-snapshot", self.provider_code, resource_name, digest)
         resource_id = stable_id("source-resource", snapshot_id, resource_name)
         # Soccerway and SoccerVital page/list responses are kept as served, under their media type.
-        text = isinstance(response, (SoccerwayResponse, SoccervitalResponse))
+        text = isinstance(response, (SoccerwayResponse, SoccervitalResponse, BTFScoresResponse))
         media_type = response.content_type if text else "application/json"
-        if isinstance(response, SoccervitalResponse) and "html" in media_type.lower():
+        if (
+            isinstance(response, (SoccervitalResponse, BTFScoresResponse))
+            and "html" in media_type.lower()
+        ):
             suffix = ".html"
         else:
             suffix = ".txt" if text else ".json"

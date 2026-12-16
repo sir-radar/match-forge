@@ -34,12 +34,16 @@ class LiveUpdate:
 # Live providers in default preference order. Preference only breaks ties
 # between otherwise equivalent evidence from different providers; a source clock,
 # a match clock or a score that cannot go back always decides first (#505).
-LIVE_PROVIDER_PREFERENCE = ("soccerway", "fotmob", "pitchapi", "soccervital")
+LIVE_PROVIDER_PREFERENCE = ("soccerway", "fotmob", "pitchapi", "soccervital", "btfscores")
 # Providers that publish one upstream feed never corroborate each other. Soccerway and
 # Flashscore are one Livesport feed; SoccerVital republishes API-Football under
-# API-Football's own match and team IDs.
+# API-Football's own match and team IDs; BTFStats and BTFScores are one BTF network feed.
 SAME_FEED = frozenset({"soccerway", "flashscore"})
-FEEDS = (SAME_FEED, frozenset({"api_football", "soccervital"}))
+FEEDS = (
+    SAME_FEED,
+    frozenset({"api_football", "soccervital"}),
+    frozenset({"btfscores", "btfstats"}),
+)
 # Provider clocks and MatchForge receipts are compared across providers only
 # beyond this margin (source clocks seen 6-16 s behind receipt, #492).
 CROSS_PROVIDER_SKEW = timedelta(seconds=30)
