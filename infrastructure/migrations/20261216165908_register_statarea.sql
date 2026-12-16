@@ -5,7 +5,7 @@ INSERT INTO football.external_prediction_sources
      paid_content, automated_access_status, adapter_status, known_issues, checked_at)
 VALUES
     ('statarea', 'Statarea', 'https://www.statarea.com/predictions', true, true, false, false,
-     'ALLOWED_RESEARCH', 'IMPLEMENTED',
+     'ALLOWED', 'ENABLED',
      'Server-rendered PHP daily and historical date listings (/predictions/date/YYYY-MM-DD/competition) with main tips and 11 published probability columns.',
      statement_timestamp())
 ON CONFLICT (source_code) DO NOTHING;

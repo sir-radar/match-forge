@@ -184,6 +184,20 @@ UNRELEASED_SQL_CORRECTIONS: dict[int, tuple[str, str]] = {
         "4a3cf441bc97560d840d7fd7c108f13256d59955",
         "839faab575b0a319816998d81a8fc9d6371da60b",
     ),
+    # PR #1401 (5add6802) failed migration rehearsal at 20261216165329 because
+    # external_prediction_sources CHECK constraints reject 'ALLOWED_RESEARCH'
+    # and 'IMPLEMENTED'; 20261216165908 had the same invalid values. The
+    # operating Goose ledger head is 20261216133751 (f4b8d6be), so neither
+    # migration ever ran on the operating database. Both replacements use
+    # ('ALLOWED', 'ENABLED').
+    20261216165329: (
+        "dbc2f43670ca88564ef64d4819a3411ffdb386e6",
+        "6b910a34a65118f219b1753b10cff41f0362890b",
+    ),
+    20261216165908: (
+        "c6318caecddab24f82681e5af29018e2c651753a",
+        "b40919b8f0d66c0b765da4ce1fa08dbb0b7be5ac",
+    ),
 }
 
 
