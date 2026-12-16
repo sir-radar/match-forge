@@ -47,7 +47,10 @@ DateRelation = Literal[
 
 # Day boundaries each source publishes in. R2Bet pages show UTC+01:00 kickoffs;
 # the other pages carry no timezone, so both UTC and the collector's day count.
-SOURCE_TIMEZONES: dict[str, tuple[str, ...]] = {"r2bet": ("Africa/Lagos",)}
+SOURCE_TIMEZONES: dict[str, tuple[str, ...]] = {
+    "r2bet": ("Africa/Lagos",),
+    "eaglepredict": ("Africa/Lagos",),
+}
 DEFAULT_TIMEZONES = ("UTC", "Africa/Lagos")
 # A kickoff this close to the source day's boundary may print on the other day.
 MIDNIGHT_WINDOW = timedelta(hours=3)
