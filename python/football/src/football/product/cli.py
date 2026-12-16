@@ -2496,7 +2496,7 @@ _DATA_OPERATIONS: dict[
 
 
 def _btfscores_enabled() -> bool:
-    return os.environ.get("MATCHFORGE_BTFSCORES_ENABLED", "false").strip().lower() == "true"
+    return os.environ.get("MATCHFORGE_BTFSCORES_ENABLED", "true").strip().lower() != "false"
 
 
 def _btfscores_sync(
