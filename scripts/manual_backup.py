@@ -25,6 +25,7 @@ from scripts.backup_destination import (
     BackupConfig,
     BackupError,
     destination,
+    discover_external_drives,
     require_capacity,
 )
 from scripts.backup_job import STAGING, JobControl, JobInterrupted, LocalJob, remove_staged
@@ -109,8 +110,11 @@ def preview(
             if low_space
             else "Preflight passed. Snapshot checksums will be verified during capture."
         ),
-        "destination": config.describe(),
+        "destination": config.describe(volume),
         "drive": volume or None,
+        "detected_drives": discover_external_drives(config.volume_uuid)
+        if config.store is None
+        else [],
         **estimate,
         "working_bytes": local,
     }
@@ -137,6 +141,14 @@ def database_estimate(estimate: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _backup_nice() -> int:
+    raw = os.environ.get("MATCHFORGE_BACKUP_NICE", "5").strip()
+    try:
+        return max(0, min(int(raw), 19))
+    except ValueError:
+        return 5
+
+
 def run_pipeline(
     config: BackupConfig,
     plan: dict[str, Any] | None,
@@ -145,7 +157,14 @@ def run_pipeline(
     governed: bool,
     restore_destination: Path | None = None,
 ) -> dict[str, Any]:
-    estimate = preview(config, plan, governed=governed)
+    job.detail("Verifying external drive and volume identity")
+    estimate = preview(
+        config,
+        plan,
+        use_reviewed_estimate=plan is not None,
+        governed=governed,
+    )
+    job.detail("Checking backup scope and working space")
     scope = GOVERNED_SCOPE if governed else RECOVERABLE_ONLY if plan else FULL_RECOVERY
     return Pipeline(config, job, scope, plan, data_root(), estimate, restore_destination).run()
 
@@ -180,6 +199,9 @@ def admin_action(args: argparse.Namespace, details: dict[str, Any]) -> dict[str,
     scope, inventory = admin_policy()
     details.update(policy_details(scope, inventory))
     config = BackupConfig.selected()
+    details["destination"] = config.describe()
+    if config.store is None:
+        details["detected_drives"] = discover_external_drives(config.volume_uuid)
     if args.action == "check":
         return check_destination(config)
     plan = admin_plan(scope, inventory)
@@ -198,7 +220,7 @@ def admin_run(args: argparse.Namespace, details: dict[str, Any]) -> dict[str, An
     run_id = os.environ.get("MATCHFORGE_SYNC_RUN_ID")
     if not run_id:
         raise BackupError("INCOMPLETE", "Admin backup jobs require a confirmed policy.")
-    os.nice(10)
+    os.nice(_backup_nice())
     with JobControl(os.environ["DATABASE_URL"], run_id) as job, failed_stage(job, details):
         scope, inventory = admin_policy()
         details.update(policy_details(scope, inventory))
@@ -216,7 +238,12 @@ def admin_run(args: argparse.Namespace, details: dict[str, Any]) -> dict[str, An
             connection.execute(
                 "UPDATE football.backup_jobs SET destination = %s, repository_id = %s "
                 "WHERE job_id = %s AND current_run_id = %s",
-                (json.dumps(config.describe()), config.repository_id, job.job_id, run_id),
+                (
+                    json.dumps(config.describe(destination(config)[1])),
+                    config.repository_id,
+                    job.job_id,
+                    run_id,
+                ),
             )
             remove_finished_staging(connection, job)
         result = run_pipeline(config, plan, job, governed=governed)
@@ -268,8 +295,11 @@ def check_destination(config: BackupConfig) -> dict[str, Any]:
         "state": "READY",
         "message": "The destination accepted a read, a write and a delete.",
         "checked_at": datetime.now(UTC).isoformat(),
-        "destination": config.describe(),
+        "destination": config.describe(volume),
         "drive": volume or None,
+        "detected_drives": discover_external_drives(config.volume_uuid)
+        if config.store is None
+        else [],
         "has_backups": bool(snapshots),
         "encryption": "AES-256, encrypted before upload",
     }
@@ -280,8 +310,11 @@ def backup_status(config: BackupConfig) -> dict[str, Any]:
     return {
         "state": "READY",
         "message": "Enrolled encrypted repository is available.",
-        "destination": config.describe(),
+        "destination": config.describe(volume),
         "drive": volume or None,
+        "detected_drives": discover_external_drives(config.volume_uuid)
+        if config.store is None
+        else [],
         "repository_unlocked": not restic.run("list", "locks").strip(),
     }
 
@@ -301,7 +334,7 @@ def cli_action(args: argparse.Namespace) -> dict[str, Any]:
         return backup_status(config)
     if args.action == "preview":
         return preview(config, plan, governed=args.governed)
-    os.nice(10)
+    os.nice(_backup_nice())
     return cli_backup(config, plan, args.restore_destination, governed=args.governed)
 
 

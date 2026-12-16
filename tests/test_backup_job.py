@@ -154,10 +154,47 @@ def test_the_drive_stays_the_default_and_the_release_agents_destination(
         ("write /data/x: no space left on device", "LOW_SPACE"),
         ("unable to create lock in backend: repository is already locked", "REPOSITORY_LOCKED"),
         ("pack 1234 contains errors", "VERIFICATION_FAILED"),
+        ("write /Volumes/Drive/data: input/output error", "DISCONNECTED"),
+        ("open /Volumes/Drive/data: device not configured", "DISCONNECTED"),
+        ("write /Volumes/Drive/data: read-only file system", "READ_ONLY"),
+        ("open /Volumes/Drive/data: permission denied", "PERMISSION_DENIED"),
     ],
 )
 def test_restic_failures_name_the_cause(stderr: str, code: str) -> None:
     assert restic_failure(stderr, 1).code == code
+
+
+def test_stage_finished_event_records_duration_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    from scripts.backup_job import JobControl
+
+    events: list[tuple[str, dict[str, object]]] = []
+    fake_conn = MagicMock()
+    fake_conn.__enter__.return_value = fake_conn
+    fake_conn.execute.return_value.fetchone.return_value = (
+        "10000000-0000-4000-8000-000000000001",
+        {},
+        0.0,
+        0,
+    )
+    fake_conn.execute.return_value.rowcount = 1
+    monkeypatch.setattr(JobControl, "connect", lambda _self: fake_conn)
+
+    control = JobControl("postgresql://unused", "run-1", staging=tmp_path)
+    monkeypatch.setattr(
+        control,
+        "event",
+        lambda kind, **detail: events.append((kind, detail)),
+    )
+    monkeypatch.setattr(control, "_write", lambda: None)
+    control.stage("CAPTURING", "Copying snapshot")
+    finished = [detail for kind, detail in events if kind == "STAGE_FINISHED"]
+    assert len(finished) == 1
+    assert finished[0]["stage"] == "PREPARING"
+    assert isinstance(finished[0]["duration_seconds"], float)
 
 
 def test_upload_relay_counts_bytes_and_only_reaches_its_endpoint() -> None:

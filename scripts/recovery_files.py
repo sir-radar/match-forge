@@ -7,7 +7,9 @@ import json
 import os
 import shutil
 import stat
+import threading
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -110,6 +112,54 @@ def unique_references(references: Iterable[FileReference]) -> list[FileReference
     ]
 
 
+def _capture_one(
+    ref: FileReference,
+    roots: Mapping[str, Path],
+    archive: Path,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
+    try:
+        source = regular_file(
+            roots["repository"] if ref.source_path is not None else roots[ref.root],
+            ref.source_path if ref.source_path is not None else ref.path,
+        )
+        target = archive / "files" / ref.root / ref.path
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        before = source.stat()
+        digest = hashlib.sha256()
+        copied_bytes = 0
+        with source.open("rb") as src, target.open("xb") as dest:
+            while chunk := src.read(1024 * 1024):
+                dest.write(chunk)
+                digest.update(chunk)
+                copied_bytes += len(chunk)
+        actual = digest.hexdigest()
+        if ref.sha256 is not None and actual != ref.sha256:
+            raise ValueError("registered checksum mismatch")
+        if ref.size is not None and copied_bytes != ref.size:
+            raise ValueError("registered size mismatch")
+        after = source.stat()
+        if (after.st_size, after.st_mtime_ns, after.st_ino) != (
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ino,
+        ):
+            raise ValueError("source changed during capture")
+        shutil.copystat(source, target, follow_symlinks=False)
+        return (
+            {
+                **asdict(ref),
+                "sha256": actual,
+                "size": copied_bytes,
+                "mtime_ns": before.st_mtime_ns,
+                "registered_checksum": _physical_checksum_registered(ref),
+            },
+            None,
+            copied_bytes,
+        )
+    except (OSError, ValueError) as error:
+        return None, {**asdict(ref), "error": type(error).__name__}, 0
+
+
 def capture_files(
     references: Iterable[FileReference],
     roots: Mapping[str, Path],
@@ -120,50 +170,56 @@ def capture_files(
     refs = unique_references(references)
     archive.mkdir(parents=True, exist_ok=True, mode=0o700)
     report: dict[str, Any] = {"status": "INCOMPLETE", "files": [], "failures": []}
-    for ref in refs:
-        try:
-            source = regular_file(
-                roots["repository"] if ref.source_path is not None else roots[ref.root],
-                ref.source_path if ref.source_path is not None else ref.path,
-            )
-            target = archive / "files" / ref.root / ref.path
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            before = source.stat()
-            with source.open("rb") as src, target.open("xb") as dest:
-                shutil.copyfileobj(src, dest, 1024 * 1024)
-                dest.flush()
-                os.fsync(dest.fileno())
-            actual = digest_file(target)
-            if ref.sha256 is not None and actual != ref.sha256:
-                raise ValueError("registered checksum mismatch")
-            if ref.size is not None and target.stat().st_size != ref.size:
-                raise ValueError("registered size mismatch")
-            after = source.stat()
-            if (after.st_size, after.st_mtime_ns, after.st_ino) != (
-                before.st_size,
-                before.st_mtime_ns,
-                before.st_ino,
-            ):
-                raise ValueError("source changed during capture")
-            shutil.copystat(source, target, follow_symlinks=False)
-            report["files"].append(
-                {
-                    **asdict(ref),
-                    "sha256": actual,
-                    "size": target.stat().st_size,
-                    "mtime_ns": before.st_mtime_ns,
-                    "registered_checksum": _physical_checksum_registered(ref),
-                }
-            )
-            on_file(target.stat().st_size)
-        except (OSError, ValueError) as error:
-            report["failures"].append({**asdict(ref), "error": type(error).__name__})
+    lock = threading.Lock()
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for ok, err, size in pool.map(lambda r: _capture_one(r, roots, archive), refs):
+            if ok is not None:
+                report["files"].append(ok)
+                with lock:
+                    on_file(size)
+            elif err is not None:
+                report["failures"].append(err)
+    report["files"].sort(key=lambda item: (item["root"], item["path"]))
+    report["failures"].sort(key=lambda item: (item["root"], item["path"]))
     report["status"] = "INCOMPLETE" if report["failures"] else "COMPLETE"
     report["logical_bytes"] = sum(item["size"] for item in report["files"])
     with (archive / "recovery-files.json").open("x") as handle:
         json.dump(report, handle, indent=2, sort_keys=True)
         handle.write("\n")
     return report
+
+
+def _verify_one_in_place(ref: FileReference, roots: Mapping[str, Path]) -> dict[str, Any] | None:
+    try:
+        source = regular_file(
+            roots["repository"] if ref.source_path is not None else roots[ref.root],
+            ref.source_path if ref.source_path is not None else ref.path,
+        )
+        size = source.stat().st_size
+        if ref.size is not None and size != ref.size:
+            raise ValueError("registered size mismatch")
+        if ref.sha256 is not None and digest_file(source) != ref.sha256:
+            raise ValueError("registered checksum mismatch")
+        return None
+    except (OSError, ValueError) as error:
+        return {**asdict(ref), "error": type(error).__name__}
+
+
+def verify_files_in_place(
+    references: Iterable[FileReference],
+    roots: Mapping[str, Path],
+) -> dict[str, Any]:
+    """Verify restored files directly in place without duplicating them to disk."""
+    refs = unique_references(references)
+    failures: list[dict[str, Any]] = []
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for err in pool.map(lambda r: _verify_one_in_place(r, roots), refs):
+            if err is not None:
+                failures.append(err)
+    failures.sort(key=lambda item: (item["root"], item["path"]))
+    return {"status": "INCOMPLETE" if failures else "COMPLETE", "failures": failures}
 
 
 def _physical_checksum_registered(ref: FileReference) -> bool:
@@ -191,6 +247,22 @@ def verify_files(archive: Path) -> list[str]:
     return failures
 
 
+def _restore_one(archive: Path, roots: Mapping[str, Path], item: dict[str, Any]) -> None:
+    target = roots[item["root"]] / item["path"]
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    digest = hashlib.sha256()
+    with (
+        target.open("xb") as dest,
+        regular_file(archive, f"files/{item['root']}/{item['path']}").open("rb") as src,
+    ):
+        while chunk := src.read(1024 * 1024):
+            dest.write(chunk)
+            digest.update(chunk)
+    os.utime(target, ns=(item["mtime_ns"], item["mtime_ns"]))
+    if digest.hexdigest() != item["sha256"]:
+        raise ValueError("restored file verification failed")
+
+
 def restore_files(archive: Path, roots: Mapping[str, Path]) -> None:
     failures = verify_files(archive)
     if failures:
@@ -199,17 +271,9 @@ def restore_files(archive: Path, roots: Mapping[str, Path]) -> None:
         if root.is_symlink() or (root.exists() and any(root.iterdir())):
             raise ValueError("restore requires new empty roots")
     report = json.loads((archive / "recovery-files.json").read_text())
-    for item in report["files"]:
-        target = roots[item["root"]] / item["path"]
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (
-            target.open("xb") as dest,
-            regular_file(archive, f"files/{item['root']}/{item['path']}").open("rb") as src,
-        ):
-            shutil.copyfileobj(src, dest, 1024 * 1024)
-        os.utime(target, ns=(item["mtime_ns"], item["mtime_ns"]))
-        if digest_file(target) != item["sha256"]:
-            raise ValueError("restored file verification failed")
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(lambda item: _restore_one(archive, roots, item), report["files"]))
 
 
 # SQL migrations and current readers define these physical dependencies. Inline

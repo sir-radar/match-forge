@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -27,7 +28,6 @@ from psycopg import sql
 
 from scripts.capture_architecture_v2_baseline import (
     ROOT,
-    capture_relations,
     compare_relations,
     compose_command,
     cutoff_hash,
@@ -43,6 +43,7 @@ from scripts.recovery_files import (
     repository_source_root,
     restore_files,
     verify_files,
+    verify_files_in_place,
 )
 from scripts.recovery_scope import (
     EMPTY_SHA256,
@@ -175,6 +176,65 @@ def recovery_estimate(
     }
 
 
+def capture_relation_digests(connection: psycopg.Connection[Any]) -> dict[str, Any]:
+    """Compute per-table row count and order-independent 256-bit digest inside the snapshot."""
+    relations = connection.execute(
+        """SELECT n.nspname, c.relname
+           FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+           WHERE (n.nspname='football' OR (n.nspname='public' AND c.relname='goose_db_version'))
+             AND c.relkind IN ('r','p') ORDER BY n.nspname,c.relname"""
+    ).fetchall()
+    result: dict[str, Any] = {}
+    for schema, name in relations:
+        query = sql.SQL(
+            "SELECT count(*)::bigint, "
+            "coalesce(bit_xor(('x'||substr(d,1,16))::bit(64)::bigint),0)::text||':'||"
+            "coalesce(bit_xor(('x'||substr(d,17,16))::bit(64)::bigint),0)::text||':'||"
+            "coalesce(bit_xor(('x'||substr(d,33,16))::bit(64)::bigint),0)::text||':'||"
+            "coalesce(bit_xor(('x'||substr(d,49,16))::bit(64)::bigint),0)::text "
+            "FROM (SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') AS d "
+            "FROM {} t) s"
+        ).format(sql.Identifier(schema, name))
+        row = connection.execute(query).fetchone()
+        assert row is not None
+        result[f"{schema}.{name}"] = {"rows": int(row[0]), "sha256": str(row[1])}
+    return result
+
+
+def _stream_dump_and_hash(stdout: IO[bytes], dump_path: Path, digest_out: list[str]) -> None:
+    digest = hashlib.sha256()
+    with dump_path.open("xb") as dump:
+        while chunk := stdout.read(1024 * 1024):
+            dump.write(chunk)
+            digest.update(chunk)
+    digest_out.append(digest.hexdigest())
+
+
+def _resolve_capture_refs(
+    connection: psycopg.Connection[Any],
+    data_root: Path,
+    source_root: Path,
+    recovery_plan: dict[str, Any] | None,
+    governed: bool,
+    report: dict[str, Any],
+) -> list[Any]:
+    if recovery_plan is None:
+        return registered_files(connection, data_root, repository_root=source_root)
+    select = selected_governed_inventory if governed else selected_inventory
+    selected = select(connection, data_root, recovery_plan)
+    report["recovery_scope"] = {
+        "scope": GOVERNED_SCOPE if governed else "RECOVERABLE_ONLY",
+        "full_recovery": False,
+        "unavailable": selected["unavailable"],
+        "unavailable_sha256": selected["unavailable_sha256"],
+        "excluded": selected["excluded"],
+        "excluded_sha256": selected["excluded_sha256"],
+    }
+    if governed:
+        report["recovery_scope"]["governed_sha256"] = selected["governed_sha256"]
+    return list(selected["references"])
+
+
 def capture_recovery(
     output: Path,
     data_root: Path,
@@ -224,10 +284,11 @@ def capture_recovery(
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         connection.execute("SET LOCAL TIME ZONE 'UTC'")
         state = connection.execute(
-            "SELECT transaction_timestamp(),pg_export_snapshot(),current_database(),version()"
+            "SELECT transaction_timestamp(),pg_export_snapshot(),current_database(),version(),"
+            "pg_current_wal_lsn()::text,pg_current_snapshot()::text"
         ).fetchone()
         assert state is not None
-        captured_at, snapshot, database, version = state
+        captured_at, snapshot, database, version, snapshot_lsn, snapshot_xid = state
         report["database_identity"] = require_compose_database(connection, database)
         database_size = connection.execute("SELECT pg_database_size(current_database())").fetchone()
         assert database_size is not None
@@ -239,10 +300,13 @@ def capture_recovery(
         report.update(
             captured_at=captured_at.isoformat(),
             snapshot=snapshot,
+            snapshot_lsn=snapshot_lsn,
+            snapshot_xid=snapshot_xid,
             database=database,
             postgres_version=version,
             database_owner=database_owner[0],
         )
+        t_globals = time.monotonic()
         with (output / "globals.sql").open("xb") as globals_file:
             subprocess.run(
                 compose_command("pg_dumpall", "--globals-only"),
@@ -252,13 +316,16 @@ def capture_recovery(
                 check=True,
                 timeout=60,
             )
+        timings: dict[str, float] = {"capturing_globals": round(time.monotonic() - t_globals, 3)}
         dump_client = "matchforge-backup-dump-" + uuid4().hex
-        dump_path, copied = output / "database.dump", [0]
+        dump_path, copied, dump_digest = output / "database.dump", [0], []
 
         def measure_capture() -> None:
-            meter.measure(dump_path.stat().st_size + sum(copied), expected_bytes, estimated=True)
+            size = dump_path.stat().st_size if dump_path.exists() else 0
+            meter.measure(size + sum(copied), expected_bytes, estimated=True)
 
-        with dump_path.open("xb") as dump, meter.sample(measure_capture):
+        t_dump = time.monotonic()
+        with meter.sample(measure_capture):
             process = subprocess.Popen(
                 compose_command(
                     "pg_dump",
@@ -268,15 +335,28 @@ def capture_recovery(
                     "--compress=0",
                     "--snapshot",
                     snapshot,
-                    forward_env=("PGAPPNAME",),
+                    forward_env=("PGAPPNAME", "PGOPTIONS"),
                 ),
                 cwd=ROOT,
-                env={**os.environ, "PGAPPNAME": dump_client},
-                stdout=dump,
+                env={
+                    **os.environ,
+                    "PGAPPNAME": dump_client,
+                    "PGOPTIONS": "-c lock_timeout=30000",
+                },
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
+            assert process.stdout is not None
+            writer = threading.Thread(
+                target=_stream_dump_and_hash,
+                args=(process.stdout, dump_path, dump_digest),
+                daemon=True,
+            )
+            writer.start()
             try:
-                report["relations"] = capture_relations(connection, output)
+                t_rel = time.monotonic()
+                report["relations"] = capture_relation_digests(connection)
+                timings["capturing_relations"] = round(time.monotonic() - t_rel, 3)
                 prior_cutoffs = connection.execute(
                     "SELECT min(football_cutoff),min(knowledge_cutoff) "
                     "FROM football.product_forecasts"
@@ -290,30 +370,17 @@ def capture_recovery(
                     for cutoff in sorted(cutoffs)
                 }
                 source_root = repository_source_root(ROOT)
-                if recovery_plan is None:
-                    refs = registered_files(connection, data_root, repository_root=source_root)
-                else:
-                    # Exclusions only cover registrations whose files are missing; every
-                    # present original is still captured and checksummed.
-                    select = selected_governed_inventory if governed else selected_inventory
-                    selected = select(connection, data_root, recovery_plan)
-                    refs = selected["references"]
-                    report["recovery_scope"] = {
-                        "scope": GOVERNED_SCOPE if governed else "RECOVERABLE_ONLY",
-                        "full_recovery": False,
-                        "unavailable": selected["unavailable"],
-                        "unavailable_sha256": selected["unavailable_sha256"],
-                        "excluded": selected["excluded"],
-                        "excluded_sha256": selected["excluded_sha256"],
-                    }
-                    if governed:
-                        report["recovery_scope"]["governed_sha256"] = selected["governed_sha256"]
+                refs = _resolve_capture_refs(
+                    connection, data_root, source_root, recovery_plan, governed, report
+                )
+                t_files = time.monotonic()
                 report["files"] = capture_files(
                     refs,
                     {"data": data_root, "repository": source_root},
                     output,
                     on_file=copied.append,
                 )
+                timings["capturing_files"] = round(time.monotonic() - t_files, 3)
                 if recovery_plan is not None:
                     report["artifact_reader_results"] = artifact_reader_results(
                         connection, output / "files/data"
@@ -323,24 +390,46 @@ def capture_recovery(
                 ).fetchall()
                 if process.wait(timeout=3600) != 0:
                     raise RuntimeError("database snapshot dump failed")
+                writer.join(timeout=60)
+                if not dump_digest:
+                    raise RuntimeError("database snapshot dump stream failed")
+                timings["capturing_dump"] = round(time.monotonic() - t_dump, 3)
             finally:
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=30)
                     stop_backends(dump_client)
+                writer.join(timeout=10)
         connection.rollback()
     if global_fingerprint() != globals_before:
         raise ValueError("global database metadata changed during capture; retry manually")
     report["global_metadata_fingerprint"] = globals_before
-    meter.detail("Calculating checksums of the captured files")
+    meter.detail("Archiving application code and recording checksums")
+    t_archive = time.monotonic()
     # The repository archive supplies exact code, migrations, schemas, locks and
     # example configuration. Local credentials must be recovered separately.
     with (output / "application.tar").open("xb") as application:
         subprocess.run(["git", "archive", "HEAD"], cwd=ROOT, stdout=application, check=True)
+    timings["capturing_archive"] = round(time.monotonic() - t_archive, 3)
     report["checksums"] = {
-        name: digest_file(output / name)
-        for name in ("database.dump", "globals.sql", "application.tar", "recovery-files.json")
+        "database.dump": dump_digest[0],
+        "globals.sql": digest_file(output / "globals.sql"),
+        "application.tar": digest_file(output / "application.tar"),
+        "recovery-files.json": digest_file(output / "recovery-files.json"),
     }
+    report["components"] = {
+        name: {
+            "bytes": (output / name).stat().st_size,
+            "sha256": digest,
+        }
+        for name, digest in report["checksums"].items()
+    }
+    report["components"]["registered_files"] = {
+        "count": len(report["files"]["files"]),
+        "bytes": report["files"]["logical_bytes"],
+    }
+    report["verification_status"] = "PENDING"
+    report["stage_timings"] = timings
     report["duration_seconds"] = time.monotonic() - started
     if report["files"]["status"] == "COMPLETE":
         report["status"] = (
@@ -574,6 +663,11 @@ def verify_restore(
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     restore_files(root, {"data": destination / "data", "repository": destination / "repository"})
     relocated = restore_application(root, destination / "repository")
+    if restores >= 2 and shutil.which("docker"):
+        unified = _try_unified_docker_restore(root, destination, report, relocated, meter)
+        if unified is not None:
+            write_json(destination / "verification.json", unified)
+            return unified
     database = "football_restore_test_" + uuid4().hex
     started = time.monotonic()
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as control:
@@ -616,7 +710,7 @@ def verify_restore(
             with psycopg.connect(params) as restored:
                 restored.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 restored.execute("SET LOCAL TIME ZONE 'UTC'")
-                relations = capture_relations(restored, destination)
+                relations = capture_relation_digests(restored)
                 cutoffs = {
                     cutoff: cutoff_hash(restored, datetime.fromisoformat(cutoff))
                     for cutoff in report["cutoffs"]
@@ -658,6 +752,175 @@ def verify_restore(
         result["excluded_dependencies"] = len(scope["excluded"])
         result["governed_sha256"] = scope["governed_sha256"]
     write_json(destination / "verification.json", result)
+    return result
+
+
+def _try_unified_docker_restore(
+    root: Path,
+    destination: Path,
+    report: dict[str, Any],
+    relocated: dict[str, str],
+    meter: WorkMeter,
+) -> dict[str, Any] | None:
+    """Run one parallel isolated Docker restore (globals + data + verification)."""
+    import tempfile
+
+    try:
+        source = subprocess.check_output(
+            [str(ROOT / "scripts/compose.sh"), "ps", "-q", "postgres"],
+            cwd=ROOT,
+            text=True,
+            timeout=15,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if not source:
+            return None
+        image = subprocess.check_output(
+            ["docker", "inspect", "--format", "{{.Image}}", source],
+            text=True,
+            timeout=15,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    meter.detail("Restoring roles, ownership and database in an isolated container")
+    container = "matchforge-backup-restore-" + uuid4().hex
+    admin = "recovery_drill_" + uuid4().hex
+    command = ["docker", "exec", container]
+    jobs = str(min(max(os.cpu_count() or 2, 2), 4))
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="mf-pgsock-") as sock_dir:
+        os.chmod(sock_dir, 0o777)
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--detach",
+                    "--pull=never",
+                    "--name",
+                    container,
+                    "--network",
+                    "none",
+                    "-v",
+                    f"{root.resolve()}:/backup:ro",
+                    "-v",
+                    f"{Path(sock_dir).resolve()}:/var/run/postgresql",
+                    "--env",
+                    "POSTGRES_HOST_AUTH_METHOD=trust",
+                    "--env",
+                    f"POSTGRES_USER={admin}",
+                    "--env",
+                    "POSTGRES_DB=postgres",
+                    image,
+                    "-c",
+                    "fsync=off",
+                    "-c",
+                    "synchronous_commit=off",
+                    "-c",
+                    "full_page_writes=off",
+                    "-c",
+                    "maintenance_work_mem=512MB",
+                    "-c",
+                    "max_wal_size=4GB",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                check=True,
+                timeout=30,
+            )
+            wait_for_restore_cluster(command, admin)
+            subprocess.run(
+                [
+                    *command,
+                    "psql",
+                    "-U",
+                    admin,
+                    "-d",
+                    "postgres",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-f",
+                    "/backup/globals.sql",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                check=True,
+                timeout=120,
+            )
+            subprocess.run(
+                [
+                    *command,
+                    "pg_restore",
+                    "-U",
+                    admin,
+                    "-d",
+                    "template1",
+                    "--create",
+                    "--exit-on-error",
+                    f"--jobs={jobs}",
+                    "/backup/database.dump",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                check=True,
+                timeout=3600,
+            )
+            meter.detail("Comparing every restored row and file with the original")
+            verify_cluster_catalog(command, admin, report)
+            with psycopg.connect(host=sock_dir, user=admin, dbname=report["database"]) as restored:
+                restored.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                restored.execute("SET LOCAL TIME ZONE 'UTC'")
+                relations = capture_relation_digests(restored)
+                cutoffs = {
+                    cutoff: cutoff_hash(restored, datetime.fromisoformat(cutoff))
+                    for cutoff in report["cutoffs"]
+                }
+                extensions = restored.execute(
+                    "SELECT extname,extversion FROM pg_extension ORDER BY extname"
+                ).fetchall()
+                if (
+                    compare_relations(report["relations"], relations)
+                    or compare_relations(report["cutoffs"], cutoffs)
+                    or [list(row) for row in extensions] != report["extensions"]
+                ):
+                    raise ValueError("restored database verification failed")
+                artifact_readers = verify_restored_dependencies(
+                    restored, destination, report, relocated
+                )
+        finally:
+            cleanup = subprocess.run(
+                ["docker", "rm", "--force", "--volumes", container],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if cleanup.returncode and "No such container" not in cleanup.stderr:
+                cleanup.check_returncode()
+    duration = time.monotonic() - started
+    scope = report.get("recovery_scope") or {}
+    result: dict[str, Any] = {
+        "status": {
+            None: "PASS",
+            "RECOVERABLE_ONLY": "PASS_RECOVERABLE",
+            GOVERNED_SCOPE: "PASS_GOVERNED_SCOPE",
+        }[scope.get("scope")],
+        "full_recovery": False,
+        "unavailable_dependencies": len(scope.get("unavailable", [])),
+        "database_isolated": True,
+        "duration_seconds": duration,
+        "verified_at": datetime.now(UTC).isoformat(),
+        "global_role_restore": {
+            "status": "PASS",
+            "network": "none",
+            "globals_applied": True,
+            "original_ownership_restored": True,
+            "duration_seconds": duration,
+        },
+        "registered_artifact_readers": artifact_readers,
+    }
+    if scope.get("scope") == GOVERNED_SCOPE:
+        result["excluded_dependencies"] = len(scope["excluded"])
+        result["governed_sha256"] = scope["governed_sha256"]
     return result
 
 
@@ -856,10 +1119,9 @@ def verify_restored_dependencies(
             connection, destination / "data", repository_root=destination / "repository"
         )
     ]
-    verified = capture_files(
+    verified = verify_files_in_place(
         refs,
         {"data": destination / "data", "repository": destination / "repository"},
-        destination / "reference-check",
     )
     if verified["status"] != "COMPLETE":
         raise ValueError("restored snapshot-to-file verification failed")
@@ -882,7 +1144,7 @@ def verify_governed_dependencies(
         or selected["governed_sha256"] != scope["governed_sha256"]
     ):
         raise ValueError("restored governed scope differs from the captured approvals")
-    verified = capture_files(selected["references"], roots, destination / "reference-check")
+    verified = verify_files_in_place(selected["references"], roots)
     if verified["status"] != "COMPLETE":
         raise ValueError("restored snapshot-to-file verification failed")
     readers = artifact_reader_results(connection, roots["data"])
