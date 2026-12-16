@@ -141,6 +141,14 @@ def database_estimate(estimate: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def _backup_nice() -> int:
+    raw = os.environ.get("MATCHFORGE_BACKUP_NICE", "5").strip()
+    try:
+        return max(0, min(int(raw), 19))
+    except ValueError:
+        return 5
+
+
 def run_pipeline(
     config: BackupConfig,
     plan: dict[str, Any] | None,
@@ -149,7 +157,14 @@ def run_pipeline(
     governed: bool,
     restore_destination: Path | None = None,
 ) -> dict[str, Any]:
-    estimate = preview(config, plan, governed=governed)
+    job.detail("Verifying external drive and volume identity")
+    estimate = preview(
+        config,
+        plan,
+        use_reviewed_estimate=plan is not None,
+        governed=governed,
+    )
+    job.detail("Checking backup scope and working space")
     scope = GOVERNED_SCOPE if governed else RECOVERABLE_ONLY if plan else FULL_RECOVERY
     return Pipeline(config, job, scope, plan, data_root(), estimate, restore_destination).run()
 
@@ -205,7 +220,7 @@ def admin_run(args: argparse.Namespace, details: dict[str, Any]) -> dict[str, An
     run_id = os.environ.get("MATCHFORGE_SYNC_RUN_ID")
     if not run_id:
         raise BackupError("INCOMPLETE", "Admin backup jobs require a confirmed policy.")
-    os.nice(10)
+    os.nice(_backup_nice())
     with JobControl(os.environ["DATABASE_URL"], run_id) as job, failed_stage(job, details):
         scope, inventory = admin_policy()
         details.update(policy_details(scope, inventory))
@@ -319,7 +334,7 @@ def cli_action(args: argparse.Namespace) -> dict[str, Any]:
         return backup_status(config)
     if args.action == "preview":
         return preview(config, plan, governed=args.governed)
-    os.nice(10)
+    os.nice(_backup_nice())
     return cli_backup(config, plan, args.restore_destination, governed=args.governed)
 
 

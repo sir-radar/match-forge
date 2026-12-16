@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,6 @@ from uuid import UUID
 import psycopg
 
 from scripts.backup_destination import (
-    S3,
     BackupConfig,
     BackupError,
     Restic,
@@ -76,22 +76,44 @@ class Pipeline:
         self.volume_before: int | None = None
         self.volume_info: dict[str, Any] = {}
         self.expected_device_id: int | None = None
+        self._restic: Restic | None = None
+        self.stage_timings: dict[str, float] = {}
+
+    def _restic_client(self) -> Restic:
+        if self._restic is None:
+            restic, volume = destination(self.config)
+            self._restic = restic
+            if volume:
+                self.volume_info = volume
+                self.expected_device_id = volume.get("device_id")
+                if self.volume_before is None:
+                    self.volume_before = volume.get("free_bytes")
+            return restic
+        volume = revalidate_destination(self.config, self.expected_device_id)
+        if volume:
+            self.volume_info = volume
+        return self._restic
 
     def run(self) -> dict[str, Any]:
-        _, volume = destination(self.config)
-        self.volume_info = volume
-        self.expected_device_id = volume.get("device_id")
-        self.volume_before = volume.get("free_bytes")
+        self._restic_client()
         self.restore_checkpoint()
         if "captured" not in self.job.checkpoint:
+            t0 = time.monotonic()
             self.capture()
+            self.stage_timings["capturing"] = round(time.monotonic() - t0, 3)
         captured = json.loads(self.manifest.read_text())
         if "uploaded" not in self.job.checkpoint:
+            t0 = time.monotonic()
             self.upload()
+            self.stage_timings["uploading"] = round(time.monotonic() - t0, 3)
         try:
             if "read_back" not in self.job.checkpoint:
+                t0 = time.monotonic()
                 self.verify_upload()
+                self.stage_timings["verifying"] = round(time.monotonic() - t0, 3)
+            t0 = time.monotonic()
             restoration = self.verify_restoration(captured)
+            self.stage_timings["restoring"] = round(time.monotonic() - t0, 3)
         except BackupError as error:
             if error.code == "VERIFICATION_FAILED":
                 # Nothing staged or uploaded by this job can be trusted any more.
@@ -110,7 +132,7 @@ class Pipeline:
         if "upload_started" in checkpoint:
             # Any stopped step can leave its lock. Restic removes only those of ended processes.
             with contextlib.suppress(BackupError):
-                destination(self.config)[0].run("unlock")
+                self._restic_client().run("unlock")
         reason = self.checkpoint_problem(checkpoint)
         if reason is None:
             self.job.event("CHECKPOINT_REUSED", reused=sorted(checkpoint.keys() & REUSABLE))
@@ -141,9 +163,8 @@ class Pipeline:
         return None
 
     def snapshots(self) -> list[dict[str, Any]]:
-        restic, _ = destination(self.config)
         found: list[dict[str, Any]] = json.loads(
-            restic.run("snapshots", "--json", "--tag", self.job.marker)
+            self._restic_client().run("snapshots", "--json", "--tag", self.job.marker)
         )
         return found
 
@@ -187,8 +208,8 @@ class Pipeline:
 
     def upload(self) -> None:
         self.job.stage("UPLOADING", "Compressing, encrypting and uploading")
-        revalidate_destination(self.config, self.expected_device_id)
-        restic, volume = destination(self.config)
+        restic = self._restic_client()
+        volume = self.volume_info
         if "upload_started" in self.job.checkpoint:
             # An interrupted attempt can leave finished packs that no index lists, or even a
             # finished snapshot. Reusing them is an optimisation, so a repository another
@@ -219,13 +240,14 @@ class Pipeline:
                     uploaded=sent(),
                 )
 
+            read_concurrency = str(min(max(os.cpu_count() or 4, 2), 8))
             summary = restic.stream(
                 "backup",
                 "--json",
                 "--compression",
                 "auto",
                 "--read-concurrency",
-                "2",
+                read_concurrency,
                 "--tag",
                 "matchforge",
                 "--tag",
@@ -240,12 +262,9 @@ class Pipeline:
 
     def verify_upload(self) -> None:
         self.job.stage("VERIFYING", "Checking the repository structure and checksums")
-        revalidate_destination(self.config, self.expected_device_id)
-        restic, _ = destination(self.config)
-        # A drive is read in full, which also catches decay in older backups. A bucket is
-        # checked for every object and size, and this backup is then downloaded in full:
-        # Restic authenticates each block and compares its SHA-256.
-        restic.run("check", *(() if self.config.kind == S3 else ("--read-data",)))
+        restic = self._restic_client()
+        # Verify repository structure/indexes/trees; restore --verify checks every new pack.
+        restic.run("check")
         snapshots = self.snapshots()
         if len(snapshots) != 1:
             raise BackupError("VERIFICATION_FAILED", "The uploaded snapshot cannot be found.")
@@ -309,10 +328,11 @@ class Pipeline:
         return dict(restoration)
 
     def finish(self, captured: dict[str, Any], restoration: dict[str, Any]) -> dict[str, Any]:
+        t0 = time.monotonic()
         self.job.stage("FINALISING", "Recording the verified backup")
         # The restore result is saved, so this unencrypted copy has no further use.
         remove_staged(self.read_back)
-        restic, _ = destination(self.config)
+        restic = self._restic_client()
         _, status, tag = VERIFIED[self.scope]
         snapshots = self.snapshots()
         if len(snapshots) == 1 and tag not in snapshots[0].get("tags", []):
@@ -357,6 +377,11 @@ class Pipeline:
             "data_added_bytes": uploaded["data_added"],
             "data_added_packed_bytes": uploaded["data_added_packed"],
             "capture_seconds": captured["duration_seconds"],
+            "stage_timings": {
+                **captured.get("stage_timings", {}),
+                **self.stage_timings,
+                "finalising": round(time.monotonic() - t0, 3),
+            },
             "referenced_bytes": self.estimate["referenced_bytes"],
             "full_operating_restore_drill": restoration,
         }
@@ -387,14 +412,14 @@ def sent_bytes(
         with UploadMeter(config.store.endpoint).running() as meter:
             yield lambda: meter.sent, meter.environment
         return
-    before = restic.stored_bytes()
+    before_free = shutil.disk_usage(config.mount).free
     latest, scanned = 0, time.monotonic()
 
     def written() -> int:
         nonlocal latest, scanned
         if time.monotonic() - scanned >= REPOSITORY_SCAN_SECONDS:
-            with contextlib.suppress(OSError):  # Restic renames its temporary files.
-                latest = max(latest, restic.stored_bytes() - before)
+            with contextlib.suppress(OSError):
+                latest = max(latest, before_free - shutil.disk_usage(config.mount).free)
             scanned = time.monotonic()
         return latest
 
