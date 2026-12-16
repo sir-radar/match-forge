@@ -442,7 +442,7 @@ func syncRunInterruptionStatus(cause error) string {
 }
 
 func liveSyncLane(syncType SyncType) bool {
-	return syncType == SyncFotMob || syncType == SyncPitchAPI || syncType == SyncSoccerwayLive || syncType == SyncSoccerVitalLive
+	return syncType == SyncFotMob || syncType == SyncPitchAPI || syncType == SyncSoccerwayLive || syncType == SyncSoccerVitalLive || syncType == SyncBTFScoresLive
 }
 
 const (
@@ -839,7 +839,7 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 		if isSoccerwaySync(request.Type) {
 			runner.wakeSoccerwayDispatch()
 		}
-		if status == string(SyncRunSucceeded) && (liveSyncLane(request.Type) || request.Type == SyncSoccerVital) {
+		if status == string(SyncRunSucceeded) && (liveSyncLane(request.Type) || request.Type == SyncSoccerVital || request.Type == SyncBTFScores) {
 			if runner.hasNewlyEligibleRecoveryFixtures(context.WithoutCancel(runner.ctx)) {
 				runner.WakeResultRecovery()
 			}
@@ -1090,7 +1090,7 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
 	switch request.Type {
 	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill,
-		SyncSoccerwayFixtures, SyncSoccerVital:
+		SyncSoccerwayFixtures, SyncSoccerVital, SyncBTFScores, SyncBTFScoresLive:
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
 		}
@@ -2535,7 +2535,7 @@ var syncDateRangeTypes = map[SyncType]bool{
 	SyncExternalPredictions: true, SyncExternalSettlement: true, SyncExternalMatchRecovery: true,
 	SyncOfficialSources: true,
 	SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
-	SyncSoccerVital: true,
+	SyncSoccerVital: true, SyncBTFScores: true,
 }
 
 func appendSyncDateArgs(args []string, request SyncRequest) []string {
@@ -2544,7 +2544,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncExternalMatchRecovery: true,
 		SyncHighProbabilitySettlement: true, SyncOfficialSources: true,
 		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
-		SyncSoccerVital: true,
+		SyncSoccerVital: true, SyncBTFScores: true,
 	}
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
@@ -2604,6 +2604,7 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 			"soccerway_automatic_backfill_enabled": false,
 			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
 			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
+			"btfscores_enabled":                    application.config.BTFScoresEnabled,
 		},
 		"full_sync_schedule": application.fullSyncScheduleView(time.Now()),
 	}

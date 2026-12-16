@@ -63,6 +63,23 @@ describe("LiveSyncAdmin", () => {
     expect(within(card).getByText("3 · 0")).toBeVisible();
   });
 
+  it("parses and renders a BTFScores provider card", () => {
+    serve();
+    const btfscores = {
+      provider: "btfscores", associations: {}, observations: null, refresh: null, quota: null, recovery: {},
+      runs: { sync_type: "BTFSCORES_LIVE", succeeded: 4, failed: 0, cancelled: 0, active: 0, last_finished_at: null, last_succeeded_at: null },
+    };
+    const initial = parseLiveSyncProviders({
+      ...providers,
+      configuration: { ...providers.configuration, btfscores_enabled: true },
+      providers: [btfscores],
+    });
+    render(<LiveSyncAdmin initial={initial} initialDate="2026-12-16" />);
+    const card = screen.getByRole("region", { name: "BTFScores" });
+    expect(within(card).getByText("Enabled")).toBeVisible();
+    expect(within(card).getByText("0 · 4 · 0")).toBeVisible();
+  });
+
   afterEach(() => vi.unstubAllGlobals());
 
   it("shows each provider's activity with unknown metrics as unknown, not zero", () => {
@@ -213,7 +230,7 @@ describe("LiveSyncAdmin", () => {
     render(<LiveSyncAdmin initial={providers} initialDate="2026-11-16" />);
     const log = within(screen.getByRole("heading", { name: "Provider operations" }).closest("section")!);
     expect(await log.findByText("No operations recorded yet.")).toBeInTheDocument();
-    expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC%2CPITCHAPI_SYNC%2CSOCCERWAY_LIVE%2CSOCCERVITAL_LIVE%2CMVP_SYNC%2CRESULT_RECOVERY%2CSOCCERWAY_BACKFILL"))).toBe(true);
+    expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC%2CPITCHAPI_SYNC%2CSOCCERWAY_LIVE%2CSOCCERVITAL_LIVE%2CBTFSCORES_LIVE%2CMVP_SYNC%2CRESULT_RECOVERY%2CSOCCERWAY_BACKFILL"))).toBe(true);
     fireEvent.change(log.getByLabelText("Operation"), { target: { value: "FOTMOB_SYNC" } });
     await waitFor(() => expect(calls.some((call) => call.url.includes("type=FOTMOB_SYNC&") || call.url.endsWith("type=FOTMOB_SYNC"))).toBe(true));
   });
