@@ -122,10 +122,10 @@
 .date-bar .score-refresh{color:var(--primary)}.date-bar .score-refresh:disabled{cursor:default;opacity:.5}.score-refresh .spinning,.competition-integrity-btn .spinning,.icon-action-btn .spinning{animation:score-refresh-spin 1s linear infinite}@keyframes score-refresh-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.score-refresh .spinning,.competition-integrity-btn .spinning,.icon-action-btn .spinning{animation:none}}.score-refresh-status{padding:0 12px;color:var(--secondary);font:10px "JetBrains Mono",monospace}.score-refresh-status:empty{display:none}.score-refresh-status:not(:empty){padding:6px 12px;background:var(--low)}@media(max-width:760px){.date-bar{flex-wrap:wrap}.date-bar .score-refresh{min-width:36px;justify-content:center}.date-bar label{flex:1 1 110px;min-width:0}.date-bar input{width:100%;min-width:0}.score-refresh-status:not(:empty){padding:6px 15px}}
 .fixture-group-meta{display:flex;align-items:center;gap:10px;flex-shrink:0}
 .competition-integrity-actions{display:inline-flex;align-items:center;gap:4px}
-.icon-action-btn,.competition-integrity-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--highest);border-radius:3px;background:var(--lowest);color:var(--muted);cursor:pointer;transition:border-color .15s,color .15s,background-color .15s}
-.icon-action-toolbar{width:30px;height:30px}
+.icon-action-btn,.competition-integrity-btn,.date-bar .icon-action-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--highest);border-radius:3px;background:var(--lowest);color:var(--muted);cursor:pointer;transition:border-color .15s,color .15s,background-color .15s}
+.icon-action-toolbar,.date-bar .icon-action-toolbar{width:30px;height:30px}
 .icon-action-compact,.competition-integrity-btn{width:28px;height:28px}
-.icon-action-primary{color:var(--primary)}
+.icon-action-primary,.date-bar .icon-action-primary{color:var(--primary)}
 .icon-action-btn:hover:not(:disabled),.icon-action-btn:focus-visible:not(:disabled),.competition-integrity-btn:hover:not(:disabled),.competition-integrity-btn:focus-visible:not(:disabled){border-color:var(--primary);color:var(--primary);background:var(--low);outline:none}
 .icon-action-btn:focus-visible,.competition-integrity-btn:focus-visible{outline:2px solid var(--secondary);outline-offset:1px}
 .icon-action-btn:disabled,.competition-integrity-btn:disabled{cursor:default;opacity:.45}

@@ -606,17 +606,22 @@ func (store *PostgresProductStore) enrichFormMatchStats(ctx context.Context, ite
 	}
 
 	statRows, err := store.pool.Query(ctx, `
-		SELECT DISTINCT ON (d.fixture_id, d.metric, d.period)
-			d.fixture_id::text, d.metric, d.period, d.home_value::int, d.away_value::int
-		FROM football.fixture_statistic_decisions d
-		WHERE d.fixture_id = ANY($1::uuid[])
-		  AND d.metric IN ('corners', 'yellow_cards', 'red_cards')
-		  AND d.period IN ('FIRST_HALF', 'FULL_MATCH', 'REGULATION_90')
-		  AND d.disposition IN ('ACCEPTED', 'SINGLE_SOURCE')
-		  AND d.known_at <= $2
-		  AND d.home_value IS NOT NULL
-		  AND d.away_value IS NOT NULL
-		ORDER BY d.fixture_id, d.metric, d.period, d.decided_at DESC, d.decision_id DESC`,
+		SELECT latest.fixture_id, latest.metric, latest.period, latest.home_value, latest.away_value
+		FROM (
+			SELECT DISTINCT ON (d.fixture_id, d.metric, d.period)
+				d.fixture_id::text AS fixture_id, d.metric, d.period, d.disposition,
+				d.home_value::int AS home_value, d.away_value::int AS away_value
+			FROM football.fixture_statistic_decisions d
+			WHERE d.fixture_id = ANY($1::uuid[])
+			  AND d.metric IN ('corners', 'yellow_cards', 'red_cards')
+			  AND d.period IN ('FIRST_HALF', 'FULL_MATCH', 'REGULATION_90')
+			  AND d.decided_at <= $2
+			  AND d.known_at <= $2
+			ORDER BY d.fixture_id, d.metric, d.period, d.decided_at DESC, d.decision_id DESC
+		) latest
+		WHERE latest.disposition IN ('ACCEPTED', 'SINGLE_SOURCE')
+		  AND latest.home_value IS NOT NULL
+		  AND latest.away_value IS NOT NULL`,
 		ids, cutoff)
 	if err != nil {
 		return err
