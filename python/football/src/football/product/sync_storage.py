@@ -43,6 +43,13 @@ from football.product.fixture_schedule import (
 from football.product.history_corrections import correct_stale_history
 from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
 from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY, exact_provider_kickoff
+from football.product.standings_snapshots import (
+    StandingRowInput,
+    ValidatedStandingTable,
+    parse_provider_timestamp,
+    persist_standings_snapshot,
+    validate_standing_table,
+)
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
@@ -1323,18 +1330,16 @@ class ProductStorageMixin(ProductIdentityMixin):
         season_label: str = "",
     ) -> int:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
-        if rows:
-            self._reset_standings(competition_id)
+        if not rows:
+            return 0
         distinct_groups = {
             raw_group.strip().lower()
             for row in rows
             if isinstance((raw_group := row.get("_standing_group")), str) and raw_group.strip()
         }
         multi_group = len(distinct_groups) > 1
-        count = 0
+        grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
         for row in rows:
-            team = _mapping(row, "team")
-            team_id = self._fallback_team_id(team, snapshot_id, observed_at)
             values = (
                 row.get("position"),
                 row.get("playedGames"),
@@ -1355,37 +1360,48 @@ class ProductStorageMixin(ProductIdentityMixin):
             )
             if multi_group and not group_name:
                 continue
-            with self.connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO football.product_standings (
-                        competition_id, team_id, position, played, won, drawn, lost,
-                        goals_for, goals_against, goal_difference, points,
-                        source_provider_code, updated_at, stage, group_name, season_label
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT (competition_id, team_id) DO UPDATE SET
-                        position = EXCLUDED.position, played = EXCLUDED.played,
-                        won = EXCLUDED.won, drawn = EXCLUDED.drawn, lost = EXCLUDED.lost,
-                        goals_for = EXCLUDED.goals_for, goals_against = EXCLUDED.goals_against,
-                        goal_difference = EXCLUDED.goal_difference, points = EXCLUDED.points,
-                        source_provider_code = EXCLUDED.source_provider_code,
-                        updated_at = EXCLUDED.updated_at,
-                        stage = EXCLUDED.stage,
-                        group_name = EXCLUDED.group_name,
-                        season_label = EXCLUDED.season_label
-                    """,
-                    (
-                        competition_id,
-                        team_id,
-                        *values,
-                        FALLBACK_PROVIDER_CODE,
-                        observed_at,
-                        stage,
-                        group_name,
-                        season_label,
-                    ),
+            team = _mapping(row, "team")
+            team_id = self._fallback_team_id(team, snapshot_id, observed_at)
+            grouped.setdefault((stage, group_name), []).append(
+                StandingRowInput(
+                    team_id=team_id,
+                    position=cast(int, values[0]),
+                    played=cast(int, values[1]),
+                    won=cast(int, values[2]),
+                    drawn=cast(int, values[3]),
+                    lost=cast(int, values[4]),
+                    goals_for=cast(int, values[5]),
+                    goals_against=cast(int, values[6]),
+                    goal_difference=cast(int, values[7]),
+                    points=cast(int, values[8]),
                 )
-                count += 1
+            )
+        validated = [
+            table
+            for (stage, group_name), table_rows in grouped.items()
+            if (
+                table := validate_standing_table(
+                    stage, group_name, table_rows, season_label=season_label
+                )
+            )
+            is not None
+        ]
+        if not validated:
+            return 0
+        for table in validated:
+            persist_standings_snapshot(
+                self.connection,
+                competition_id,
+                season_label,
+                table,
+                FALLBACK_PROVIDER_CODE,
+                observed_at,
+                source_snapshot_id=snapshot_id,
+                source_kind="PROVIDER_OBSERVED",
+            )
+        count = self._upsert_latest_standings(
+            competition_id, season_label, validated, FALLBACK_PROVIDER_CODE, observed_at
+        )
         if count:
             with self.connection.cursor() as cursor:
                 cursor.execute(
@@ -1434,14 +1450,31 @@ class ProductStorageMixin(ProductIdentityMixin):
             groups = cast(list[list[Mapping[str, Any]]], league.get("standings", []))
             if not groups:
                 continue
-            self._reset_standings(competition_id)
             multi_group = len(groups) > 1
+            grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
             for group_rows in groups:
                 for row in group_rows:
                     stage, group_name = _normalize_standing_scope(
                         None, row.get("group"), multi_group=multi_group
                     )
                     if multi_group and not group_name:
+                        continue
+                    all_results = _mapping(row, "all")
+                    goals = _mapping(all_results, "goals")
+                    values = (
+                        row.get("rank"),
+                        all_results.get("played"),
+                        all_results.get("win"),
+                        all_results.get("draw"),
+                        all_results.get("lose"),
+                        goals.get("for"),
+                        goals.get("against"),
+                        row.get("goalsDiff"),
+                        row.get("points"),
+                    )
+                    if any(
+                        isinstance(value, bool) or not isinstance(value, int) for value in values
+                    ):
                         continue
                     team = _mapping(row, "team")
                     team_id = self._team_id(
@@ -1450,63 +1483,120 @@ class ProductStorageMixin(ProductIdentityMixin):
                         snapshot_id,
                         observed_at,
                     )
-                    all_results = _mapping(row, "all")
-                    goals = _mapping(all_results, "goals")
-                    with self.connection.cursor() as cursor:
-                        cursor.execute(
-                            """
-                            INSERT INTO football.product_standings (
-                                competition_id, team_id, position, played, won, drawn, lost,
-                                goals_for, goals_against, goal_difference, points,
-                                source_provider_code, updated_at, stage, group_name, season_label
-                            ) VALUES (
-                                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
-                            )
-                            ON CONFLICT (competition_id, team_id) DO UPDATE SET
-                                position = EXCLUDED.position,
-                                played = EXCLUDED.played,
-                                won = EXCLUDED.won,
-                                drawn = EXCLUDED.drawn,
-                                lost = EXCLUDED.lost,
-                                goals_for = EXCLUDED.goals_for,
-                                goals_against = EXCLUDED.goals_against,
-                                goal_difference = EXCLUDED.goal_difference,
-                                points = EXCLUDED.points,
-                                source_provider_code = EXCLUDED.source_provider_code,
-                                updated_at = EXCLUDED.updated_at,
-                                stage = EXCLUDED.stage,
-                                group_name = EXCLUDED.group_name,
-                                season_label = EXCLUDED.season_label
-                            """,
-                            (
-                                competition_id,
-                                team_id,
-                                row["rank"],
-                                all_results["played"],
-                                all_results["win"],
-                                all_results["draw"],
-                                all_results["lose"],
-                                goals["for"],
-                                goals["against"],
-                                row["goalsDiff"],
-                                row["points"],
-                                PROVIDER_CODE,
-                                observed_at,
-                                stage,
-                                group_name,
-                                season_label,
-                            ),
+                    if team_id is None:
+                        continue
+                    grouped.setdefault((stage, group_name), []).append(
+                        StandingRowInput(
+                            team_id=team_id,
+                            position=cast(int, values[0]),
+                            played=cast(int, values[1]),
+                            won=cast(int, values[2]),
+                            drawn=cast(int, values[3]),
+                            lost=cast(int, values[4]),
+                            goals_for=cast(int, values[5]),
+                            goals_against=cast(int, values[6]),
+                            goal_difference=cast(int, values[7]),
+                            points=cast(int, values[8]),
+                            provider_updated_at=parse_provider_timestamp(row.get("update")),
                         )
-                        count += 1
-            with self.connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    UPDATE football.product_competitions
-                    SET standings_available = true, updated_at = %s
-                    WHERE competition_id = %s
-                    """,
-                    (observed_at, competition_id),
+                    )
+            validated = [
+                table
+                for (stage, group_name), table_rows in grouped.items()
+                if (
+                    table := validate_standing_table(
+                        stage, group_name, table_rows, season_label=season_label
+                    )
                 )
+                is not None
+            ]
+            if not validated:
+                continue
+            for table in validated:
+                persist_standings_snapshot(
+                    self.connection,
+                    competition_id,
+                    season_label,
+                    table,
+                    PROVIDER_CODE,
+                    observed_at,
+                    source_snapshot_id=snapshot_id,
+                    source_kind="PROVIDER_OBSERVED",
+                )
+            inserted = self._upsert_latest_standings(
+                competition_id, season_label, validated, PROVIDER_CODE, observed_at
+            )
+            count += inserted
+            if inserted:
+                with self.connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE football.product_competitions
+                        SET standings_available = true, updated_at = %s
+                        WHERE competition_id = %s
+                        """,
+                        (observed_at, competition_id),
+                    )
+        return count
+
+    def _upsert_latest_standings(
+        self,
+        competition_id: UUID,
+        season_label: str,
+        tables: Sequence[ValidatedStandingTable],
+        provider_code: str,
+        observed_at: datetime,
+    ) -> int:
+        self._reset_standings(competition_id)
+        count = 0
+        with self.connection.cursor() as cursor:
+            for table in tables:
+                for row in table.rows:
+                    cursor.execute(
+                        """
+                        INSERT INTO football.product_standings (
+                            competition_id, team_id, position, played, won, drawn, lost,
+                            goals_for, goals_against, goal_difference, points,
+                            source_provider_code, updated_at, stage, group_name, season_label
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                        )
+                        ON CONFLICT (competition_id, team_id) DO UPDATE SET
+                            position = EXCLUDED.position,
+                            played = EXCLUDED.played,
+                            won = EXCLUDED.won,
+                            drawn = EXCLUDED.drawn,
+                            lost = EXCLUDED.lost,
+                            goals_for = EXCLUDED.goals_for,
+                            goals_against = EXCLUDED.goals_against,
+                            goal_difference = EXCLUDED.goal_difference,
+                            points = EXCLUDED.points,
+                            source_provider_code = EXCLUDED.source_provider_code,
+                            updated_at = EXCLUDED.updated_at,
+                            stage = EXCLUDED.stage,
+                            group_name = EXCLUDED.group_name,
+                            season_label = EXCLUDED.season_label
+                        """,
+                        (
+                            competition_id,
+                            row.team_id,
+                            row.position,
+                            row.played,
+                            row.won,
+                            row.drawn,
+                            row.lost,
+                            row.goals_for,
+                            row.goals_against,
+                            row.goal_difference,
+                            row.points,
+                            provider_code,
+                            observed_at,
+                            table.stage,
+                            table.group_name,
+                            season_label,
+                        ),
+                    )
+                    count += 1
         return count
 
     def _reset_standings(self, competition_id: UUID) -> None:

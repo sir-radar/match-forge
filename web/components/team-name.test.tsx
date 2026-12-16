@@ -37,6 +37,23 @@ describe("TeamName", () => {
     expect(indicator).toHaveAttribute("aria-label", "1st in Group A standings");
   });
 
+  it("renders historical at-kickoff standings label in title and aria-label", () => {
+    render(
+      <TeamName
+        team={{
+          id: "t2",
+          name: "Inter",
+          crest_url: null,
+          standing: { position: 3, label: "3rd in league standings at kickoff", scope: "LEAGUE" },
+        }}
+      />,
+    );
+    const indicator = screen.getByTestId("team-standing-position");
+    expect(indicator).toHaveTextContent("3");
+    expect(indicator).toHaveAttribute("title", "3rd in league standings at kickoff");
+    expect(indicator).toHaveAttribute("aria-label", "3rd in league standings at kickoff");
+  });
+
   it("hides the indicator when standing is absent or invalid", () => {
     const { rerender } = render(<TeamName team={{ id: "t3", name: "Chelsea", crest_url: null }} />);
     expect(screen.queryByTestId("team-standing-position")).not.toBeInTheDocument();
