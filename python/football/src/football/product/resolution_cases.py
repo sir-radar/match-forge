@@ -109,6 +109,12 @@ ALIGNMENT_CASES = """
     FROM football.product_provider_competition_alignments a
     LEFT JOIN football.product_competitions c ON c.competition_id=a.candidate_competition_id
     WHERE a.status<>'ALIGNED' AND a.checked_at<=transaction_timestamp()
+      AND NOT EXISTS (
+          SELECT 1 FROM football.competition_provider_mappings m
+          JOIN football.providers p ON p.id=m.provider_id
+          WHERE p.code=a.provider_code AND m.provider_competition_id=a.provider_competition_id
+            AND m.valid_to IS NULL
+      )
 """
 
 

@@ -298,3 +298,51 @@ def test_statsbomb_byte_limit_keeps_retained_reader_error_contract(
     monkeypatch.setattr(registration, limit, 1)
     with pytest.raises(ValueError, match="exceeds"):
         registration.read_registered_statsbomb_resource(tmp_path, row[:9])
+
+
+def test_alignment_cases_exclude_mapped_provider_competitions() -> None:
+    from football.product.resolution_cases import ALIGNMENT_CASES
+
+    assert "FROM football.competition_provider_mappings" in ALIGNMENT_CASES
+    assert "m.valid_to IS NULL" in ALIGNMENT_CASES
+
+
+def test_classify_mapping_admits_corroborated_operational_deterministic_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from football.product import identity_admission
+
+    canonical = UUID(int=55)
+    monkeypatch.setattr(
+        identity_admission,
+        "verify_source_identifier",
+        lambda *_args, **_kwargs: {
+            "source_resource_id": str(UUID(int=1)),
+            "sha256": "a" * 64,
+        },
+    )
+    monkeypatch.setattr(
+        identity_admission,
+        "_manual_review",
+        lambda *_args, **_kwargs: {
+            "fixture_decision_id": str(UUID(int=2)),
+            "reviewed_at": "2026-12-16T00:00:00+00:00",
+        },
+    )
+
+    from typing import Any, cast
+
+    from psycopg import Connection
+
+    class _Conn:
+        def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("unexpected SQL")
+
+    decision = identity_admission.classify_mapping(
+        cast(Connection[Any], _Conn()),
+        "team",
+        (UUID(int=10), canonical, "fotmob", "8191", "deterministic", 1.0, "England", UUID(int=3)),
+        tmp_path,
+    )
+    assert decision["disposition"] == "CROSSWALK"
+    assert decision["reason"] == "VERIFIED_EXPLICIT_CROSSWALK"
