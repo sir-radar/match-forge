@@ -5,7 +5,7 @@ INSERT INTO football.external_prediction_sources
      paid_content, automated_access_status, adapter_status, known_issues, checked_at)
 VALUES
     ('eaglepredict', 'EaglePredict', 'https://eaglepredict.com', true, true, false, false,
-     'ALLOWED_RESEARCH', 'IMPLEMENTED',
+     'ALLOWED', 'ENABLED',
      'Laravel + Livewire multi-market prediction pages; today listing is directly accessible with Schema.org UTC kickoffs.',
      statement_timestamp())
 ON CONFLICT (source_code) DO NOTHING;
