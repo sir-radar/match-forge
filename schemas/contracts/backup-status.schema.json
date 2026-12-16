@@ -195,6 +195,12 @@
         },
         "pause_effect": {
           "type": "string"
+        },
+        "destination": {
+          "type": [
+            "object",
+            "null"
+          ]
         }
       },
       "required": [
@@ -348,6 +354,12 @@
         },
         "can_retry": {
           "type": "boolean"
+        },
+        "destination": {
+          "type": [
+            "object",
+            "null"
+          ]
         }
       },
       "required": [

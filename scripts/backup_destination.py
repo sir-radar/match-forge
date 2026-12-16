@@ -37,9 +37,10 @@ TRANSIENT = frozenset({"DATABASE_UNAVAILABLE", "REPOSITORY_LOCKED", "STORAGE_UNR
 
 
 class BackupError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, detail: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -108,11 +109,22 @@ class BackupConfig:
     def kind(self) -> str:
         return S3 if self.store else DRIVE
 
-    def describe(self) -> dict[str, Any]:
+    def describe(self, volume: dict[str, Any] | None = None) -> dict[str, Any]:
         """What the Admin page may show. Never a key, password or credentials path."""
         shared = {"kind": self.kind, "repository_id": self.repository_id}
         if self.store is None:
-            return {**shared, "volume_uuid": self.volume_uuid}
+            described: dict[str, Any] = {
+                **shared,
+                "volume_uuid": self.volume_uuid,
+                "mount_path": str(self.mount),
+                "repository_path": str(self.mount / "MatchForgeBackup"),
+                "storage": "EXTERNAL",
+            }
+            if volume:
+                for key in ("volume_name", "filesystem", "free_bytes", "capacity_bytes"):
+                    if volume.get(key) is not None:
+                        described[key] = volume[key]
+            return described
         return {
             **shared,
             "endpoint": self.store.endpoint,
@@ -195,6 +207,68 @@ def validate_volume(info: dict[str, Any], config: BackupConfig, mounted: bool) -
         )
 
 
+def _external_drive_info(ident: str, enrolled_uuid: str) -> dict[str, Any] | None:
+    try:
+        raw = subprocess.run(
+            ["diskutil", "info", "-plist", ident],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        ).stdout
+        info = plistlib.loads(raw)
+        mount = info.get("MountPoint")
+        if not mount or info.get("Internal") is not False:
+            return None
+        usage = shutil.disk_usage(mount)
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return None
+    uuid = str(info.get("VolumeUUID") or "")
+    return {
+        "volume_name": info.get("VolumeName") or Path(mount).name,
+        "mount_point": str(mount),
+        "repository_path": str(Path(mount) / "MatchForgeBackup"),
+        "volume_uuid": uuid,
+        "filesystem": str(info.get("FilesystemType") or ""),
+        "filesystem_encrypted": info.get("Encryption") is True,
+        "writable": info.get("WritableVolume", info.get("Writable")) is True,
+        "free_bytes": usage.free,
+        "capacity_bytes": usage.total,
+        "bus": str(info.get("BusProtocol") or ""),
+        "storage": "EXTERNAL",
+        "enrolled": bool(enrolled_uuid and uuid == enrolled_uuid),
+    }
+
+
+def discover_external_drives(enrolled_uuid: str = "") -> list[dict[str, Any]]:
+    """List mounted external volumes via diskutil, or [] if unavailable."""
+    try:
+        listing = subprocess.run(
+            ["diskutil", "list", "-plist", "external"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        parsed = plistlib.loads(listing.stdout)
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return []
+    identifiers: list[str] = []
+    for disk in parsed.get("AllDisksAndPartitions", []):
+        for key in ("Partitions", "APFSVolumes"):
+            for child in disk.get(key, []):
+                if child.get("MountPoint") and child.get("DeviceIdentifier"):
+                    identifiers.append(str(child["DeviceIdentifier"]))
+        if disk.get("MountPoint") and disk.get("DeviceIdentifier"):
+            identifiers.append(str(disk["DeviceIdentifier"]))
+    drives: list[dict[str, Any]] = []
+    seen_mounts: set[str] = set()
+    for ident in identifiers:
+        entry = _external_drive_info(ident, enrolled_uuid)
+        if entry is not None and entry["mount_point"] not in seen_mounts:
+            seen_mounts.add(entry["mount_point"])
+            drives.append(entry)
+    return drives
+
+
 def inspect_volume(config: BackupConfig) -> dict[str, Any]:
     if not config.mount.is_absolute() or config.mount.is_symlink():
         raise BackupError("WRONG_DRIVE", "Configure the actual external volume mount point.")
@@ -213,13 +287,44 @@ def inspect_volume(config: BackupConfig) -> dict[str, Any]:
             "DISCONNECTED", "Connect the enrolled external drive and retry."
         ) from error
     return {
+        "volume_name": info.get("VolumeName") or config.mount.name,
+        "mount_point": str(config.mount),
+        "repository_path": str(config.mount / "MatchForgeBackup"),
         "volume_uuid": config.volume_uuid,
         "filesystem": info["FilesystemType"],
         "filesystem_encrypted": info.get("Encryption") is True,
+        "writable": info.get("WritableVolume", info.get("Writable")) is True,
         "free_bytes": usage.free,
         "capacity_bytes": usage.total,
+        "bus": str(info.get("BusProtocol") or ""),
+        "storage": "EXTERNAL",
         "device_id": config.mount.stat().st_dev,
     }
+
+
+def revalidate_destination(config: BackupConfig, expected_device_id: int | None) -> dict[str, Any]:
+    """Re-verify that the enrolled external volume is still mounted at the same device."""
+    if config.store is not None:
+        return {}
+    if not os.path.ismount(config.mount):
+        raise BackupError(
+            "DISCONNECTED",
+            f"The external drive at {config.mount} is no longer mounted. Reconnect it and retry.",
+        )
+    try:
+        current_dev = config.mount.stat().st_dev
+    except OSError as error:
+        raise BackupError(
+            "DISCONNECTED",
+            f"The external drive at {config.mount} is unavailable. Reconnect it and retry.",
+        ) from error
+    if expected_device_id is not None and current_dev != expected_device_id:
+        raise BackupError(
+            "WRONG_DRIVE",
+            "The volume at the backup mount point changed during the backup. "
+            "Reconnect the enrolled drive.",
+        )
+    return inspect_volume(config)
 
 
 def owner_only_text(path: Path) -> str:
@@ -260,7 +365,9 @@ def credential_environment(config: BackupConfig) -> dict[str, str]:
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith(("RESTIC_", "AWS_"))
     }
-    environment["GOMAXPROCS"] = "2"
+    environment["GOMAXPROCS"] = os.environ.get("MATCHFORGE_BACKUP_GOMAXPROCS") or str(
+        min(max(os.cpu_count() or 4, 2), 8)
+    )
     if config.password_file and not config.keychain_service:
         path = Path(config.password_file)
         try:
@@ -335,6 +442,28 @@ def restic_failure(stderr: str, exit_code: int) -> BackupError:
             "LOW_SPACE",
             ("no space left", "quotaexceeded", "xminiostoragefull"),
             "The destination is full. Free space or raise its quota; no backup was deleted.",
+        ),
+        (
+            "DISCONNECTED",
+            (
+                "input/output error",
+                "device not configured",
+                "no such device",
+                "device is not configured",
+                "resource busy",
+            ),
+            "The external backup drive was disconnected or became unreadable during the operation. "
+            "Reconnect it and retry; previous backups are preserved.",
+        ),
+        (
+            "READ_ONLY",
+            ("read-only file system",),
+            "The external drive became read-only. Check its permissions and filesystem.",
+        ),
+        (
+            "PERMISSION_DENIED",
+            ("permission denied", "operation not permitted"),
+            "The backup destination refused write permission. Check drive permissions and retry.",
         ),
         (
             "REPOSITORY_LOCKED",
