@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-resolution-center-indexes",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that migration 20261216193407 applied the Resolution Center performance indexes before running backlog remediation.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261216193407"],
+      "depends_on": []
+    },
+    {
+      "id": "remediate-resolution-center-backlog",
+      "handler": "remediate-resolution-backlog@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Drain all non-exempt Resolution Center backlog stages in bounded resumable batches while preserving OpenFootball quarantines.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["verify-resolution-center-indexes"]
+    },
+    {
+      "id": "settle-external-after-resolution-remediation",
+      "handler": "settle-external-predictions@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Settle external predictions after Resolution Center backlog remediation.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["remediate-resolution-center-backlog"]
+    }
+  ]
+}

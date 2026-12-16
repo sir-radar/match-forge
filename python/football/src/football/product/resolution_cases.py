@@ -67,7 +67,8 @@ WITH mappings AS (
     LEFT JOIN football.product_competitions t ON t.competition_id=m.competition_id
 ), current_cases AS (
     SELECT m.*,m.kind||':'||m.id AS case_key,
-           CASE WHEN a.disposition='CONTRADICTORY' THEN 'CONTRADICTORY'
+           CASE WHEN {suspended_check} THEN 'QUARANTINED'
+                WHEN a.disposition='CONTRADICTORY' THEN 'CONTRADICTORY'
                 WHEN a.disposition='REVOKED' THEN 'BLOCKED'
                 WHEN football.product_mapping_trusted(m.kind,m.id,a.canonical_id)
                     THEN 'VERIFIED'
@@ -118,14 +119,29 @@ ALIGNMENT_CASES = """
 """
 
 
+def suspended_providers_ready(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass('football.provider_admission_current') IS NOT NULL"
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def identity_cases(connection: Connection[Any]) -> str:
     """The identity view's cases, with provider-competition alignments when stored."""
+    suspended = (
+        "EXISTS (SELECT 1 FROM football.provider_admission_current pa "
+        "WHERE pa.provider_code=m.provider AND pa.kind='TRUST' "
+        "AND pa.scope_kind='PROVIDER' AND pa.state='SUSPENDED')"
+        if suspended_providers_ready(connection)
+        else "false"
+    )
+    sql = MAPPING_CASES.replace("{suspended_check}", suspended)
     row = connection.execute(
         "SELECT to_regclass('football.product_provider_competition_alignments')"
     ).fetchone()
     if not (row and row[0]):
-        return MAPPING_CASES
-    return MAPPING_CASES.replace("), filtered AS (", ALIGNMENT_CASES + "), filtered AS (", 1)
+        return sql
+    return sql.replace("), filtered AS (", ALIGNMENT_CASES + "), filtered AS (", 1)
 
 
 # Each native's latest decision, kept by a trigger in the decision's own
@@ -199,14 +215,14 @@ WITH RECURSIVE {latest_cte}, bound AS MATERIALIZED (
     -- natives. Ties on observed_at go to the later observation (uuidv7), the order of
     -- product_provider_fixture_latest_idx; the probe picked one arbitrarily.
     SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
-           o.provider_code,o.provider_match_id,o.canonical_fixture_id
+           o.provider_code,o.provider_match_id,o.canonical_fixture_id,o.kickoff_at
     FROM football.product_provider_fixture_observations o
     JOIN latest r ON r.provider_code=o.provider_code AND r.provider_match_id=o.provider_match_id
     WHERE r.disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
       AND o.observed_at<=transaction_timestamp()
     ORDER BY o.provider_code,o.provider_match_id,o.observed_at DESC,o.observation_id DESC
 ), settled AS MATERIALIZED (
-    SELECT b.provider_code,b.provider_match_id FROM bound b
+    SELECT b.provider_code,b.provider_match_id,f.identity_status FROM bound b
     LEFT JOIN football.fixture_identity_resolutions dr
       ON dr.member_fixture_id=b.canonical_fixture_id AND dr.active
      AND dr.resolution_status='DUPLICATE_RESOLVED'
@@ -215,25 +231,39 @@ WITH RECURSIVE {latest_cte}, bound AS MATERIALIZED (
     LEFT JOIN football.fixture_identity_resolutions q
       ON q.member_fixture_id=f.fixture_id AND q.active
      AND q.resolution_status IN ('AMBIGUOUS_QUARANTINED','IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')
-    WHERE f.identity_status='VERIFIED' AND q.member_fixture_id IS NULL
+    WHERE f.identity_status IN ('VERIFIED','PROVISIONAL') AND q.member_fixture_id IS NULL
 ), native AS MATERIALIZED (
     -- Materialized so each native's status is computed once, not again per reference.
     SELECT 'fixture:'||latest.provider_code||':'||latest.provider_match_id AS case_key,
            'fixture' AS kind,latest.provider_code AS provider,latest.provider_match_id AS name,
-           CASE WHEN disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
-                     AND settled.provider_code IS NOT NULL
-                THEN 'RESOLVED' ELSE disposition END AS status,
+           CASE WHEN disposition='CONTRADICTORY' AND settled.identity_status='VERIFIED'
+                THEN 'RESOLVED'
+                WHEN disposition='REVIEW_REQUIRED' AND settled.provider_code IS NOT NULL
+                THEN 'RESOLVED'
+                WHEN disposition='REVIEW_REQUIRED' AND reason='no exact canonical candidate'
+                     AND b.canonical_fixture_id IS NULL
+                     AND b.kickoff_at>transaction_timestamp()+interval '14 days'
+                THEN 'DEFERRED'
+                ELSE disposition END AS status,
            disposition AS recorded_status,reason,candidate_fixture_id AS fixture_id,
            source_snapshot_id,decision_id,observed_at
     FROM latest LEFT JOIN settled
       ON settled.provider_code=latest.provider_code
      AND settled.provider_match_id=latest.provider_match_id
+    LEFT JOIN bound b
+      ON b.provider_code=latest.provider_code
+     AND b.provider_match_id=latest.provider_match_id
 ), cases AS (
     SELECT * FROM native
     UNION ALL
     SELECT 'fixture_record:'||f.fixture_id,'fixture','',
            home.name||' vs '||away.name,
-           CASE WHEN f.identity_status='QUARANTINED' OR
+           CASE WHEN (f.identity_status='QUARANTINED' OR
+                      r.resolution_status IN ('AMBIGUOUS_QUARANTINED',
+                                              'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'))
+                     AND {suspended_fixture}
+                THEN 'QUARANTINED'
+                WHEN f.identity_status='QUARANTINED' OR
                      r.resolution_status IN ('AMBIGUOUS_QUARANTINED',
                                              'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')
                 THEN 'BLOCKED' ELSE 'NEEDS_REVIEW' END,
@@ -264,7 +294,7 @@ FIXTURE_DISCOVERY_CASES = """
     UNION ALL
     SELECT 'fixture_discovery:'||d.fixture_id,'fixture_discovery','soccerway',
            home.name||' vs '||away.name,
-           CASE WHEN m.match_id IS NOT NULL THEN 'RESOLVED'
+           CASE WHEN m.match_id IS NOT NULL OR d.reason='MAPPED' THEN 'RESOLVED'
                 WHEN d.reason='AMBIGUOUS_NATIVE_IDS' THEN 'REVIEW_REQUIRED'
                 WHEN d.reason='CANONICAL_HISTORY_COLLISION' THEN 'BLOCKED'
                 ELSE 'NEEDS_REVIEW' END,
@@ -306,11 +336,25 @@ def native_state_ready(connection: Connection[Any]) -> bool:
 
 def fixture_cases(connection: Connection[Any]) -> str:
     discovery = FIXTURE_DISCOVERY_CASES if fixture_discovery_ready(connection) else ""
+    suspended_fixture = (
+        "EXISTS (SELECT 1 FROM football.match_provider_mappings m "
+        "JOIN football.providers p ON p.id=m.provider_id "
+        "JOIN football.provider_admission_current pa "
+        "  ON pa.provider_code=p.code AND pa.kind='TRUST' "
+        " AND pa.scope_kind='PROVIDER' AND pa.state='SUSPENDED' "
+        "WHERE m.match_id=f.fixture_id AND m.valid_to IS NULL)"
+        if suspended_providers_ready(connection)
+        else "false"
+    )
     if not native_latest_ready(connection):
         latest = LATEST_BY_SKIP_SCAN
     else:
         latest = NATIVE_EFFECTIVE if native_state_ready(connection) else NATIVE_LATEST
-    return FIXTURE_CASES.replace("{latest_cte}", latest).replace("{discovery_cases}", discovery)
+    return (
+        FIXTURE_CASES.replace("{latest_cte}", latest)
+        .replace("{discovery_cases}", discovery)
+        .replace("{suspended_fixture}", suspended_fixture)
+    )
 
 
 # History rows carry light columns only; the full source record is attached to
