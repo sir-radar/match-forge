@@ -16,7 +16,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scripts.release_risk import check_migrations, git, migration_blobs
+from scripts.release_risk import (
+    UNRELEASED_MIGRATION_REMOVALS,
+    check_migrations,
+    git,
+    migration_blobs,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASE = "origin/main"
@@ -59,7 +64,13 @@ def comparison(root: Path, base: str | None, head: str | None) -> tuple[str, str
         fork = git(root, "merge-base", main, head_sha).decode().strip()
     except subprocess.CalledProcessError:
         raise SafetyError(f"HEAD shares no history with {DEFAULT_BASE}; pass BASE=<ref>.") from None
-    missing = sorted(migration_blobs(root, main).keys() - migration_blobs(root, head_sha).keys())
+    main_blobs = migration_blobs(root, main)
+    head_blobs = migration_blobs(root, head_sha)
+    missing = sorted(
+        version
+        for version in (main_blobs.keys() - head_blobs.keys())
+        if UNRELEASED_MIGRATION_REMOVALS.get(version) != main_blobs[version]
+    )
     if missing:
         raise SafetyError(
             f"{DEFAULT_BASE} has migration(s) {', '.join(map(str, missing))}"
