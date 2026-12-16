@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from football.contracts.source import canonical_json_bytes
+from football.forecasting.metrics import away_draw_home_index
 from football.forecasting.pitchapi_v3 import (
     PROTOCOL_ID,
     MatchHistoryFeaturesV1,
@@ -576,7 +577,7 @@ def _outcome_probabilities(distribution: ExactScoreDistributionV1) -> tuple[floa
 
 
 def _outcome_class(home_goals: int, away_goals: int) -> int:
-    return 2 if home_goals > away_goals else 1 if home_goals == away_goals else 0
+    return away_draw_home_index(home_goals, away_goals)
 
 
 def _write_json(path: Path, payload: Mapping[str, object]) -> str:

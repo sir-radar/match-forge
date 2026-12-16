@@ -15,6 +15,7 @@ from football.forecasting.evaluation import (
     MatchOutcome,
     evaluate_match_results,
 )
+from football.forecasting.metrics import match_outcome
 from football.forecasting.model_contracts import PROBABILITY_TOLERANCE
 from football.forecasting.pitchapi_v3 import _poisson_forecast
 from football.forecasting.runtime_models import CURRENT_CHAMPION_HASH
@@ -28,7 +29,7 @@ def evaluate_postmatch(inputs: Mapping[str, Any], forecast: Mapping[str, Any]) -
     """Score only a bound, published pre-match forecast and a separate final result."""
     _validate_input(inputs, forecast)
     home, away = inputs["home_goals"], inputs["away_goals"]
-    outcome: MatchOutcome = "HOME" if home > away else "DRAW" if home == away else "AWAY"
+    outcome: MatchOutcome = match_outcome(home, away)
     record: dict[str, Any] = {
         "contract": "PostMatchEvaluation",
         "policy_version": POLICY_VERSION,

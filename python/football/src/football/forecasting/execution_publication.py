@@ -38,6 +38,7 @@ from football.forecasting.execution import (
     Sprint2RawForecastV1,
 )
 from football.forecasting.publication import PublishedBaselineForecastV1
+from football.temporal.timestamps import is_aware_datetime
 
 _ARTIFACT_NAMESPACE = UUID("67e158cd-bb0e-4b3e-9de1-f1bb642a391b")
 _FORECAST_NAMESPACE = UUID("4e6df0bc-e808-4fa0-938c-44ad2e3528b1")
@@ -423,5 +424,5 @@ def _maximum_numeric_delta(expected: object, actual: object) -> float:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise Sprint2ExecutionError(f"{field_name} must include a timezone")

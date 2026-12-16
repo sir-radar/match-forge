@@ -19,6 +19,7 @@ from football.contracts.observations import played_scores
 from football.providers.base import (
     ProviderFetchError,
     ProviderIncompleteBodyError,
+    is_cert_verification_error,
     open_bounded,
     read_bounded,
     retry_after_seconds,
@@ -118,7 +119,7 @@ class UrllibPitchApiTransport:
                     raise ProviderFetchError(f"PitchAPI HTTP {error.code}{suffix}") from error
                 self._sleep(_retry_delay(retry, attempt))
             except (URLError, OSError, ProviderIncompleteBodyError) as error:
-                if attempt == self._max_attempts:
+                if is_cert_verification_error(error) or attempt == self._max_attempts:
                     raise ProviderFetchError("PitchAPI transport failed") from error
                 self._sleep(_retry_delay(None, attempt))
         raise AssertionError("unreachable PitchAPI retry state")

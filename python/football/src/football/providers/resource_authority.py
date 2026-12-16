@@ -15,6 +15,7 @@ from football.contracts.decisions import DecisionRecordV1, decision_schema
 from football.contracts.source import canonical_json_bytes
 from football.providers.resource_capabilities import ResourceScope
 from football.storage.raw import ImmutableFileStore, ImmutableWrite
+from football.temporal.timestamps import is_aware_datetime
 
 
 class AuthorityError(ValueError):
@@ -174,7 +175,7 @@ class AuthorityRegistry:
 
 
 def _aware(value: datetime) -> None:
-    if value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise AuthorityError("authority time requires a timezone")
 
 

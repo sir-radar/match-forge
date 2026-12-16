@@ -11,6 +11,8 @@ from uuid import UUID
 
 from scipy.stats import poisson
 
+from football.temporal.timestamps import is_aware_datetime
+
 CHAMPION_MODEL_ID = "transferable-rolling-goals-poisson-v1"
 COMPETITION_PRIOR_MODEL_ID = "competition-prior-poisson-v1"
 REFERENCE_STACK_ID = "MATCHFORGE_REFERENCE_STACK_V1"
@@ -209,5 +211,5 @@ def _poisson_distribution(rate: float) -> tuple[float, ...]:
 
 
 def _aware(value: datetime, name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ValueError(f"{name} must include a timezone")

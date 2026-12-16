@@ -44,6 +44,7 @@ from football.forecasting.dixon_coles import (
     GoalMatch,
 )
 from football.forecasting.elo import EloConfig, EloMatch, EloRun, TeamEloModel
+from football.temporal.timestamps import is_aware_datetime
 
 if TYPE_CHECKING:
     from football.forecasting.scoring import Sprint2RawMetricsV1
@@ -488,7 +489,7 @@ def _corner_reference(
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise Sprint2ExecutionError(f"{field_name} must include a timezone")
 
 

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
 from football.contracts.source import canonical_json_bytes
+from football.temporal.timestamps import is_aware_datetime
 
 if TYPE_CHECKING:
     from football.forecasting.pitchapi_v3 import TransferableParametersV1
@@ -419,5 +420,5 @@ def _normalize_identity_part(value: str) -> str:
 
 
 def _aware(value: datetime) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ValueError("datetime must include a timezone")

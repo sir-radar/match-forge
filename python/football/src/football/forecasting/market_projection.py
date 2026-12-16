@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from football.forecasting.metrics import match_outcome
 from football.forecasting.model_contracts import PROBABILITY_TOLERANCE
 from football.forecasting.products import SETTLEMENTS, quarter_units, settlement
 
@@ -132,7 +133,7 @@ def evaluate(grid: ScoreGrid, rule: Rule, outcomes: Sequence[str]) -> dict[str, 
 
 
 def _result(home: int, away: int) -> str:
-    return "HOME" if home > away else "AWAY" if away > home else "DRAW"
+    return match_outcome(home, away)
 
 
 def _count(axis: str) -> Callable[[int, int], int]:

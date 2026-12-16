@@ -10,7 +10,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from football.forecasting.dixon_coles import GoalForecast
-from football.forecasting.metrics import quantile
+from football.forecasting.metrics import away_draw_home_index, quantile
 
 EXPECTED_TARGETS = {
     "bundesliga_2022_23": 216,
@@ -150,7 +150,7 @@ def score_target(
     if observed <= 0.0:
         raise PitchApiV3EvaluationError("observed exact score has zero probability")
     one_x_two = _one_x_two(distribution)
-    actual_class = 2 if home_goals > away_goals else 1 if home_goals == away_goals else 0
+    actual_class = away_draw_home_index(home_goals, away_goals)
     actual = tuple(float(index == actual_class) for index in range(3))
     one_x_two_probability = one_x_two[actual_class]
     if one_x_two_probability <= 0.0:

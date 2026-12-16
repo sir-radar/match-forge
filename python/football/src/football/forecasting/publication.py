@@ -14,6 +14,7 @@ from football.forecasting.contracts import BaselineForecastV1, forecast_payload_
 from football.ingestion.dependencies import PostgresDependencyStoreV1
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.raw import ImmutableFileStore
+from football.temporal.timestamps import is_aware_datetime
 
 ForecastPublicationStatus = Literal["published", "verified_existing"]
 
@@ -283,5 +284,5 @@ class BaselineForecastPublisher:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ForecastPublicationError(f"{field_name} must include a timezone")

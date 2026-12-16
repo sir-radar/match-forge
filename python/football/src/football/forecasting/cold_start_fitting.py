@@ -15,6 +15,7 @@ from football.forecasting.cold_start import (
     ColdStartStrengthV1,
     transferable_context_features,
 )
+from football.forecasting.metrics import match_outcome_index
 from football.forecasting.model_contracts import ForecastInputSnapshot
 
 SHRINKAGE_GRID = (2.0, 5.0, 10.0, 20.0, 40.0)
@@ -280,7 +281,7 @@ def _evaluate(
             poisson.pmf(away_goals, away_lambda)
         )
         result_probabilities = _result_probabilities(home_lambda, away_lambda)
-        outcome = 0 if home_goals > away_goals else 1 if home_goals == away_goals else 2
+        outcome = match_outcome_index(home_goals, away_goals)
         one_hot = tuple(float(index == outcome) for index in range(3))
         cumulative_probability = 0.0
         total_goal_crps = 0.0
