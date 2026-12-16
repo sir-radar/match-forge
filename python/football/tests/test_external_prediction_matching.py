@@ -1406,3 +1406,29 @@ def test_singleton_and_twin_guardrails_reject_age_gender_and_competition_conflic
         ).classification
         != "CONTEXTUAL_MATCH"
     )
+
+
+def test_confirmed_alias_seed_forwards_team_category() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.team_identity_aliases import (
+        CURATED_CANONICAL_TEAM_ALIASES,
+        seed_confirmed_canonical_aliases,
+    )
+
+    seeded_by_alias = {item.alias_name: item for item in CURATED_CANONICAL_TEAM_ALIASES}
+    assert seeded_by_alias["Juventus II"].team_category == "U23"
+    assert seeded_by_alias["Club NXT"].team_category == "RESERVE"
+    assert seeded_by_alias["Muza"].team_category == "ACADEMY"
+
+    cursor = MagicMock()
+    canonical_id = UUID(int=42)
+    cursor.execute.return_value.fetchall.return_value = [{"canonical_team_id": str(canonical_id)}]
+    cursor.execute.return_value.fetchone.side_effect = [
+        {"team_id": str(canonical_id)},
+        {"alias_id": str(UUID(int=99))},
+    ] * len(CURATED_CANONICAL_TEAM_ALIASES)
+
+    result = seed_confirmed_canonical_aliases(cursor, recorded_by="test-seed")
+    assert result["registered"] == len(CURATED_CANONICAL_TEAM_ALIASES)
+    assert result["skipped"] == 0

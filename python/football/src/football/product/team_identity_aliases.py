@@ -67,6 +67,7 @@ class ConfirmedAliasSeed:
     provider_code: str | None = None
     valid_from: date | None = None
     valid_to: date | None = None
+    team_category: str | None = None
 
 
 CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
@@ -230,6 +231,145 @@ CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
         "PROVIDER_LABEL",
         "Jong KAA Gent / Gent U23 printed as Jeugd KAA Gent B in Challenger Pro League",
         country="Belgium",
+    ),
+    ConfirmedAliasSeed(
+        "Puskas Academy",
+        "Puskas Akademia",
+        "MULTILINGUAL",
+        "Puskas Akademia FC printed as Puskas Academy in catalogue",
+        country="Hungary",
+        team_category="ACADEMY",
+    ),
+    ConfirmedAliasSeed(
+        "Puskas Academy",
+        "Puskas",
+        "ABBREVIATION",
+        "Puskas Akademia FC abbreviated as Puskas in Hungary NB I",
+        country="Hungary",
+        team_category="ACADEMY",
+    ),
+    ConfirmedAliasSeed(
+        "Debreceni VSC",
+        "VSC Debrecen",
+        "PROVIDER_LABEL",
+        "Debreceni VSC printed with VSC prefix externally",
+        country="Hungary",
+    ),
+    ConfirmedAliasSeed(
+        "Ferencvarosi TC",
+        "Ferencvaros",
+        "ABBREVIATION",
+        "Ferencvarosi TC commonly printed as Ferencvaros",
+        country="Hungary",
+    ),
+    ConfirmedAliasSeed(
+        "Ferencvarosi TC",
+        "Ferencvárosi",
+        "ABBREVIATION",
+        "Ferencvarosi TC commonly printed as Ferencvárosi",
+        country="Hungary",
+    ),
+    ConfirmedAliasSeed(
+        "URA",
+        "Uganda Revenue Authority",
+        "ABBREVIATION",
+        "Uganda Revenue Authority SC abbreviated as URA in catalogue",
+        country="Uganda",
+    ),
+    ConfirmedAliasSeed(
+        "Nestos Chrisoupolis",
+        "Nestos Chrysoupoli",
+        "TRANSLITERATION",
+        "Greek transliteration variant Nestos Chrysoupoli / Nestos Chrisoupolis",
+        country="Greece",
+    ),
+    ConfirmedAliasSeed(
+        "El Mokawloon",
+        "Al Moqawloon Al Arab",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Al Moqawloon Al Arab / El Mokawloon",
+        country="Egypt",
+    ),
+    ConfirmedAliasSeed(
+        "Abu Qair Semad",
+        "Abo Qir Semad",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Abo Qir Semad / Abu Qair Semad",
+        country="Egypt",
+    ),
+    ConfirmedAliasSeed(
+        "Minerva Punjab",
+        "RoundGlass Punjab",
+        "CLUB_RENAME",
+        "Minerva Punjab FC renamed to RoundGlass Punjab FC / Punjab FC",
+        country="India",
+    ),
+    ConfirmedAliasSeed(
+        "Club Brugge II",
+        "Club NXT",
+        "PROVIDER_LABEL",
+        "Club Brugge KV reserve/U23 side branded as Club NXT in Challenger Pro League",
+        country="Belgium",
+        team_category="RESERVE",
+    ),
+    ConfirmedAliasSeed(
+        "Jong AZ",
+        "AZ Alkmaar (Youth)",
+        "PROVIDER_LABEL",
+        "AZ Alkmaar reserve/youth side Jong AZ printed as AZ Alkmaar (Youth) in Eerste Divisie",
+        country="Netherlands",
+        team_category="RESERVE",
+    ),
+    ConfirmedAliasSeed(
+        "Shabab Al Ordon",
+        "Shabab Al Ordun",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Shabab Al Ordun / Shabab Al Ordon",
+        country="Jordan",
+    ),
+    ConfirmedAliasSeed(
+        "Omonia 29is Maiou",
+        "ALS Omonia",
+        "PROVIDER_LABEL",
+        "ALS Omonia 29is Maiou printed as ALS Omonia in Cyprus First Division",
+        country="Cyprus",
+    ),
+    ConfirmedAliasSeed(
+        "Juventus U23",
+        "Juventus II",
+        "PROVIDER_LABEL",
+        "Juventus Next Gen / Juventus U23 printed as Juventus II in Serie C",
+        country="Italy",
+        team_category="U23",
+    ),
+    ConfirmedAliasSeed(
+        "Man Utd Zambia Academy",
+        "Muza",
+        "ABBREVIATION",
+        "Maestro United Zambia Academy (MUZA FC) printed as Muza in Zambia Super League",
+        country="Zambia",
+        team_category="ACADEMY",
+    ),
+    ConfirmedAliasSeed(
+        "Adana 01 FK",
+        "Adana 1954 FK",
+        "CLUB_RENAME",
+        "Adana 1954 FK renamed to Adana 01 FK in 2024",
+        country="Turkey",
+    ),
+    ConfirmedAliasSeed(
+        "İskenderunspor",
+        "Yeni Iskenderunspor",
+        "PROVIDER_LABEL",
+        "İskenderunspor printed as Yeni Iskenderunspor externally",
+        country="Turkey",
+    ),
+    ConfirmedAliasSeed(
+        "Hoek",
+        "HSV Hoek",
+        "PROVIDER_LABEL",
+        "HSV Hoek printed as Hoek in catalogue",
+        country="Netherlands",
     ),
 )
 
@@ -397,6 +537,7 @@ def seed_confirmed_canonical_aliases(
                 valid_from=item.valid_from,
                 valid_to=item.valid_to,
                 evidence={"seed": "CURATED_CANONICAL_TEAM_ALIASES"},
+                team_category=item.team_category,
                 same_club=copies,
             )
             registered += 1

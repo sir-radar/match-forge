@@ -32,7 +32,7 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V9"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V8"
 
 AliasScope = Literal["COMPETITION", "COUNTRY", "GLOBAL", "UNSCOPED"]
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
