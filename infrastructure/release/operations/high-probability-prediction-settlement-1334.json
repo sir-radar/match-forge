@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-high-probability-prediction-settlement",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that high_probability_settlement_work, high_probability_prediction_settlements, triggers, and backfilled finished fixtures are applied cleanly.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261216010403"],
+      "depends_on": []
+    }
+  ]
+}
