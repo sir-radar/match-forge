@@ -229,6 +229,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-fixtures", application.startSync(SyncSoccerwayFixtures))
 	mux.HandleFunc("POST /v1/admin/sync/soccervital", application.startSync(SyncSoccerVital))
 	mux.HandleFunc("POST /v1/admin/sync/soccervital-live", application.startSync(SyncSoccerVitalLive))
+	mux.HandleFunc("POST /v1/admin/sync/btfscores", application.startSync(SyncBTFScores))
+	mux.HandleFunc("POST /v1/admin/sync/btfscores-live", application.startSync(SyncBTFScoresLive))
 	mux.HandleFunc("GET /v1/admin/provider-coverage", application.getProviderCoverage)
 	mux.HandleFunc("POST /v1/admin/sync/coverage-audit", application.startSync(SyncProviderCoverageAudit))
 	mux.HandleFunc("POST /v1/admin/sync/repair-coverage-gaps", application.startSync(SyncCoverageGapRepair))
