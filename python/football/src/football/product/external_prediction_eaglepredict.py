@@ -47,17 +47,13 @@ EAGLEPREDICT_MARKET_SLUGS: tuple[str, ...] = (
 )
 
 _TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
-_HANDICAP_RE = re.compile(
-    r"^handicap:\s*(.+?)\s*\(([+-]?\d+(?:\.\d+)?)\)$", re.IGNORECASE
-)
-_HALF_WIN_RE = re.compile(
-    r"^(1st|2nd)\s+half\s+(.+?)\s+win$", re.IGNORECASE
-)
+_HANDICAP_RE = re.compile(r"^handicap:\s*(.+?)\s*\(([+-]?\d+(?:\.\d+)?)\)$", re.IGNORECASE)
+_HALF_WIN_RE = re.compile(r"^(1st|2nd)\s+half\s+(.+?)\s+win$", re.IGNORECASE)
 _CORRECT_SCORE_PREFIX_RE = re.compile(r"^correct\s+score:\s*", re.IGNORECASE)
 _DNB_PREFIX_RE = re.compile(r"^dnb:\s*(.+?)\s+win$", re.IGNORECASE)
 _DC_PREFIX_RE = re.compile(r"^double\s+chance:\s*(.+)$", re.IGNORECASE)
 _COMP_TRAILING_DATE_RE = re.compile(
-    r"\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s*-\s*\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$",
+    r"\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s*-\s*(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})$",
     re.IGNORECASE,
 )
 
@@ -111,10 +107,11 @@ def parse_eaglepredict(
         return ()
 
     rows: list[ImportedPrediction] = []
-    for card, competition in cards:
+    for card, competition, header_date in cards:
         parsed = _parse_match_card(
             card=card,
             competition=competition,
+            header_date=header_date,
             prediction_date=prediction_date,
             original_date_text=selected_date_raw,
             source_page=source_page,
@@ -210,20 +207,34 @@ def _parse_iso_utc(value: object) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _find_match_cards(root: Element) -> list[tuple[Element, str]]:
-    """Pair each match card container (holding data-f-id) with its nearest competition header."""
-    cards: list[tuple[Element, str]] = []
+def _parse_header_date(raw: str) -> date | None:
+    match = _COMP_TRAILING_DATE_RE.search(raw)
+    if match is None:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%d %b %Y").date()
+    except ValueError:
+        return None
+
+
+def _find_match_cards(root: Element) -> list[tuple[Element, str, date | None]]:
+    """Pair each match card container (holding data-f-id) with its competition header & date."""
+    cards: list[tuple[Element, str, date | None]] = []
     current_competition = ""
+    current_header_date: date | None = None
 
     def visit(el: Element) -> None:
-        nonlocal current_competition
+        nonlocal current_competition, current_header_date
         # Competition headers appear as links to /predictions/league/<slug>/
         if el.tag == "a" and "/predictions/league/" in el.attrs.get("href", ""):
-            comp_text = _COMP_TRAILING_DATE_RE.sub("", _text(el)).strip()
+            raw_text = _text(el)
+            header_date = _parse_header_date(raw_text)
+            comp_text = _COMP_TRAILING_DATE_RE.sub("", raw_text).strip()
             if comp_text:
                 current_competition = comp_text
+                current_header_date = header_date
         if _first_with_attr(el, "data-f-id") is not None and _has_direct_prediction_badge(el):
-            cards.append((el, current_competition))
+            cards.append((el, current_competition, current_header_date))
             return
         for child in el.children:
             visit(child)
@@ -254,6 +265,7 @@ def _parse_match_card(
     *,
     card: Element,
     competition: str,
+    header_date: date | None = None,
     prediction_date: date,
     original_date_text: str,
     source_page: str,
@@ -306,8 +318,22 @@ def _parse_match_card(
         return None
 
     kickoff_text = _extract_kickoff_text(row_el)
-    kickoff_at = event_info[0] if event_info and event_info[0] is not None else _local_kickoff_utc(
-        prediction_date, kickoff_text, source_tz
+    event_kickoff = event_info[0] if event_info else None
+    if event_kickoff is not None:
+        try:
+            local_tz = ZoneInfo(source_tz)
+        except Exception:
+            local_tz = ZoneInfo("Africa/Lagos")
+        if prediction_date not in {event_kickoff.date(), event_kickoff.astimezone(local_tz).date()}:
+            _rejected_row(rejected, "section date mismatch")
+            return None
+    elif header_date is not None and header_date != prediction_date:
+        _rejected_row(rejected, "section date mismatch")
+        return None
+    kickoff_at = (
+        event_kickoff
+        if event_kickoff is not None
+        else _local_kickoff_utc(prediction_date, kickoff_text, source_tz)
     )
     ref_url = _extract_match_url(card, source_page)
     return replace(
@@ -352,9 +378,7 @@ def _local_kickoff_utc(
         tz = ZoneInfo(source_tz)
     except Exception:
         tz = ZoneInfo("Africa/Lagos")
-    local_dt = datetime.combine(
-        prediction_date, time(int(match[1]), int(match[2])), tzinfo=tz
-    )
+    local_dt = datetime.combine(prediction_date, time(int(match[1]), int(match[2])), tzinfo=tz)
     return local_dt.astimezone(UTC)
 
 

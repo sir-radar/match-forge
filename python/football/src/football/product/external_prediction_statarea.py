@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
@@ -227,7 +227,15 @@ def _parse_match_element(
         return None, None
     home_team, away_team = teams
 
-    kickoff_text, match_date, kickoff_at = _extract_kickoff(match_el)
+    kickoff_text, local_date, kickoff_at = _extract_kickoff(match_el)
+    match_date = kickoff_at.date() if kickoff_at is not None else local_date
+    if (
+        match_date is not None
+        and local_date is not None
+        and prediction_date not in {local_date, match_date}
+    ):
+        _rejected_row(rejected, "match date mismatch")
+        return None, match_date
     tip = _extract_tip(match_el)
     if not tip:
         _rejected_row(rejected, "missing prediction tip")
@@ -257,7 +265,7 @@ def _parse_match_element(
             provider_fixture_id=fixture_id,
             fixture_reference_url=ref_url,
             kickoff_at=kickoff_at,
-            source_timezone="UTC" if kickoff_at is not None else None,
+            source_timezone="Europe/Berlin" if kickoff_at is not None else None,
             source_kickoff_text=kickoff_text,
         ),
         match_date,
@@ -286,7 +294,11 @@ def _extract_kickoff(match_el: Element) -> tuple[str | None, date | None, dateti
             text = _text(own_header)
             if match := _DATETIME_RE.fullmatch(text):
                 parsed_date = date.fromisoformat(match[1])
-                dt = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=ZoneInfo("UTC"))
+                dt = (
+                    datetime.strptime(text, "%Y-%m-%d %H:%M")
+                    .replace(tzinfo=ZoneInfo("Europe/Berlin"))
+                    .astimezone(UTC)
+                )
                 return text, parsed_date, dt
     return None, None, None
 
@@ -306,9 +318,7 @@ def _extract_probabilities(match_el: Element) -> dict[str, int]:
     if coefrow is None:
         return {}
     boxes = [
-        child
-        for child in coefrow.children
-        if child.tag == "div" and _has_class(child, "coefbox")
+        child for child in coefrow.children if child.tag == "div" and _has_class(child, "coefbox")
     ]
     if len(boxes) != len(_PROBABILITY_KEYS):
         return {}

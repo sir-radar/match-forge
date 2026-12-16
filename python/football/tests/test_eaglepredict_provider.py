@@ -157,9 +157,17 @@ def test_parse_eaglepredict_clears_provider_code_without_fixture_id() -> None:
 
 def test_parse_eaglepredict_rejects_date_mismatch_and_broken_html() -> None:
     with pytest.raises(SourceDateMismatchError):
-        parse_eaglepredict(_page_html(selected_date="2026-12-15"), date(2026, 12, 16), "https://eaglepredict.com/predictions/straight-win/")
+        parse_eaglepredict(
+            _page_html(selected_date="2026-12-15"),
+            date(2026, 12, 16),
+            "https://eaglepredict.com/predictions/straight-win/",
+        )
     with pytest.raises(ParserBrokenError):
-        parse_eaglepredict("<html><body>no snapshot</body></html>", date(2026, 12, 16), "https://eaglepredict.com/predictions/straight-win/")
+        parse_eaglepredict(
+            "<html><body>no snapshot</body></html>",
+            date(2026, 12, 16),
+            "https://eaglepredict.com/predictions/straight-win/",
+        )
 
 
 def test_collect_eaglepredict_combines_markets_and_reports_partial_failures() -> None:
@@ -190,3 +198,36 @@ def test_collect_eaglepredict_combines_markets_and_reports_partial_failures() ->
         ("RESULT_1X2", "HOME_WIN"),
         ("BTTS", "BTTS_YES"),
     }
+
+
+def test_parse_eaglepredict_filters_out_other_match_day_sections() -> None:
+    import html as html_lib
+    from collections import Counter
+
+    snapshot = html_lib.escape(
+        '{"data":{"selectedDate":"2026-12-16",'
+        '"timezone":"Africa/Lagos","filters":[{"market":"Prediction - Straight Win"}]}}',
+        quote=True,
+    )
+    html = (
+        f'<div wire:snapshot="{snapshot}"></div>'
+        '<a href="/predictions/league/england-efl-cup/">England EFL Cup Wed - 16 Dec 2026</a>'
+        '<div><div data-f-id="111"><div><p>19:30</p></div>'
+        '<div class="text-right">Crystal Palace</div>'
+        "<div><img><div>Sunderland</div></div></div>"
+        '<span class="btn-prediction-calendar">Crystal Palace Win</span></div>'
+        '<a href="/predictions/league/indonesia-liga-1/">Indonesia Liga 1 Fri - 18 Dec 2026</a>'
+        '<div><div data-f-id="222"><div><p>12:00</p></div>'
+        '<div class="text-right">Bali United</div>'
+        "<div><img><div>PSIM Yogyakarta</div></div></div>"
+        '<span class="btn-prediction-calendar">Bali United Win</span></div>'
+    )
+    rejected: Counter[str] = Counter()
+    rows = parse_eaglepredict(
+        html,
+        date(2026, 12, 16),
+        f"{EAGLEPREDICT_BASE_URL}/predictions/straight-win/",
+        rejected=rejected,
+    )
+    assert [r.provider_fixture_id for r in rows] == ["111"]
+    assert rejected["section date mismatch"] == 1
