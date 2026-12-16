@@ -29,6 +29,9 @@ class _Executor:
         self.calls.append((query, params))
         return _Result(self.rows)
 
+    def rollback(self) -> None:
+        self.calls.append(("ROLLBACK", None))
+
 
 def test_retention_classes_name_why_a_copy_is_kept() -> None:
     assert deletion._retention_class("product_forecasts", False) == "PUBLISHED_FORECAST"
@@ -74,3 +77,12 @@ def test_manifest_state_machine_keeps_terminal_states_closed() -> None:
     assert transitions["EXECUTED"] == frozenset()
     assert transitions["FAILED"] == frozenset()
     assert transitions["SUPERSEDED"] == frozenset({"READY", "AWAITING_OWNER"})
+
+
+def test_prepare_returns_budget_spent_when_already_expired(tmp_path: Any) -> None:
+    from datetime import timedelta
+
+    executor = _Executor([])
+    result = deletion.prepare(executor, tmp_path, budget=timedelta(0))  # type: ignore[arg-type]
+    assert result == {"status": "BUDGET_SPENT"}
+    assert executor.calls == [("ROLLBACK", None)] or executor.calls == []

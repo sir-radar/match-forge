@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -22,13 +22,18 @@ from football.product.identity_trust import (
     origin_id,
     qualify_mapping,
 )
-from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+from football.storage.locks import (
+    IDENTITY_ADMISSION_LOCK,
+    acquire_locks,
+    ensure_bounded_timeouts,
+)
 from football.storage.raw import ImmutableFileStore
 from football.storage.transactions import require_idle_connection
 
 # Rule recorded on an automatic fixture decision whose aligned schedule admits
 # a provider's team and competition crosswalks (see ``schedule_corroboration``).
 SCHEDULE_CORROBORATION = "schedule_corroborated_crosswalk_v1"
+ADMISSION_BATCH_SIZE = 50
 
 
 def origin_country(connection: Connection[Any], entity_type: str, alias: str) -> str:
@@ -250,6 +255,240 @@ def classify_mapping(
     }
 
 
+def _decision_sha256(decision: dict[str, Any]) -> str:
+    semantic = {key: value for key, value in decision.items() if key != "source_observed_at"}
+    return sha256_json(semantic)
+
+
+def _latest_admissions(
+    connection: Connection[Any],
+    entity_type: str,
+    mapping_ids: Sequence[UUID],
+) -> dict[UUID, tuple[str, str, str, datetime]]:
+    if not mapping_ids:
+        return {}
+    rows = connection.execute(
+        """SELECT DISTINCT ON (mapping_id)
+                  mapping_id, disposition, evidence_sha256, reason, decided_at
+           FROM football.product_identity_admissions
+           WHERE entity_type = %s AND mapping_id = ANY(%s::uuid[])
+           ORDER BY mapping_id, decided_at DESC, decision_id DESC""",
+        (entity_type, list(mapping_ids)),
+    ).fetchall()
+    return {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
+
+
+def _needs_admission_write(
+    decision: dict[str, Any],
+    key: str,
+    previous: tuple[str, str, str, datetime] | None,
+) -> bool:
+    if previous and previous[:2] == (decision["disposition"], key):
+        return False
+    if (
+        previous
+        and previous[0] == "REVOKED"
+        and previous[2] != "MAPPING_CHANGED_REVALIDATION_REQUIRED"
+    ):
+        review = decision["evidence"].get("operator_review")
+        if not review or datetime.fromisoformat(review["decided_at"]) <= previous[3]:
+            decision.update(disposition="REVOKED", reason=previous[2])
+            return False
+    return True
+
+
+def _insert_decision(connection: Connection[Any], decision: dict[str, Any], key: str) -> None:
+    connection.execute(
+        """INSERT INTO football.product_identity_admissions
+           (entity_type, mapping_id, canonical_id, provider_code, provider_entity_id,
+            disposition, reason, source_snapshot_id, source_observed_at, evidence, evidence_sha256)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+        (
+            decision["entity_type"],
+            decision["mapping_id"],
+            decision["canonical_id"],
+            decision["provider"],
+            decision["provider_id"],
+            decision["disposition"],
+            decision["reason"],
+            decision["source_snapshot_id"],
+            decision["source_observed_at"],
+            Jsonb(decision["evidence"]),
+            key,
+        ),
+    )
+
+
+def _current_mappings_by_key(
+    connection: Connection[Any],
+    provider: str,
+    chunk: Sequence[tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]],
+) -> dict[tuple[str, UUID], tuple[Any, ...]]:
+    current_by_key: dict[tuple[str, UUID], tuple[Any, ...]] = {}
+    for kind in ("competition", "team"):
+        ids = [row[0] for entry_kind, row, _, _ in chunk if entry_kind == kind]
+        if not ids:
+            continue
+        for current_row in mapping_rows(connection, kind, provider, mapping_ids=ids):
+            current_by_key[(kind, current_row[0])] = current_row
+    return current_by_key
+
+
+def _latest_admissions_by_type(
+    connection: Connection[Any],
+    chunk: Sequence[tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]],
+) -> dict[str, dict[UUID, tuple[str, str, str, datetime]]]:
+    latest: dict[str, dict[UUID, tuple[str, str, str, datetime]]] = {}
+    for kind in ("competition", "team"):
+        ids = [row[0] for entry_kind, row, _, _ in chunk if entry_kind == kind]
+        if ids:
+            latest[kind] = _latest_admissions(connection, kind, ids)
+    return latest
+
+
+def _write_pending_chunk(
+    connection: Connection[Any],
+    provider: str,
+    chunk: Sequence[tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]],
+    *,
+    raise_on_change: bool,
+) -> list[tuple[Literal["competition", "team"], UUID]]:
+    acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+    current_by_key = _current_mappings_by_key(connection, provider, chunk)
+    fresh_latest = _latest_admissions_by_type(connection, chunk)
+    changed: list[tuple[Literal["competition", "team"], UUID]] = []
+    for entity_type, expected_row, decision, key in chunk:
+        if current_by_key.get((entity_type, expected_row[0])) != expected_row:
+            if raise_on_change:
+                raise RetainedEvidenceChanged("mapping changed; prepare again before locking")
+            changed.append((entity_type, expected_row[0]))
+            continue
+        previous = fresh_latest.get(entity_type, {}).get(expected_row[0])
+        if _needs_admission_write(decision, key, previous):
+            _insert_decision(connection, decision, key)
+    return changed
+
+
+def _retry_changed_mappings(
+    connection: Connection[Any],
+    data_root: Path,
+    provider: str,
+    changed_keys: Sequence[tuple[Literal["competition", "team"], UUID]],
+) -> dict[tuple[str, UUID], dict[str, Any]]:
+    verifier = RetainedIdentityVerifier(data_root)
+    refreshed: list[
+        tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]
+    ] = []
+    updated_decisions: dict[tuple[str, UUID], dict[str, Any]] = {}
+    for kind in ("competition", "team"):
+        ids = [mapping_id for entry_kind, mapping_id in changed_keys if entry_kind == kind]
+        if not ids:
+            continue
+        rows = mapping_rows(connection, kind, provider, mapping_ids=ids)
+        latest = _latest_admissions(connection, kind, [row[0] for row in rows])
+        for row in rows:
+            if len(row) > 9 and row[9] is not None:
+                continue
+            decision = classify_mapping(connection, kind, row, data_root, verifier)
+            key = _decision_sha256(decision)
+            if _needs_admission_write(decision, key, latest.get(row[0])):
+                refreshed.append((kind, row, decision, key))
+            updated_decisions[(kind, row[0])] = decision
+    connection.commit()
+    if refreshed:
+        verifier.seal()
+        with connection.transaction():
+            ensure_bounded_timeouts(connection)
+            _write_pending_chunk(connection, provider, refreshed, raise_on_change=True)
+    return updated_decisions
+
+
+def _prepare_admissions(
+    connection: Connection[Any],
+    data_root: Path,
+    provider: str,
+    snapshot_id: UUID | None,
+    entity_types: tuple[Literal["competition", "team"], ...],
+    verifier: RetainedIdentityVerifier,
+) -> tuple[
+    list[dict[str, Any]],
+    dict[tuple[str, UUID], int],
+    list[tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]],
+    list[tuple[Any, ...]],
+]:
+    candidates = [
+        (kind, row)
+        for kind in entity_types
+        for row in mapping_rows(connection, kind, provider, snapshot_id)
+    ]
+    latest_by_type = {
+        kind: _latest_admissions(
+            connection,
+            kind,
+            [
+                row[0]
+                for entry_kind, row in candidates
+                if entry_kind == kind and not (len(row) > 9 and row[9] is not None)
+            ],
+        )
+        for kind in entity_types
+    }
+    decisions: list[dict[str, Any]] = []
+    decision_positions: dict[tuple[str, UUID], int] = {}
+    pending_writes: list[
+        tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]
+    ] = []
+    pending_revocations: list[tuple[Any, ...]] = []
+    for entity_type, row in candidates:
+        decision = classify_mapping(connection, entity_type, row, data_root, verifier)
+        decision_positions[(entity_type, row[0])] = len(decisions)
+        decisions.append(decision)
+        if len(row) > 9 and row[9] is not None:
+            if decision["disposition"] not in {"CROSSWALK", "REVOKED"}:
+                pending_revocations.append(row)
+        else:
+            key = _decision_sha256(decision)
+            previous = latest_by_type.get(entity_type, {}).get(row[0])
+            if _needs_admission_write(decision, key, previous):
+                pending_writes.append((entity_type, row, decision, key))
+    return decisions, decision_positions, pending_writes, pending_revocations
+
+
+def _apply_bounded_admissions(
+    connection: Connection[Any],
+    data_root: Path,
+    provider: str,
+    batch_size: int,
+    pending_writes: Sequence[
+        tuple[Literal["competition", "team"], tuple[Any, ...], dict[str, Any], str]
+    ],
+    pending_revocations: Sequence[tuple[Any, ...]],
+    decisions: list[dict[str, Any]],
+    decision_positions: dict[tuple[str, UUID], int],
+) -> None:
+    connection.commit()
+    changed_retry: list[tuple[Literal["competition", "team"], UUID]] = []
+    for start in range(0, len(pending_writes), batch_size):
+        chunk = pending_writes[start : start + batch_size]
+        with connection.transaction():
+            ensure_bounded_timeouts(connection)
+            changed_retry.extend(
+                _write_pending_chunk(connection, provider, chunk, raise_on_change=False)
+            )
+    if changed_retry:
+        updated = _retry_changed_mappings(connection, data_root, provider, changed_retry)
+        for key_pair, decision in updated.items():
+            decisions[decision_positions[key_pair]] = decision
+    for row in pending_revocations:
+        from football.product.identity_correction import revoke_team_correction
+
+        with connection.transaction():
+            ensure_bounded_timeouts(connection)
+            revoke_team_correction(
+                connection, UUID(row[9]["decision_id"]), "CORRECTION_EVIDENCE_UNVERIFIED"
+            )
+
+
 def admit_provider_mappings(
     connection: Connection[Any],
     data_root: Path,
@@ -259,36 +498,41 @@ def admit_provider_mappings(
     entity_types: tuple[Literal["competition", "team"], ...] = ("competition", "team"),
     commit_each: bool = False,
     verifier: RetainedIdentityVerifier | None = None,
+    batch_size: int = ADMISSION_BATCH_SIZE,
 ) -> list[dict[str, Any]]:
     if commit_each:
         require_idle_connection(connection, "bounded identity admission")
-    decisions = []
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
     verifier = verifier or RetainedIdentityVerifier(data_root)
-    candidates = [
-        (kind, row)
-        for kind in entity_types
-        for row in mapping_rows(connection, kind, provider, snapshot_id)
-    ]
-    if not commit_each:
-        for kind, row in candidates:
-            classify_mapping(connection, kind, row, data_root, verifier)
-        verifier.seal()
-    for entity_type, row in candidates:
-        decision = classify_mapping(connection, entity_type, row, data_root, verifier)
-        if len(row) > 9 and row[9] is not None:
-            if decision["disposition"] not in {"CROSSWALK", "REVOKED"}:
-                from football.product.identity_correction import revoke_team_correction
-
-                revoke_team_correction(
-                    connection, UUID(row[9]["decision_id"]), "CORRECTION_EVIDENCE_UNVERIFIED"
-                )
-        else:
-            _record_decision(connection, decision, row)
-        decisions.append(decision)
+    decisions, decision_positions, pending_writes, pending_revocations = _prepare_admissions(
+        connection, data_root, provider, snapshot_id, entity_types, verifier
+    )
+    if not pending_writes and not pending_revocations:
         if commit_each:
             connection.commit()
-    if commit_each:
-        connection.commit()
+        return decisions
+    verifier.seal()
+    if not commit_each:
+        if pending_writes:
+            _write_pending_chunk(connection, provider, pending_writes, raise_on_change=True)
+        for row in pending_revocations:
+            from football.product.identity_correction import revoke_team_correction
+
+            revoke_team_correction(
+                connection, UUID(row[9]["decision_id"]), "CORRECTION_EVIDENCE_UNVERIFIED"
+            )
+        return decisions
+    _apply_bounded_admissions(
+        connection,
+        data_root,
+        provider,
+        batch_size,
+        pending_writes,
+        pending_revocations,
+        decisions,
+        decision_positions,
+    )
     return decisions
 
 
@@ -466,6 +710,7 @@ def mapping_rows(
     snapshot_id: UUID | None = None,
     *,
     mapping_id: UUID | None = None,
+    mapping_ids: Sequence[UUID] | None = None,
     include_closed: bool = False,
 ) -> list[tuple[Any, ...]]:
     if include_closed and (mapping_id is None or entity_type != "team"):
@@ -486,6 +731,7 @@ def mapping_rows(
     if include_closed and not correction:
         correction = ", NULL::jsonb"
     closure = ", mapping.valid_to" if include_closed else ""
+    ids_filter = list(mapping_ids) if mapping_ids is not None else None
     return connection.execute(
         f"""SELECT mapping.id, mapping.{canonical}, provider.code, mapping.{identifier},
                    mapping.mapping_method, mapping.mapping_confidence, {origin},
@@ -497,8 +743,19 @@ def mapping_rows(
             WHERE (mapping.valid_to IS NULL OR %s) AND (%s::text IS NULL OR provider.code = %s)
               AND (%s::uuid IS NULL OR mapping.source_snapshot_id = %s)
               AND (%s::uuid IS NULL OR mapping.id = %s)
+              AND (%s::uuid[] IS NULL OR mapping.id = ANY(%s::uuid[]))
             ORDER BY mapping.id""",
-        (include_closed, provider, provider, snapshot_id, snapshot_id, mapping_id, mapping_id),
+        (
+            include_closed,
+            provider,
+            provider,
+            snapshot_id,
+            snapshot_id,
+            mapping_id,
+            mapping_id,
+            ids_filter,
+            ids_filter,
+        ),
     ).fetchall()
 
 
@@ -514,45 +771,12 @@ def _record_decision(
     )
     if current != [expected_mapping]:
         raise RetainedEvidenceChanged("mapping changed; prepare again before locking")
-    semantic = {key: value for key, value in decision.items() if key != "source_observed_at"}
-    key = sha256_json(semantic)
-    previous = connection.execute(
-        """SELECT disposition, evidence_sha256, reason, decided_at
-           FROM football.product_identity_admissions
-           WHERE entity_type = %s AND mapping_id = %s
-           ORDER BY decided_at DESC, decision_id DESC LIMIT 1""",
-        (decision["entity_type"], decision["mapping_id"]),
-    ).fetchone()
-    if previous and previous[:2] == (decision["disposition"], key):
-        return
-    if (
-        previous
-        and previous[0] == "REVOKED"
-        and previous[2] != "MAPPING_CHANGED_REVALIDATION_REQUIRED"
-    ):
-        review = decision["evidence"].get("operator_review")
-        if not review or datetime.fromisoformat(review["decided_at"]) <= previous[3]:
-            decision.update(disposition="REVOKED", reason=previous[2])
-            return
-    connection.execute(
-        """INSERT INTO football.product_identity_admissions
-           (entity_type, mapping_id, canonical_id, provider_code, provider_entity_id,
-            disposition, reason, source_snapshot_id, source_observed_at, evidence, evidence_sha256)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-        (
-            decision["entity_type"],
-            decision["mapping_id"],
-            decision["canonical_id"],
-            decision["provider"],
-            decision["provider_id"],
-            decision["disposition"],
-            decision["reason"],
-            decision["source_snapshot_id"],
-            decision["source_observed_at"],
-            Jsonb(decision["evidence"]),
-            key,
-        ),
-    )
+    key = _decision_sha256(decision)
+    previous = _latest_admissions(
+        connection, decision["entity_type"], [UUID(decision["mapping_id"])]
+    ).get(UUID(decision["mapping_id"]))
+    if _needs_admission_write(decision, key, previous):
+        _insert_decision(connection, decision, key)
 
 
 def verify_source_identifier(

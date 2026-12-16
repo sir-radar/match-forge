@@ -3008,3 +3008,102 @@ def test_soccerway_corroborated_kickoff_revision(
         assert current == kickoff
         assert reason == ("nearby verified fixture requires occurrence evidence",)
         assert api._mapped_match_id("pitchapi", "m_0ntmar") is None
+
+
+def test_republished_feed_skips_identity_lock_when_already_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Already-bound and score-only republished feed observations skip IDENTITY_ADMISSION_LOCK."""
+    from football.product import operational_provider_sync as ops_sync
+    from football.product.historical_backfill import HistoricalBackfillStore
+    from football.providers.pitchapi import PitchApiFixture
+
+    from tests.integration.historical_source_fixture import test_snapshot
+    from tests.integration.provider_control import admit_provider
+    from tests.integration.test_team_identity_correction import seed
+
+    with psycopg.connect(DATABASE_URL) as connection, connection.transaction(force_rollback=True):
+        seed(connection, tmp_path)
+        admit_provider(connection, "soccervital")
+        fixture_id, kickoff, snapshot = connection.execute(
+            """SELECT f.fixture_id, f.kickoff_at, s.id
+               FROM football.product_fixtures f
+               CROSS JOIN LATERAL (
+                   SELECT s.id FROM football.source_snapshots s
+                   JOIN football.providers p ON p.id = s.provider_id AND p.code = 'api_football'
+                   ORDER BY s.acquired_at DESC LIMIT 1
+               ) s
+               LIMIT 1"""
+        ).fetchone()
+        sv_store = HistoricalBackfillStore(connection, "soccervital", "SoccerVital", "test-v1")
+        sv_snapshot = test_snapshot(
+            sv_store,
+            tmp_path,
+            source_identity="soccervital/test",
+            source_revision="test",
+            acquired_at=kickoff,
+            manifest_path="raw/soccervital.json",
+            payload=b"{}",
+        )
+        af_match_id = "1557418"
+        connection.execute(
+            """INSERT INTO football.match_provider_mappings
+               (match_id, provider_id, provider_match_id, valid_from, first_seen_at,
+                last_seen_at, mapping_method, mapping_confidence, source_snapshot_id)
+               SELECT %s, id, %s, %s, %s, %s, 'deterministic', 1, %s
+               FROM football.providers WHERE code = 'api_football'""",
+            (fixture_id, af_match_id, kickoff, kickoff, kickoff, snapshot),
+        )
+        connection.execute(
+            """INSERT INTO football.product_provider_fixture_observations
+               (semantic_sha256, provider_code, provider_match_id, provider_competition_id,
+                provider_home_team_id, provider_away_team_id,
+                provider_home_team_name, provider_away_team_name,
+                kickoff_at, provider_status, canonical_status, observed_at, last_fetched_at,
+                stale_after, source_snapshot_id)
+               VALUES (repeat('a', 64), 'api_football', %s, '39', '55', '40',
+                       'Brentford FC', 'Liverpool FC', %s, 'NS', 'SCHEDULED', %s, %s, %s, %s)""",
+            (af_match_id, kickoff, kickoff, kickoff, kickoff + timedelta(hours=1), snapshot),
+        )
+        lock_calls: list[object] = []
+        original_acquire = ops_sync.acquire_locks
+
+        def spy_acquire(executor: Any, requests: Any) -> None:
+            lock_calls.append(tuple(requests))
+            original_acquire(executor, requests)
+
+        monkeypatch.setattr(ops_sync, "acquire_locks", spy_acquire)
+        obs = PitchApiFixture(
+            provider_match_id=str(af_match_id),
+            provider_competition_id="comp",
+            provider_home_team_id="h",
+            provider_away_team_id="a",
+            home_team_name="Brentford FC",
+            away_team_name="Liverpool FC",
+            kickoff_at=kickoff,
+            status="SCHEDULED",
+            provider_status="NS",
+            home_score=None,
+            away_score=None,
+            minute=None,
+            added_time=None,
+            period=None,
+            source_updated_at=None,
+            observed_at=kickoff,
+            provider_competition_name="Premier League",
+            result_score_basis="REGULATION_90",
+        )
+        sync = OperationalProviderSync(connection, tmp_path, provider_code="soccervital")
+        # First resolution writes the new binding -> acquires IDENTITY_ADMISSION_LOCK once.
+        assert sync._resolve_fixture(obs, sv_snapshot) == fixture_id
+        assert len(lock_calls) == 1
+        # Second resolution sees identical binding -> zero lock acquisitions.
+        lock_calls.clear()
+        assert sync._resolve_fixture(obs, sv_snapshot) == fixture_id
+        assert lock_calls == []
+        # score_only resolution -> zero lock acquisitions.
+        score_sync = OperationalProviderSync(
+            connection, tmp_path, provider_code="soccervital", score_only=True
+        )
+        assert score_sync._resolve_fixture(obs, sv_snapshot) == fixture_id
+        assert lock_calls == []

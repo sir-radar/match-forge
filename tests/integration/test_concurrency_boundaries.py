@@ -278,6 +278,16 @@ def test_identity_admission_rejects_mapping_change_before_coordination(
         psycopg.connect(url, autocommit=True) as other,
     ):
         request, _ = seed(worker, tmp_path)
+        # Flip confidence and restore so the mapping is revoked for revalidation and
+        # requires an admission lock write on the next admit_provider_mappings() call.
+        worker.execute(
+            "UPDATE football.team_provider_mappings SET mapping_confidence=0.9 WHERE id=%s",
+            (request.target_mapping_id,),
+        )
+        worker.execute(
+            "UPDATE football.team_provider_mappings SET mapping_confidence=1.0 WHERE id=%s",
+            (request.target_mapping_id,),
+        )
         worker.commit()
 
         def lock(*args: Any) -> None:
