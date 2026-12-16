@@ -277,9 +277,11 @@ def test_exact_mixture_means_and_weighted_joint_nll_are_preserved() -> None:
         forecast.lambda_away, abs=1e-12
     )
 
+    from football.forecasting.dixon_coles import expected_goal_means
+
     matches = _matches()[:2]
     means = tuple(
-        shared_pace_module._means(_parameters(0.0), match.home_team_id, match.away_team_id)
+        expected_goal_means(_parameters(0.0), match.home_team_id, match.away_team_id)
         for match in matches
     )
     objective = shared_pace_module._objective(matches, (1.0, 3.0), means, 0.0)
