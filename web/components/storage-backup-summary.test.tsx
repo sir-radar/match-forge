@@ -10,7 +10,7 @@ it("shows the newest verified backup while the drive is disconnected", async () 
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...fixture, destination: { ...fixture.destination, check } })));
   render(await StorageBackupSummary());
   expect(screen.getByText("58.3 GB")).toBeVisible();
-  expect(screen.getByText("External drive")).toBeVisible();
+  expect(screen.getByText("External drive · MatchForge Backup")).toBeVisible();
   expect(screen.getByText("Not measured")).toBeVisible();
 });
 
