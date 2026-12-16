@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import zlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from io import BytesIO
 from math import isfinite
@@ -130,26 +130,19 @@ class UrllibHttpTransport:
                     delay = requested
             except (URLError, OSError, ProviderIncompleteBodyError) as error:
                 failure = error
-                retryable = not isinstance(
-                    getattr(error, "reason", error), SSLCertVerificationError
-                )
+                retryable = not _is_cert_verification_error(error)
                 status = None
             else:
                 if len(payload) > max_bytes:
                     raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
                 headers = response.headers
-                payload = _decoded_body(payload, headers.get("Content-Encoding"), max_bytes, url)
-                return HttpResponseV1(
-                    payload=payload,
+                return _build_http_response(
+                    payload,
                     status=getattr(response, "status", 200),
+                    headers=headers,
                     content_type=headers.get_content_type(),
-                    etag=headers.get("ETag"),
-                    last_modified=headers.get("Last-Modified"),
-                    cache_control=headers.get("Cache-Control"),
-                    headers={
-                        "content-type": headers.get("Content-Type") or "",
-                        **({"age": headers.get("Age")} if headers.get("Age") else {}),
-                    },
+                    max_bytes=max_bytes,
+                    url=url,
                 )
             if retryable and attempt < self._max_attempts:
                 sleep(delay)
@@ -166,6 +159,7 @@ class UrllibHttpTransport:
     ) -> HttpResponseV1:
         import urllib3.exceptions
 
+        _validate_transport_limits(max_bytes, timeout_seconds)
         for attempt in range(1, self._max_attempts + 1):
             if self._request_guard is not None:
                 self._request_guard()
@@ -180,7 +174,7 @@ class UrllibHttpTransport:
                     preload_content=False,
                 )
             except (urllib3.exceptions.HTTPError, OSError) as error:
-                if attempt < self._max_attempts:
+                if not _is_cert_verification_error(error) and attempt < self._max_attempts:
                     sleep(delay)
                     continue
                 raise ProviderFetchError(
@@ -188,13 +182,37 @@ class UrllibHttpTransport:
                     f"{attempt}/{self._max_attempts}; "
                     f"exception={type(error).__name__}; http_status=none; {error}"
                 ) from error
-            result = self._handle_pooled_response(resp, url, attempt, delay, max_bytes)
+            try:
+                result = self._handle_pooled_response(
+                    resp,
+                    url,
+                    attempt,
+                    delay,
+                    max_bytes=max_bytes,
+                    timeout_seconds=timeout_seconds,
+                )
+            except (urllib3.exceptions.HTTPError, OSError, ProviderIncompleteBodyError) as error:
+                if not _is_cert_verification_error(error) and attempt < self._max_attempts:
+                    sleep(delay)
+                    continue
+                raise ProviderFetchError(
+                    f"provider fetch failed for {url}: attempt "
+                    f"{attempt}/{self._max_attempts}; "
+                    f"exception={type(error).__name__}; http_status=none; {error}"
+                ) from error
             if result is not None:
                 return result
         raise AssertionError("bounded transport retry loop exited unexpectedly")
 
     def _handle_pooled_response(
-        self, resp: Any, url: str, attempt: int, delay: float, max_bytes: int
+        self,
+        resp: Any,
+        url: str,
+        attempt: int,
+        delay: float,
+        *,
+        max_bytes: int,
+        timeout_seconds: float,
     ) -> HttpResponseV1 | None:
         try:
             if 300 <= resp.status < 400:
@@ -210,28 +228,22 @@ class UrllibHttpTransport:
                     f"provider fetch failed for {url}: attempt {attempt}/"
                     f"{self._max_attempts}; exception=HTTPError; http_status={resp.status}"
                 )
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in resp.stream(65536, decode_content=False):
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
-                chunks.append(chunk)
-            raw = b"".join(chunks)
-            payload = _decoded_body(raw, resp.headers.get("Content-Encoding"), max_bytes, url)
+            raw = _read_stream_bounded(
+                resp.stream(65536, decode_content=False),
+                headers=resp.headers,
+                max_bytes=max_bytes,
+                timeout_seconds=timeout_seconds,
+                url=url,
+            )
             raw_ctype = resp.headers.get("Content-Type") or "application/octet-stream"
             ctype = raw_ctype.split(";")[0].strip().lower()
-            hdrs = {"content-type": resp.headers.get("Content-Type") or ""}
-            if resp.headers.get("Age"):
-                hdrs["age"] = resp.headers["Age"]
-            return HttpResponseV1(
-                payload=payload,
+            return _build_http_response(
+                raw,
                 status=resp.status,
+                headers=resp.headers,
                 content_type=ctype,
-                etag=resp.headers.get("ETag"),
-                last_modified=resp.headers.get("Last-Modified"),
-                cache_control=resp.headers.get("Cache-Control"),
-                headers=hdrs,
+                max_bytes=max_bytes,
+                url=url,
             )
         finally:
             resp.release_conn()
@@ -268,10 +280,90 @@ def _decoded_body(payload: bytes, encoding: str | None, max_bytes: int, url: str
     return body
 
 
-def read_bounded(response: IO[bytes], *, max_bytes: int, timeout_seconds: float) -> bytes:
-    """Bound retained bytes and elapsed body reads; retain transport socket timeouts."""
+def _validate_transport_limits(max_bytes: int, timeout_seconds: float) -> None:
     if max_bytes <= 0 or timeout_seconds <= 0 or not isfinite(timeout_seconds):
         raise ProviderFetchError("positive finite transport limits required")
+
+
+def _is_cert_verification_error(error: BaseException) -> bool:
+    """Return True when ``error`` or its cause chain represents a TLS certificate failure."""
+    queue: list[BaseException] = [error]
+    seen: set[int] = set()
+    while queue:
+        current = queue.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, SSLCertVerificationError):
+            return True
+        for attr in ("reason", "__cause__", "__context__"):
+            nested = getattr(current, attr, None)
+            if isinstance(nested, BaseException):
+                queue.append(nested)
+        for arg in getattr(current, "args", ()):
+            if isinstance(arg, BaseException):
+                queue.append(arg)
+    return False
+
+
+def _build_http_response(
+    payload: bytes,
+    *,
+    status: int,
+    headers: Any,
+    content_type: str,
+    max_bytes: int,
+    url: str,
+) -> HttpResponseV1:
+    decoded = _decoded_body(payload, headers.get("Content-Encoding"), max_bytes, url)
+    hdrs = {"content-type": headers.get("Content-Type") or ""}
+    if headers.get("Age"):
+        hdrs["age"] = headers["Age"]
+    return HttpResponseV1(
+        payload=decoded,
+        status=status,
+        content_type=content_type,
+        etag=headers.get("ETag"),
+        last_modified=headers.get("Last-Modified"),
+        cache_control=headers.get("Cache-Control"),
+        headers=hdrs,
+    )
+
+
+def _read_stream_bounded(
+    chunks_iter: Iterable[bytes],
+    *,
+    headers: Any,
+    max_bytes: int,
+    timeout_seconds: float,
+    url: str,
+) -> bytes:
+    _validate_transport_limits(max_bytes, timeout_seconds)
+    declared = _declared_length(headers)
+    if declared is not None and declared > max_bytes:
+        raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
+    deadline = monotonic() + timeout_seconds
+    chunks: list[bytes] = []
+    size = 0
+    for chunk in chunks_iter:
+        if monotonic() >= deadline:
+            raise ProviderFetchError("provider response body deadline exceeded")
+        if not chunk:
+            continue
+        size += len(chunk)
+        if size > max_bytes:
+            raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
+        chunks.append(chunk)
+    if declared is not None and size < declared:
+        raise ProviderIncompleteBodyError(
+            f"provider response ended after {size} of {declared} declared bytes"
+        )
+    return b"".join(chunks)
+
+
+def read_bounded(response: IO[bytes], *, max_bytes: int, timeout_seconds: float) -> bytes:
+    """Bound retained bytes and elapsed body reads; retain transport socket timeouts."""
+    _validate_transport_limits(max_bytes, timeout_seconds)
     declared = _declared_length(getattr(response, "headers", None))
     if declared is not None and declared > max_bytes:
         raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes")
