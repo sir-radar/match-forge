@@ -434,9 +434,10 @@ type BackupDetail struct {
 
 // backupEvidence names the summary fields the page may show.
 var backupEvidence = []string{
-	"scope", "status", "verified_at", "captured_at", "postgres_version", "full_recovery",
-	"unavailable_dependencies", "excluded_dependencies", "logical_bytes", "database_dump_bytes",
-	"referenced_bytes", "data_added_bytes", "data_added_packed_bytes", "capture_seconds", "manifest_sha256",
+	"scope", "status", "verification_status", "verified_at", "captured_at", "snapshot_lsn",
+	"postgres_version", "full_recovery", "unavailable_dependencies", "excluded_dependencies",
+	"logical_bytes", "database_dump_bytes", "referenced_bytes", "data_added_bytes",
+	"data_added_packed_bytes", "capture_seconds", "stage_timings", "manifest_sha256",
 	"database_isolated", "globals_restored",
 }
 

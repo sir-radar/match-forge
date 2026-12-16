@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Fact, Modal, Problem } from "@/components/backup/modal";
 import { useRequest } from "@/components/backup/use-request";
 import type { StreamState } from "@/hooks/use-backup-stream";
-import { backupApi, destinationLabel, destinationPath, formatBytes, formatDate, formatDuration, jobStatusLabel, nextAction, stageLabel, type BackupJob, type BackupRecord, type BackupView } from "@/lib/backup";
+import { backupApi, destinationLabel, destinationPath, formatBytes, formatDate, formatDuration, jobStatusLabel, nextAction, STAGES, stageLabel, type BackupJob, type BackupRecord, type BackupView } from "@/lib/backup";
 
 const panel = "grid gap-5 rounded-sm border border-mf-highest bg-mf-lowest p-6";
 
@@ -53,6 +53,7 @@ function ActiveBackup({ job, stream, generatedAt, onOpen }: { job: BackupJob; st
         className="mt-2 h-2.5 overflow-hidden rounded-sm border border-transparent bg-mf-highest">
         <div className={`h-full transition-[width] duration-700 motion-reduce:transition-none ${job.state === "PAUSED" ? "bg-mf-outline" : "bg-mf-primary"}`} style={{ width: `${value}%` }} />
       </div>
+      <StageStepper current={job.stage} />
     </div>
     <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">
       <Fact label="Processed in this step">{job.bytes_total === null ? "Not measured" : `${formatBytes(job.bytes_processed ?? 0)} of ${formatBytes(job.bytes_total)}`}</Fact>
@@ -68,6 +69,19 @@ function ActiveBackup({ job, stream, generatedAt, onOpen }: { job: BackupJob; st
       </Fact>}
     </dl>
   </section>;
+}
+
+function StageStepper({ current }: { current: BackupJob["stage"] }) {
+  const activeIndex = STAGES.indexOf(current);
+  return <ol aria-label="Backup stages" className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
+    {STAGES.map((stage, index) => {
+      const done = index < activeIndex;
+      const active = index === activeIndex;
+      return <li key={stage} className={`rounded-sm border px-2 py-1 ${active ? "border-mf-primary font-semibold" : done ? "border-mf-highest mf-muted" : "border-mf-highest/50 mf-muted"}`}>
+        {done ? "✓ " : active ? "● " : ""}{stageLabel(stage)}
+      </li>;
+    })}
+  </ol>;
 }
 
 function lastUpdate(job: BackupJob, now: number): string {

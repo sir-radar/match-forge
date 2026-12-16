@@ -33,11 +33,11 @@ STAGING = ROOT / ".local/backup-staging"
 # Share of a whole backup each stage takes, from the operating runs of November 2026.
 # Progress inside a stage is measured; these weights make the overall figure an estimate.
 STAGES = {
-    "PREPARING": 0.01,
-    "CAPTURING": 0.25,
+    "PREPARING": 0.02,
+    "CAPTURING": 0.28,
     "UPLOADING": 0.25,
-    "VERIFYING": 0.19,
-    "RESTORING": 0.28,
+    "VERIFYING": 0.18,
+    "RESTORING": 0.25,
     "FINALISING": 0.02,
 }
 WRITE_INTERVAL = 2.0
@@ -154,6 +154,7 @@ class JobControl(LocalJob):
         self._rate, self._pace = RateMeter(), RateMeter()
         self._changed = True
         self._written = 0.0
+        self._stage_started_at = time.monotonic()
         self._interrupted: str | None = None
         self._sampler: Callable[[], None] | None = None
         self._lock: IO[str] | None = None
@@ -258,8 +259,11 @@ class JobControl(LocalJob):
     # Progress --------------------------------------------------------------------
 
     def stage(self, name: str, detail: str) -> None:
+        now = time.monotonic()
         with self._mutex:
             previous = self._values["stage"]
+            elapsed = round(now - self._stage_started_at, 3)
+            self._stage_started_at = now
             self._values = self._blank(name, detail, self._values["uploaded"])
             if name == "UPLOADING":
                 self._upload_base = self._values["uploaded"] = self._values["uploaded"] or 0
@@ -268,7 +272,7 @@ class JobControl(LocalJob):
             self._rate, self._pace = RateMeter(), RateMeter()
             self._changed = True
         if previous != name:
-            self.event("STAGE_FINISHED", stage=previous)
+            self.event("STAGE_FINISHED", stage=previous, duration_seconds=elapsed)
         self.event("STAGE_STARTED", stage=name)
         self._write()
 

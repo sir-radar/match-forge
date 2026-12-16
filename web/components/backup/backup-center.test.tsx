@@ -105,8 +105,14 @@ it("shows destination volume name and repository path on active and completed ba
   show(fixture);
   expect(screen.getAllByText(/External drive · MatchForge Backup/).length).toBeGreaterThan(0);
   expect(screen.getAllByText("/Volumes/MatchForge Backup/MatchForgeBackup").length).toBeGreaterThan(0);
+  expect(screen.getByRole("list", { name: "Backup stages" })).toBeVisible();
   emit("view", idle);
   expect(screen.getByText(/Stored on External drive · MatchForge Backup/)).toBeVisible();
+});
+
+it("shows Queued rather than Preparing when a job is queued", () => {
+  show({ ...fixture, active: { ...fixture.active, state: "QUEUED", stage: "PREPARING", overall_progress: 0 } });
+  expect(screen.getAllByRole("status")[0]).toHaveTextContent("Queued");
 });
 
 it("explains a failure and offers a retry", async () => {

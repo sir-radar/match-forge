@@ -89,8 +89,13 @@ function Verification({ detail }: { detail: BackupDetail }) {
       <Fact label="Database part">{size("database_dump_bytes")}</Fact>
       <Fact label="Compression">Restic (Zstandard), deduplicated</Fact>
       <Fact label="PostgreSQL">{typeof facts.postgres_version === "string" ? facts.postgres_version.replace(/^PostgreSQL | \(.*| on .*/g, "") : "Not recorded"}</Fact>
+      {typeof facts.snapshot_lsn === "string" && <Fact label="Snapshot WAL LSN"><code className="text-xs">{facts.snapshot_lsn}</code></Fact>}
       {typeof facts.manifest_sha256 === "string" && <Fact label="Manifest SHA-256"><code className="text-xs">{facts.manifest_sha256}</code></Fact>}
     </dl>
+    {facts.stage_timings && typeof facts.stage_timings === "object" && <div className="text-xs">
+      <p className="mf-muted font-semibold">Stage timings</p>
+      <p className="mt-1">{Object.entries(facts.stage_timings as Record<string, number>).map(([k, v]) => `${k}: ${formatDuration(v)}`).join(" · ")}</p>
+    </div>}
   </section>;
 }
 
