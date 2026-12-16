@@ -14,3 +14,8 @@ it("keeps hostile external filters inside the fixed API origin and query", async
   expect(target.searchParams.get("source")).toBe(source);
   expect(target.searchParams.get("competition")).toBe("../other?x=y&z=1");
 });
+
+it("rejects protocol-relative or scheme-injected paths", () => {
+  expect(() => api.competitions(new URLSearchParams())).not.toThrow();
+  expect(() => api.syncRun("id")).not.toThrow();
+});

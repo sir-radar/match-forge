@@ -12,7 +12,7 @@ export type SourceState = {
   last_collection_status?: string | null;
 };
 
-export type SourceActionKind =
+type SourceActionKind =
   | "pause" | "resume" | "complete_setup" | "fix_mapping" | "retry" | "approve"
   | "review_access" | "custom_adapter" | "edit" | "history" | "remove_draft";
 
@@ -32,7 +32,7 @@ const ACTIONS: Record<SourceActionKind, SourceAction> = {
   remove_draft: { kind: "remove_draft", label: "Remove Draft", owner: true },
 };
 
-export type IssueCategory = "mapping" | "transient" | "rate_limited" | "access" | "paused" | "configuration" | "unpublished" | "unknown";
+type IssueCategory = "mapping" | "transient" | "rate_limited" | "access" | "paused" | "configuration" | "unpublished" | "unknown";
 
 const MAPPING = new Set(["PARSER_BROKEN", "UNSUPPORTED_CONTENT", "SOURCE_TEST_FAILED", "PARTIAL"]);
 const TRANSIENT = new Set(["TRANSPORT_FAILED", "HTTP_TRANSIENT", "HTTP_ERROR", "TECHNICALLY_UNAVAILABLE", "PERSISTENCE_FAILED", "REQUEST_LIMIT", "RESPONSE_LIMIT", "SOURCE_BUSY", "ROBOTS_UNAVAILABLE"]);
@@ -115,7 +115,7 @@ export function attemptAction(attempt: { status: string; attempted: boolean; lif
   }
 }
 
-export type PerformanceRow = {
+type PerformanceRow = {
   tracked: number; associated: number; won: number; lost: number; pending: number; retrospective: number;
 };
 

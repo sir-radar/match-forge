@@ -138,6 +138,13 @@ export function fullSyncProgress(pipeline: FullSyncPipeline): { ended: number; t
   return { ended: steps.filter((step) => !FULL_SYNC_UNFINISHED.has(step.status)).length, total: steps.length };
 }
 
+export function syncRunScopeLabel(run: SyncRun, emptyLabel: string): string {
+  const last = run.requested_date;
+  if (!last) return emptyLabel;
+  const first = run.parameters.from_date;
+  return typeof first === "string" && first !== last ? `${first} to ${last} (UTC)` : `${last} (UTC)`;
+}
+
 /** The run's own one-line outcome, from its summary or error. */
 export function runSummary(run: SyncRun): string {
   if (run.sync_type === "EXTERNAL_PREDICTIONS" && run.external_collection) return externalCollectionLabel(run.external_collection);

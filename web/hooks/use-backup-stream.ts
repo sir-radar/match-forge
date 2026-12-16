@@ -11,7 +11,7 @@ const REOPEN_MS = 4_000;
 export type StreamState = "connecting" | "live" | "offline";
 
 /** Progress for another job, or older than what is shown, is dropped. */
-export function applyProgress(view: BackupView | null, job: BackupJob): BackupView | null {
+function applyProgress(view: BackupView | null, job: BackupJob): BackupView | null {
   if (!view?.active || view.active.id !== job.id || job.sequence < view.active.sequence) return view;
   return { ...view, active: job };
 }

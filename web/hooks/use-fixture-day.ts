@@ -18,7 +18,7 @@ const MAX_RETRY_DELAY = 30_000;
 
 type DayState = { date: string; groups: FixtureGroup[] | null; checkpoint: string | null; loading: boolean; refreshing: boolean; error: string | null };
 
-export type FixtureChangeListener = (event: ProductEvent) => void;
+type FixtureChangeListener = (event: ProductEvent) => void;
 
 function fixtureDayScope(date: string): string | null {
   return DISPLAY_TIME_ZONE === "Africa/Lagos" ? `fixtures:${date}` : null;

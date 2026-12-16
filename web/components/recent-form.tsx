@@ -50,7 +50,7 @@ function matchTeams(teamName: string, match: FormMatch): { homeTeam: string; awa
   };
 }
 
-export function formMatchKey(match: FormMatch, index: number): string {
+function formMatchKey(match: FormMatch, index: number): string {
   return [
     match.fixture_id ?? "",
     match.kickoff_at,
@@ -63,7 +63,7 @@ export function formMatchKey(match: FormMatch, index: number): string {
   ].join("|");
 }
 
-export function formSymbolLabel(teamName: string, match: FormMatch): string {
+function formSymbolLabel(teamName: string, match: FormMatch): string {
   const { ftHome, ftAway } = matchTeams(teamName, match);
   const venueWord = match.venue === "HOME" ? "vs" : "at";
   const awarded = match.result_class && match.result_class !== "PLAYED" ? ", awarded" : "";

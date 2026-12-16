@@ -90,12 +90,13 @@ export function computeBrierSkill(brier: number | null, baselineBrier: number | 
 
 export function filterIntelligenceLeagues(
   rows: LeagueIntelligenceRow[],
-  options: { search: string; quickFilter: QuickFilter; continent: string; country: string; rating: string; minForecasts: number },
+  options: { search: string; quickFilter: QuickFilter; continent: string; country: string; competition?: string; rating: string; minForecasts: number },
 ): LeagueIntelligenceRow[] {
   const q = options.search.trim().toLowerCase();
   return rows.filter((row) => {
     if (options.continent && row.continent !== options.continent) return false;
     if (options.country && row.country !== options.country) return false;
+    if (options.competition && row.competition_id !== options.competition) return false;
     if (options.rating && row.rating !== options.rating) return false;
     if (row.forecasts < options.minForecasts) return false;
     if (q && !row.league.toLowerCase().includes(q) && !row.country.toLowerCase().includes(q)) return false;
@@ -145,96 +146,105 @@ export function sortIntelligenceLeagues(rows: LeagueIntelligenceRow[], sortBy: E
  * Fallback derivation from `/v1/performance` + `/v1/competitions` when `/v1/performance/intelligence`
  * is unavailable (e.g., mocked legacy E2E routes). Never fabricates missing entertainment or ROI values.
  */
+function computeSampleConfidence(forecasts: number): LeagueIntelligenceRow["sample_confidence"] {
+  if (forecasts >= 200) return "HIGH";
+  if (forecasts >= 100) return "MODERATE";
+  if (forecasts >= 50) return "LIMITED";
+  return "INSUFFICIENT";
+}
+
+function toLeagueIntelligenceRow(row: Performance, comp: Competition | undefined): LeagueIntelligenceRow {
+  const brierSkill = computeBrierSkill(row.brier, row.baseline_brier);
+  const logLossSkill = row.log_loss !== null && row.baseline_log_loss !== null ? row.baseline_log_loss - row.log_loss : null;
+  const recent = Math.min(50, row.forecasts);
+  let direction: PerformanceTrend["direction"] = "INSUFFICIENT_DATA";
+  let brierDelta: number | null = null;
+  if (row.forecasts >= 50 && row.brier !== null && row.latest_fifty_brier !== null) {
+    brierDelta = row.latest_fifty_brier - row.brier;
+    direction = brierDelta <= -0.01 ? "IMPROVING" : brierDelta >= 0.01 ? "DECLINING" : "STABLE";
+  }
+  const avail = comp?.availability;
+  const capFlags = avail ? [avail.fixtures, avail.results, avail.standings, avail.h2h, avail.forecast, avail.team_stats] : [];
+  const capScore = capFlags.length ? capFlags.filter(Boolean).length / capFlags.length : 0;
+  const status = row.report_status ?? (row.forecasts > 0 ? "READY" : "EMPTY");
+  return {
+    competition_id: row.competition_id,
+    league: row.league,
+    country: row.country,
+    continent: row.continent,
+    division: comp?.division ?? null,
+    competition_type: comp?.type ?? "LEAGUE",
+    season_label: comp?.season ?? "Current",
+    report_status: status,
+    rating: row.rating,
+    sample_confidence: computeSampleConfidence(row.forecasts),
+    forecasts: row.forecasts,
+    outcome_hit_rate: row.outcome_hit_rate,
+    brier: row.brier,
+    log_loss: row.log_loss,
+    baseline_brier: row.baseline_brier,
+    baseline_log_loss: row.baseline_log_loss,
+    brier_skill: brierSkill,
+    log_loss_skill: logLossSkill,
+    exact_score_rate: row.exact_score_rate,
+    top_three_score_rate: row.top_three_score_rate,
+    top_five_score_rate: row.top_five_score_rate,
+    total_goals_hit_rate: row.total_goals_hit_rate,
+    btts_hit_rate: row.btts_hit_rate,
+    latest_fifty_brier: row.latest_fifty_brier,
+    latest_fifty_log_loss: row.latest_fifty_log_loss,
+    trend: { direction, brier_delta: brierDelta, recent_forecasts: recent },
+    entertainment: {
+      verified_matches: 0, avg_goals: null, over_1_5_rate: null, over_2_5_rate: null, over_3_5_rate: null,
+      btts_rate: null, draw_rate: null, home_win_rate: null, away_win_rate: null, high_scoring_rate: null, goalless_rate: null,
+    },
+    coverage: {
+      total_fixtures: row.forecasts, finished_verified: row.forecasts, scheduled_fixtures: 0, postponed_fixtures: 0,
+      cancelled_fixtures: 0, abandoned_fixtures: 0, unresolved_fixtures: 0,
+      settled_forecast_coverage: row.forecasts > 0 ? 1 : null,
+      capability_score: capScore,
+      coverage_score: (status === "READY" ? 0.6 : 0.2) + 0.4 * capScore,
+      availability_status: comp?.availability_status ?? "UNKNOWN",
+      forecast_available: avail?.forecast ?? false, results_available: avail?.results ?? false,
+      fixtures_available: avail?.fixtures ?? false, standings_available: avail?.standings ?? false,
+      h2h_available: avail?.h2h ?? false, xg_available: avail?.xg ?? false, team_stats_available: avail?.team_stats ?? false,
+      updated_at: new Date().toISOString(), latest_kickoff_at: null, freshness_days: null, is_stale: false,
+    },
+    prediction_rank: null, entertainment_rank: null, coverage_rank: null,
+  };
+}
+
+function aggregateLeagueStats(leagues: LeagueIntelligenceRow[]) {
+  let totalForecasts = 0, hitSum = 0, hitWeight = 0, brierSum = 0, baseSum = 0, brierWeight = 0;
+  let rated = 0, improving = 0, declining = 0, attention = 0;
+  for (const l of leagues) {
+    totalForecasts += l.forecasts;
+    if (l.rating !== "UNRATED") rated++;
+    if (l.trend.direction === "IMPROVING") improving++;
+    if (l.trend.direction === "DECLINING") declining++;
+    if (l.rating === "WATCH" || l.report_status === "FAILED") attention++;
+    if (l.forecasts <= 0 || l.report_status !== "READY") continue;
+    if (l.outcome_hit_rate !== null) { hitSum += l.outcome_hit_rate * l.forecasts; hitWeight += l.forecasts; }
+    if (l.brier !== null && l.baseline_brier !== null) {
+      brierSum += l.brier * l.forecasts; baseSum += l.baseline_brier * l.forecasts; brierWeight += l.forecasts;
+    }
+  }
+  const overallHit = hitWeight > 0 ? hitSum / hitWeight : null;
+  const overallBrier = brierWeight > 0 ? brierSum / brierWeight : null;
+  const overallBase = brierWeight > 0 ? baseSum / brierWeight : null;
+  return {
+    totalForecasts, rated, improving, declining, attention,
+    overallHit, overallBrier, overallBase, overallSkill: computeBrierSkill(overallBrier, overallBase),
+  };
+}
+
 export function deriveIntelligenceFromPerformance(
   rows: Performance[],
   competitions: Competition[],
   horizon = "LATEST",
 ): LeagueIntelligence {
   const compMap = new Map(competitions.map((c) => [c.id, c]));
-  const leagues: LeagueIntelligenceRow[] = rows.map((row) => {
-    const comp = compMap.get(row.competition_id);
-    const brierSkill = computeBrierSkill(row.brier, row.baseline_brier);
-    const logLossSkill = row.log_loss !== null && row.baseline_log_loss !== null ? row.baseline_log_loss - row.log_loss : null;
-    const recent = Math.min(50, row.forecasts);
-    let direction: PerformanceTrend["direction"] = "INSUFFICIENT_DATA";
-    let brierDelta: number | null = null;
-    if (row.forecasts >= 50 && row.brier !== null && row.latest_fifty_brier !== null) {
-      brierDelta = row.latest_fifty_brier - row.brier;
-      direction = brierDelta <= -0.01 ? "IMPROVING" : brierDelta >= 0.01 ? "DECLINING" : "STABLE";
-    }
-    const avail = comp?.availability;
-    const capFlags = avail ? [avail.fixtures, avail.results, avail.standings, avail.h2h, avail.forecast, avail.team_stats] : [];
-    const capScore = capFlags.length ? capFlags.filter(Boolean).length / capFlags.length : 0;
-    const status = row.report_status ?? (row.forecasts > 0 ? "READY" : "EMPTY");
-    return {
-      competition_id: row.competition_id,
-      league: row.league,
-      country: row.country,
-      continent: row.continent,
-      division: comp?.division ?? null,
-      competition_type: comp?.type ?? "LEAGUE",
-      season_label: comp?.season ?? "Current",
-      report_status: status,
-      rating: row.rating,
-      sample_confidence: row.forecasts >= 200 ? "HIGH" : row.forecasts >= 100 ? "MODERATE" : row.forecasts >= 50 ? "LIMITED" : "INSUFFICIENT",
-      forecasts: row.forecasts,
-      outcome_hit_rate: row.outcome_hit_rate,
-      brier: row.brier,
-      log_loss: row.log_loss,
-      baseline_brier: row.baseline_brier,
-      baseline_log_loss: row.baseline_log_loss,
-      brier_skill: brierSkill,
-      log_loss_skill: logLossSkill,
-      exact_score_rate: row.exact_score_rate,
-      top_three_score_rate: row.top_three_score_rate,
-      top_five_score_rate: row.top_five_score_rate,
-      total_goals_hit_rate: row.total_goals_hit_rate,
-      btts_hit_rate: row.btts_hit_rate,
-      latest_fifty_brier: row.latest_fifty_brier,
-      latest_fifty_log_loss: row.latest_fifty_log_loss,
-      trend: { direction, brier_delta: brierDelta, recent_forecasts: recent },
-      entertainment: {
-        verified_matches: 0,
-        avg_goals: null,
-        over_1_5_rate: null,
-        over_2_5_rate: null,
-        over_3_5_rate: null,
-        btts_rate: null,
-        draw_rate: null,
-        home_win_rate: null,
-        away_win_rate: null,
-        high_scoring_rate: null,
-        goalless_rate: null,
-      },
-      coverage: {
-        total_fixtures: row.forecasts,
-        finished_verified: row.forecasts,
-        scheduled_fixtures: 0,
-        postponed_fixtures: 0,
-        cancelled_fixtures: 0,
-        abandoned_fixtures: 0,
-        unresolved_fixtures: 0,
-        settled_forecast_coverage: row.forecasts > 0 ? 1 : null,
-        capability_score: capScore,
-        coverage_score: (status === "READY" ? 0.6 : 0.2) + 0.4 * capScore,
-        availability_status: comp?.availability_status ?? "UNKNOWN",
-        forecast_available: avail?.forecast ?? false,
-        results_available: avail?.results ?? false,
-        fixtures_available: avail?.fixtures ?? false,
-        standings_available: avail?.standings ?? false,
-        h2h_available: avail?.h2h ?? false,
-        xg_available: avail?.xg ?? false,
-        team_stats_available: avail?.team_stats ?? false,
-        updated_at: new Date().toISOString(),
-        latest_kickoff_at: null,
-        freshness_days: null,
-        is_stale: false,
-      },
-      prediction_rank: null,
-      entertainment_rank: null,
-      coverage_rank: null,
-    };
-  });
+  const leagues = rows.map((row) => toLeagueIntelligenceRow(row, compMap.get(row.competition_id)));
 
   const eligiblePred = leagues
     .filter((l) => l.forecasts >= 50 && l.report_status === "READY" && l.brier_skill !== null)
@@ -251,40 +261,17 @@ export function deriveIntelligenceFromPerformance(
     };
   });
 
-  let totalForecasts = 0;
-  let hitSum = 0;
-  let hitWeight = 0;
-  let brierSum = 0;
-  let baseSum = 0;
-  let brierWeight = 0;
-  let rated = 0;
-  let improving = 0;
-  let declining = 0;
-  let attention = 0;
-
-  for (const l of leagues) {
-    totalForecasts += l.forecasts;
-    if (l.rating !== "UNRATED") rated++;
-    if (l.trend.direction === "IMPROVING") improving++;
-    if (l.trend.direction === "DECLINING") declining++;
-    if (l.rating === "WATCH" || l.report_status === "FAILED") attention++;
-    if (l.forecasts > 0 && l.report_status === "READY") {
-      if (l.outcome_hit_rate !== null) {
-        hitSum += l.outcome_hit_rate * l.forecasts;
-        hitWeight += l.forecasts;
-      }
-      if (l.brier !== null && l.baseline_brier !== null) {
-        brierSum += l.brier * l.forecasts;
-        baseSum += l.baseline_brier * l.forecasts;
-        brierWeight += l.forecasts;
-      }
-    }
-  }
-
-  const overallHit = hitWeight > 0 ? hitSum / hitWeight : null;
-  const overallBrier = brierWeight > 0 ? brierSum / brierWeight : null;
-  const overallBase = brierWeight > 0 ? baseSum / brierWeight : null;
-  const overallSkill = computeBrierSkill(overallBrier, overallBase);
+  const {
+    totalForecasts,
+    rated,
+    improving,
+    declining,
+    attention,
+    overallHit,
+    overallBrier,
+    overallBase,
+    overallSkill,
+  } = aggregateLeagueStats(leagues);
 
   const marketSummary: MarketSummaryRow[] = [
     weightedMarket("RESULT_1X2", "1X2 Full-Time Result", "Outcome", leagues, (l) => l.outcome_hit_rate),

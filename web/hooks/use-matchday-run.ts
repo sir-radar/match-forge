@@ -6,7 +6,7 @@ import { waitForPoll } from "@/lib/poll-wait";
 
 type Run = { run_id: string; status: string; result?: { affected_dates: string[] } };
 
-export type MatchdayWatchState<T extends Run> =
+type MatchdayWatchState<T extends Run> =
   | { kind: "starting" }
   | { kind: "watching"; run: T }
   | { kind: "finished"; run: T }

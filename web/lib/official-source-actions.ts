@@ -4,6 +4,9 @@ import type { OfficialChange, OfficialSourceState } from "@/lib/official-sources
 // Browser calls go through the same-origin Admin bridge. A 403 means the owner
 // session is locked, so the shared ActionButton asks for the credential once.
 async function post(path: string, body: object) {
+  if (path.startsWith("/") || path.includes("://") || /(^|\/)\.\.(\/|$)/.test(path)) {
+    throw new SourceActionError("Invalid official source path", "invalid_request");
+  }
   const response = await fetch(`/admin/api/official-sources/${path}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -24,7 +27,7 @@ export async function postOfficial(path: string, body: object): Promise<ActionRe
   return { ...result, run_id: run, status: typeof result.status === "string" ? result.status : result.run?.status };
 }
 
-export type OfficialDuplicate = { kind: string; publisher_code: string; scope_code?: string; message: string; blocking: boolean };
+type OfficialDuplicate = { kind: string; publisher_code: string; scope_code?: string; message: string; blocking: boolean };
 export type OfficialPlan = {
   publisher_action: "CREATE" | "EXTEND"; publisher_code: string; scope_code: string; canonical_domain: string;
   duplicates: OfficialDuplicate[]; accepted: boolean;
@@ -34,7 +37,7 @@ export function scopePath(publisher: string, scope: string, endpoint: "actions" 
   return `${encodeURIComponent(publisher)}/${encodeURIComponent(scope)}/${endpoint}`;
 }
 
-export type OfficialIssue = { kind: string; severity: "BLOCKING" | "WARNING"; field?: string; message: string };
+type OfficialIssue = { kind: string; severity: "BLOCKING" | "WARNING"; field?: string; message: string };
 export type OfficialEditPlan = {
   accepted: boolean; revision: number; next_revision: number; changes: OfficialChange[]; issues: OfficialIssue[];
   impact: { status_before: string; status_after: string; operation: string; adapter_reset: boolean; schedule: string;

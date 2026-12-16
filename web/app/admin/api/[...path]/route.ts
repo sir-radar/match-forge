@@ -92,22 +92,43 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   }
 }
 
-export async function POST(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
-  const path = (await params).path.join("/");
+const OWNER_SESSION_PATHS = new Set([
+  ...DUPLICATE_WRITES,
+  "releases/operations/resume-review",
+  "releases/exemptions",
+  "rivalry-bindings",
+  "rivalries/bulk",
+]);
+
+function resolvePostRoute(path: string) {
   const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path) || RIVALRY_ACTION.test(path) || OFFICIAL_ACTION.test(path);
   const marketThresholdAction = MARKET_THRESHOLD_ACTION.test(path);
   const backup = BACKUP_ACTION.test(path);
   const target = sourceAction || backup || marketThresholdAction ? `/v1/admin/${path}` : POSTS.get(path);
+  if (!target) return null;
+  const maxBody = path === "external-sources/predictz/import-html"
+    ? MAX_HTML_IMPORT_BODY
+    : BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY;
+  return {
+    target,
+    maxBody,
+    forwardAuthorization: APPROVALS.has(path) || sourceAction || marketThresholdAction,
+    forwardOwnerSession: sourceAction || backup || marketThresholdAction || OWNER_SESSION_PATHS.has(path),
+  };
+}
+
+export async function POST(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
+  const path = (await params).path.join("/");
+  const route = resolvePostRoute(path);
   if (!sameOrigin(request, true)) return denied(403, "forbidden", "Same-origin Admin requests only");
-  if (!target) return denied(404, "not_found", "Unsupported Admin request");
+  if (!route) return denied(404, "not_found", "Unsupported Admin request");
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return denied(415, "invalid_request", "Content-Type must be application/json");
   const body = await request.text();
-  const limit = path === "external-sources/predictz/import-html" ? MAX_HTML_IMPORT_BODY : (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY);
-  if (body.length > limit) return denied(413, "invalid_request", "Request is too large");
-  const authorization = APPROVALS.has(path) || sourceAction || marketThresholdAction ? request.headers.get("authorization") ?? undefined : undefined;
-  const ownerSession = sourceAction || backup || marketThresholdAction || DUPLICATE_WRITES.has(path) || path === "releases/operations/resume-review" || path === "releases/exemptions" || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
+  if (body.length > route.maxBody) return denied(413, "invalid_request", "Request is too large");
+  const authorization = route.forwardAuthorization ? request.headers.get("authorization") ?? undefined : undefined;
+  const ownerSession = route.forwardOwnerSession ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
-    return await forward(await adminRequest(target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
+    return await forward(await adminRequest(route.target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {
     return unreachable(error);
   }

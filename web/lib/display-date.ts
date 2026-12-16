@@ -29,7 +29,7 @@ export function isDateOnlyKickoff(value: string): boolean {
   return Number.isFinite(instant.getTime()) && instant.toISOString().slice(11, 23) === "23:59:59.999";
 }
 
-export const PROVIDER_COVERAGE_DEFAULT_WINDOW_DAYS = 7;
+const PROVIDER_COVERAGE_DEFAULT_WINDOW_DAYS = 7;
 
 export function defaultProviderCoverageFromDate(toDate: string): string {
   const parsed = Date.parse(`${toDate}T00:00:00Z`);

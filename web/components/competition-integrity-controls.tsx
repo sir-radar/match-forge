@@ -23,7 +23,7 @@ import {
   fixtureDateCorrectionMessage, startFixtureDateCorrection,
 } from "@/lib/fixture-date-correction";
 
-export type CompetitionActionKind = "scores" | "duplicates" | "dates";
+type CompetitionActionKind = "scores" | "duplicates" | "dates";
 
 type AnyRun = ScoreRefresh | DuplicateResolution | FixtureDateCorrection;
 
@@ -138,7 +138,7 @@ function feedbackMeta(
   };
 }
 
-export type CompetitionActionView = {
+type CompetitionActionView = {
   kind: CompetitionActionKind;
   running: boolean;
   message: string;

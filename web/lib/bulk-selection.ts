@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 // was selected from, so selections that are no longer displayed can still be counted,
 // listed and confirmed.
 
-export type Selection<T> = ReadonlyMap<string, T>;
+type Selection<T> = ReadonlyMap<string, T>;
 
 export function toggled<T>(selection: Selection<T>, key: string, item: T, limit: number): Selection<T> {
   const next = new Map(selection);

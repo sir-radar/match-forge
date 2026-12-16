@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ActionButton } from "@/components/external-sources/owner-actions";
+import { CompetitionLookupField } from "@/components/official-sources/competition-lookup-field";
 import { Input } from "@/components/ui/input";
 import { postOfficial, scopePath } from "@/lib/official-source-actions";
 import type { OfficialAction, OfficialScope } from "@/lib/official-sources";
-import { formatCompetitionDisplayName } from "@/lib/competition-display";
 
 // Renders the backend's action guidance for one scope. Disabled actions show the
 // backend's reason; the browser never decides eligibility itself.
@@ -19,8 +19,6 @@ const FORM_ACTIONS = new Set(["map", "timezone", "enable", "schedule", "backfill
 // Destructive decisions sit behind a disclosure, below the everyday actions.
 const DESTRUCTIVE = new Set(["reject", "retire"]);
 const SCORE_BASES = ["REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"];
-
-type Competition = { competition_id: string; name: string; country: string; season_label: string };
 
 export function ScopeActions({ scope, only }: { scope: OfficialScope; only?: readonly string[] }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -62,12 +60,6 @@ function Unavailable({ actions }: { actions: OfficialAction[] }) {
 type Send = (action: string, extra?: object) => ReturnType<typeof postOfficial>;
 
 function MapForm({ scope, action, send }: { scope: OfficialScope; action: OfficialAction; send: Send }) {
-  const [query, setQuery] = useState("");
-  const [options, setOptions] = useState<Competition[]>([]);
-  const [searchError, setSearchError] = useState("");
-  const [searching, setSearching] = useState(false);
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
   const [competition, setCompetition] = useState(scope.competition_id ?? "");
   const [code, setCode] = useState(scope.source_competition_code ?? "");
   const [basis, setBasis] = useState(scope.score_basis ?? "REGULATION_90");
@@ -76,41 +68,15 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
   const initialMapping = scope.extraction ? JSON.stringify(scope.extraction, null, 1) : "";
   const [mapping, setMapping] = useState(initialMapping);
   const mappingError = mappingProblem(mapping);
-  async function search() {
-    controller.current?.abort();
-    const next = new AbortController();
-    controller.current = next;
-    setSearchError("");
-    setSearching(true);
-    try {
-      const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store", signal: next.signal });
-      const body = await response.json().catch(() => ({}));
-      if (next.signal.aborted) return;
-      if (!response.ok || !Array.isArray(body.competitions)) { setSearchError(typeof body.error === "string" ? body.error : "Search failed"); return; }
-      setOptions(body.competitions as Competition[]);
-    } catch (cause) {
-      if (next.signal.aborted) return;
-      setSearchError(cause instanceof Error ? cause.message : "Search failed");
-    } finally {
-      if (!next.signal.aborted) setSearching(false);
-    }
-  }
   return <fieldset className="grid max-w-xl gap-2 border p-3">
     <legend>Map to a MatchForge competition</legend>
-    <div className="flex flex-wrap items-end gap-2">
-      <label className="grid gap-1 text-sm">Find competition<Input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={100}
-        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!searching && query.trim().length >= 2) void search(); } }} /></label>
-      <button type="button" className="mf-button" disabled={searching || query.trim().length < 2} onClick={() => void search()}>{searching ? "Searching…" : "Search"}</button>
-    </div>
-    {searchError && <span role="alert" className="text-sm text-mf-error">{searchError}</span>}
-    <label className="grid gap-1 text-sm">Competition
-      <select value={competition} onChange={(event) => setCompetition(event.target.value)}>
-        <option value="">Not mapped</option>
-        {scope.competition_id && !options.some((item) => item.competition_id === scope.competition_id) &&
-          <option value={scope.competition_id}>{scope.competition_name ?? scope.competition_id}</option>}
-        {options.map((item) => <option key={item.competition_id} value={item.competition_id}>{formatCompetitionDisplayName(item.country, item.name)} · {item.season_label}</option>)}
-      </select>
-    </label>
+    <CompetitionLookupField
+      value={competition}
+      onChange={setCompetition}
+      searchLabel="Find competition"
+      selectLabel="Competition"
+      fallbackOptionLabel={scope.competition_name ?? scope.competition_id ?? undefined}
+    />
     <label className="grid gap-1 text-sm">Competition code in the resource (CSV Div or football.json code)
       <Input value={code} onChange={(event) => setCode(event.target.value)} maxLength={40} /></label>
     <label className="grid gap-1 text-sm">Score basis the publisher reports

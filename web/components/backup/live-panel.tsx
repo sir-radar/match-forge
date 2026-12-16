@@ -26,7 +26,7 @@ function useNow(start: string, running: boolean): number {
 }
 
 /** 100% is reserved for a verified backup. */
-export const percent = (job: BackupJob) => job.state === "COMPLETED" ? 100 : Math.min(99, Math.floor(job.overall_progress * 100));
+const percent = (job: BackupJob) => job.state === "COMPLETED" ? 100 : Math.min(99, Math.floor(job.overall_progress * 100));
 
 function ActiveBackup({ job, stream, generatedAt, onOpen }: { job: BackupJob; stream: StreamState; generatedAt: string; onOpen: (id: string) => void }) {
   const working = job.state !== "PAUSED";

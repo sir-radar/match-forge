@@ -5,14 +5,14 @@ export const OFFICIAL_STATUSES = [
   "DISCOVERED", "INSPECTION_REQUIRED", "ACCESS_RESTRICTED", "EXTRACTABLE", "MAPPING_REQUIRED",
   "ADAPTER_REQUIRED", "ADMITTED", "ENABLED", "PAUSED", "BLOCKED", "REJECTED", "RETIRED",
 ] as const;
-export type OfficialStatus = (typeof OFFICIAL_STATUSES)[number];
+type OfficialStatus = (typeof OFFICIAL_STATUSES)[number];
 
 export type OfficialAction = {
   action: string; label: string; enabled: boolean; reason?: string;
   requires_owner_approval: boolean; requires_confirmation: boolean;
 };
 
-export type OfficialRun = { run_id: string; status: string; requested_at: string; finished_at: string | null; error_message: string | null };
+type OfficialRun = { run_id: string; status: string; requested_at: string; finished_at: string | null; error_message: string | null };
 
 export type OfficialScope = {
   publisher_code: string; publisher_name: string; publisher_origin: string; canonical_domain: string;
@@ -33,12 +33,12 @@ export type OfficialScope = {
 };
 
 export const OFFICIAL_OUTCOMES = ["WORKING", "REPAIRING", "EXCEPTION", "CLOSED"] as const;
-export type OfficialOutcome = typeof OFFICIAL_OUTCOMES[number];
+type OfficialOutcome = typeof OFFICIAL_OUTCOMES[number];
 export const OUTCOME_TEXT: Record<OfficialOutcome, string> = {
   WORKING: "Working and scheduled", REPAIRING: "Awaiting automated repair",
   EXCEPTION: "Technical exceptions", CLOSED: "Rejected or retired",
 };
-export type OfficialDiagnosis = { code: string; detail: string };
+type OfficialDiagnosis = { code: string; detail: string };
 export type OfficialAutomation = {
   engine: string; outcomes: Partial<Record<OfficialOutcome, number>>;
   exceptions: Array<{ diagnosis: string; scopes: number }>; inspected_by_engine: number; unresolved: number;
@@ -88,9 +88,9 @@ export function diagnosisText(code: string) {
   return DIAGNOSIS_TEXT[code] ?? code.replaceAll("_", " ").toLowerCase();
 }
 
-export type OfficialTimezoneEvidence = { authority: string; evidence_url: string; recorded_by: string; recorded_at: string | null; note: string };
+type OfficialTimezoneEvidence = { authority: string; evidence_url: string; recorded_by: string; recorded_at: string | null; note: string };
 
-export type OfficialGate = { programme: string; gate_g1: string; gate_g2: string; canonical_writes: "GATED" | "ALLOWED"; reason: string };
+type OfficialGate = { programme: string; gate_g1: string; gate_g2: string; canonical_writes: "GATED" | "ALLOWED"; reason: string };
 
 export type OfficialSettings = {
   discovery_enabled: boolean; discovery_interval_hours: number; discovery_max_candidates: number;
@@ -104,14 +104,14 @@ export type OfficialOverview = {
   total: number; page: number; page_size: number; automation: OfficialAutomation | null;
 };
 
-export type OfficialEvent = { event_id: number; action: string; from_status: string | null; to_status: string | null; actor: string; reason: string; details: Record<string, unknown>; recorded_at: string };
-export type OfficialSnapshot = { snapshot_id: string; run_id: string | null; url: string; sha256: string; size_bytes: number; content_type: string; raw_path: string; adapter: string; records_seen: number; fixtures: number; results: number; findings: unknown[]; acquired_at: string };
-export type OfficialExtraction = {
+type OfficialEvent = { event_id: number; action: string; from_status: string | null; to_status: string | null; actor: string; reason: string; details: Record<string, unknown>; recorded_at: string };
+type OfficialSnapshot = { snapshot_id: string; run_id: string | null; url: string; sha256: string; size_bytes: number; content_type: string; raw_path: string; adapter: string; records_seen: number; fixtures: number; results: number; findings: unknown[]; acquired_at: string };
+type OfficialExtraction = {
   extraction_id: string; snapshot_id: string; adapter: string; extraction_version: string; kickoff_timezone: string | null;
   run_id: string | null; fixtures: number; results: number; exact_kickoffs: number; date_only_kickoffs: number;
   finding_counts: Record<string, number>; extracted_at: string;
 };
-export type OfficialResultDecision = {
+type OfficialResultDecision = {
   decision_id: string; fixture_id: string | null; outcome: string; official_home: number | null; official_away: number | null;
   canonical_status: string | null; canonical_home: number | null; canonical_away: number | null; reason: string;
   home_team: string | null; away_team: string | null; decided_at: string; applied_at: string | null;
@@ -126,13 +126,13 @@ export type OfficialSourceState = {
   timezone_authority: string; timezone_evidence_url: string; extraction: Record<string, unknown> | null;
 };
 export type OfficialChange = { field: string; label: string; before: unknown; after: unknown };
-export type OfficialRevision = {
+type OfficialRevision = {
   event_id: number; kind: string; revision_from: number; revision_to: number; rolled_back_to?: number;
   actor: string; reason: string; recorded_at: string; changes: OfficialChange[];
 };
-export type OfficialReadiness = { key: string; label: string; done: boolean; detail: string };
-export type OfficialNextStep = { code: string; title: string; detail: string; action: string; tab: string };
-export type OfficialSuggestion = { url: string; label: string; role: string; reason: string; source: string };
+type OfficialReadiness = { key: string; label: string; done: boolean; detail: string };
+type OfficialNextStep = { code: string; title: string; detail: string; action: string; tab: string };
+type OfficialSuggestion = { url: string; label: string; role: string; reason: string; source: string };
 export type OfficialWorkspace = {
   state: OfficialSourceState; readiness: OfficialReadiness[]; next_action: OfficialNextStep;
   suggestions: OfficialSuggestion[]; revisions: OfficialRevision[]; resource_roles: Record<string, string>;

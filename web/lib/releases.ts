@@ -3,15 +3,15 @@ import { parsePagination, type Pagination } from "@/lib/contracts";
 
 const base = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
-export type ReleaseGates = { ci: string; backup: string; migration: string; service: string; recovery: string };
-export type ReleaseEvent = { at: string; event: string; detail: string };
-export type ReleaseEnvironmentProblem = { name: string; scope: string; problem: string; services: string[]; instruction: string };
-export type ReleaseEnvironment = { status: string; checked_at: string; scopes?: string[]; problems?: ReleaseEnvironmentProblem[]; build_variables?: string[]; retry?: string | null };
-export type ReleaseMigrationEffect = { effect: string; previous_build_compatible: boolean; reason: string; irreversible?: boolean };
-export type ReleaseMigrationFinding = { line: number; effect: string; timing: string; statement: string; reason: string };
-export type ReleaseMigrationAnalysis = { detected_effect: string; immediate_data_change: boolean; runtime_behavior_change: boolean; findings: ReleaseMigrationFinding[] };
-export type ReleaseRestorePlan = { mode: string; jobs: number; reason: string | null; archive_bytes: number; free_bytes: number; required_bytes: number };
-export type ReleaseBackupTimings = {
+type ReleaseGates = { ci: string; backup: string; migration: string; service: string; recovery: string };
+type ReleaseEvent = { at: string; event: string; detail: string };
+type ReleaseEnvironmentProblem = { name: string; scope: string; problem: string; services: string[]; instruction: string };
+type ReleaseEnvironment = { status: string; checked_at: string; scopes?: string[]; problems?: ReleaseEnvironmentProblem[]; build_variables?: string[]; retry?: string | null };
+type ReleaseMigrationEffect = { effect: string; previous_build_compatible: boolean; reason: string; irreversible?: boolean };
+type ReleaseMigrationFinding = { line: number; effect: string; timing: string; statement: string; reason: string };
+type ReleaseMigrationAnalysis = { detected_effect: string; immediate_data_change: boolean; runtime_behavior_change: boolean; findings: ReleaseMigrationFinding[] };
+type ReleaseRestorePlan = { mode: string; jobs: number; reason: string | null; archive_bytes: number; free_bytes: number; required_bytes: number };
+type ReleaseBackupTimings = {
   dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
   archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
   cleanup_seconds?: number; retention_seconds?: number; retention_and_copy_seconds?: number;
@@ -68,7 +68,7 @@ export type ReleaseOperation = {
   /** Times the step gave its lock to a waiting release, and how long that took (#929). */
   cutover_yields?: { count: number; last_at?: string; last_seconds?: number; max_seconds?: number; breaches?: number };
 };
-export type OperationResumeReview = {
+type OperationResumeReview = {
   state: "STALE_RESUME_RECORD" | "REVIEW_REQUIRED" | "READY_TO_RESUME";
   serving_sha: string; review_id?: string;
   changes: { path: string; before: string | null; after: string | null }[];
@@ -89,7 +89,7 @@ export type DuplicateSweepSummary = {
   failure_classes: Record<string, number>;
 };
 /** The worker's last recorded problem: a plain summary, the raw reason and the failed stage. */
-export type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
+type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
 export const operationLabel = (status: ReleaseOperation["status"]) => OPERATION_LABELS[status];
 const statusText = (status: string | undefined) =>
   status !== undefined && Object.hasOwn(OPERATION_LABELS, status) ? OPERATION_LABELS[status as ReleaseOperation["status"]] : "Pending";
@@ -160,7 +160,7 @@ export type ReleaseMotherPRExemption = {
   evaluated_at?: string;
 };
 
-export type ReleaseDeploymentImpact = {
+type ReleaseDeploymentImpact = {
   docs_only: boolean;
   affected_components: string[];
   unaffected_components: string[];
@@ -170,7 +170,7 @@ export type ReleaseDeploymentImpact = {
   fallback_reason?: string | null;
 };
 
-export type ReleaseBackupDecision = {
+type ReleaseBackupDecision = {
   risk_level: string;
   backup_requirement: string;
   method: string;
@@ -182,9 +182,9 @@ export type ReleaseBackupDecision = {
   escalation_reason?: string;
 };
 
-export type ReleaseBudgetBreach = { stage: string; seconds: number; budget_seconds: number };
+type ReleaseBudgetBreach = { stage: string; seconds: number; budget_seconds: number };
 
-export type ReleasePerformanceSummary = {
+type ReleasePerformanceSummary = {
   queue_wait_seconds: number;
   active_execution_seconds: number;
   backup_wait_seconds: number;
@@ -195,7 +195,7 @@ export type ReleasePerformanceSummary = {
   recovered_stages?: string[];
 };
 
-export type ReleaseLockContention = {
+type ReleaseLockContention = {
   lock_name: string;
   holder_pid: number;
   holder_alive: boolean;
@@ -203,7 +203,7 @@ export type ReleaseLockContention = {
   waited_seconds?: number | null;
 };
 
-export type ReleasePerformanceComparison = {
+type ReleasePerformanceComparison = {
   baseline_average_seconds?: number;
   recent_average_seconds?: number;
   duration_improvement_percent?: number;
@@ -214,7 +214,7 @@ export type ReleasePerformanceComparison = {
   recent_sample_count: number;
 };
 
-export type ReleaseExemptionAction = {
+type ReleaseExemptionAction = {
   token: string;
   code: "MISSING_OPERATION_DECLARATION" | "INVALID_OPERATION_DECLARATION";
   merge_sha: string;
@@ -262,7 +262,7 @@ export type ReleaseRecord = {
   retry?: { trigger: "ADMIN" | "CI_RERUN"; requested_at: string; request_id?: string };
   events?: ReleaseEvent[];
 };
-export type ReleaseRunning = { sha: string; release_id: string; verified: boolean; migration_version: number | null; deployed_at: string | null };
+type ReleaseRunning = { sha: string; release_id: string; verified: boolean; migration_version: number | null; deployed_at: string | null };
 export type ReleaseBackupDestination = {
   name: string; kind: string; role: string; available: boolean; reason: string | null; points: number;
   latest_point?: { snapshot_id: string; kind: string; captured_at: string; verified_at: string; bytes: number; restore_rehearsal: string | null };
@@ -283,7 +283,7 @@ export type ReleaseBackupCopyStatus = {
   failures?: number; error?: string; failed_at?: string; next_attempt_at?: string; last_attempt_at?: string; last_success_at?: string;
 };
 // Issue #465: the supervisor's record of the operation worker, current even during a long build.
-export type ReleaseOperationWorker = {
+type ReleaseOperationWorker = {
   checked_at: string; worker: "NOT_STARTED" | "RUNNING" | "WAITING" | "BACKING_OFF" | "STOPPED";
   worker_pid: number | null; started_at: string | null; last_exit_at: string | null; last_exit_status: number | null;
   consecutive_failures: number; next_start_at: string | null; reason: string; stale: boolean;
@@ -291,12 +291,12 @@ export type ReleaseOperationWorker = {
 const WORKER_LABELS: Record<ReleaseOperationWorker["worker"], string> = { NOT_STARTED: "not started", RUNNING: "running", WAITING: "waiting", BACKING_OFF: "backing off after a failure", STOPPED: "stopped" };
 export const operationWorkerLabel = (worker: ReleaseOperationWorker["worker"]) => WORKER_LABELS[worker];
 // Issue #465: the backup gate's running phase and measured phase times; no estimate of what remains.
-export type ReleaseBackupProgress = {
+type ReleaseBackupProgress = {
   started_at: string; phase: string | null; phase_started_at: string | null;
   completed: { phase: string; seconds: number }[]; finished_at?: string;
 };
 // Standby physical release points: mode, standby health, verified points and whether a release may use one.
-export type ReleaseBackupPhysicalPoint = { point_id: string; state: string; reason?: string; started_at?: string; finished_at?: string; stop_lsn?: string; amcheck?: string };
+type ReleaseBackupPhysicalPoint = { point_id: string; state: string; reason?: string; started_at?: string; finished_at?: string; stop_lsn?: string; amcheck?: string };
 export type ReleaseBackupPhysical = {
   mode: "OFF" | "STANDBY" | "GATE";
   standby: { state: string; lag_bytes?: number; replay_age_seconds?: number; observed_at?: string };
@@ -306,7 +306,7 @@ export type ReleaseBackupPhysical = {
 export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string>; copy_status?: Record<string, ReleaseBackupCopyStatus>; physical?: ReleaseBackupPhysical };
 export type BuildCacheName = "uv" | "go-build" | "go-modules" | "cargo-target" | "next-build";
 export type BuildCacheRequest = { request_id: string; requested_at: string; caches: BuildCacheName[]; waiting_for?: string };
-export type ReleaseBuildCache = {
+type ReleaseBuildCache = {
   root: string; observed_at: string; entries: { name: BuildCacheName; bytes: number }[];
   pending: BuildCacheRequest | null;
   last_prune?: BuildCacheRequest & { status: string; detail: string; cleared: BuildCacheName[]; freed_bytes: number; started_at: string; finished_at: string };
@@ -314,7 +314,7 @@ export type ReleaseBuildCache = {
 export const BUILD_CACHE_LABELS: Record<BuildCacheName, string> = {
   uv: "Python packages (uv)", "go-build": "Go build cache", "go-modules": "Go modules", "cargo-target": "Rust build output (Cargo)", "next-build": "Next.js build cache",
 };
-export type DeploymentPause = { paused: boolean; paused_at?: string };
+type DeploymentPause = { paused: boolean; paused_at?: string };
 export type ReleaseView = {
   deployment_pause?: DeploymentPause;
   installed: boolean; message?: string; updated_at?: string; serving_commit: string; serving_matches: boolean;
@@ -427,30 +427,48 @@ function hasValidQueueEvidence(record: Record<string, unknown>): boolean {
     (included === undefined || Array.isArray(included) && included.every(isIncludedMerge));
 }
 
+const OPERATION_DEF_FIELDS = ["id", "handler", "purpose", "environment", "database", "merge_sha"];
+const OPERATION_PROGRESS_FIELDS = [
+  "started_at", "completed_at", "executing_sha", "verified_sha", "cutoff", "checkpoint",
+  "reason", "retry_token", "next_attempt_at", "approval_reference", "declaration_sha256", "verification",
+  "verification_requirement", "recovery_instructions", "resume_review_id", "superseded_by", "updated_at", "paused_at", "paused_status", "resumed_at",
+];
+const OPERATION_COUNT_FIELDS = ["processed", "changed", "remaining", "retry_attempts", "max_attempts", "verified_decisions"];
+
+function validOperationPause(value: Record<string, unknown>): boolean {
+  const actionOk = value.pause_action === undefined || value.pause_action === "PAUSE" || value.pause_action === "RESUME";
+  const requestOk = value.pause_request === undefined || value.pause_request === "PAUSE_REQUESTED" || value.pause_request === "RESUME_REQUESTED";
+  return actionOk && requestOk;
+}
+
+function validOperationFailure(failure: unknown): boolean {
+  return failure === undefined || (
+    isObject(failure) && typeof failure.at === "string" &&
+    typeof failure.summary === "string" && isOptionalString(failure.error) && isOptionalString(failure.stage)
+  );
+}
+
 function isReleaseOperation(value: unknown): boolean {
   if (!isObject(value)) return false;
-  const definition = ["id", "handler", "purpose", "environment", "database", "merge_sha"];
-  const progress = ["started_at", "completed_at", "executing_sha", "verified_sha", "cutoff", "checkpoint",
-    "reason", "retry_token", "next_attempt_at", "approval_reference", "declaration_sha256", "verification",
-    "verification_requirement", "recovery_instructions", "resume_review_id", "superseded_by", "updated_at", "paused_at", "paused_status", "resumed_at"];
-  return definition.every((field) => typeof value[field] === "string" && value[field] !== "") &&
-    progress.every((field) => isOptionalString(value[field])) &&
-    ["AUTOMATIC", "APPROVAL_REQUIRED", "MANUAL"].some((item) => item === value.classification) &&
+  const baseOk =
+    OPERATION_DEF_FIELDS.every((field) => typeof value[field] === "string" && value[field] !== "") &&
+    OPERATION_PROGRESS_FIELDS.every((field) => isOptionalString(value[field])) &&
+    ["AUTOMATIC", "APPROVAL_REQUIRED", "MANUAL"].includes(String(value.classification)) &&
     typeof value.status === "string" && Object.hasOwn(OPERATION_LABELS, value.status) &&
     positiveNumber(value.source_pr) && Array.isArray(value.depends_on) &&
-    value.depends_on.every((dependency) => typeof dependency === "string") &&
-    ["job_stopping", "invalid_checkpoint"].every((field) => value[field] === undefined || typeof value[field] === "boolean") &&
+    value.depends_on.every((dependency) => typeof dependency === "string");
+  if (!baseOk) return false;
+  const flagsOk = ["job_stopping", "invalid_checkpoint"].every((field) => value[field] === undefined || typeof value[field] === "boolean");
+  const countsOk = OPERATION_COUNT_FIELDS.every((field) => value[field] === undefined || nonNegative(value[field]));
+  const nestedOk =
     (value.resume_review === undefined || validResumeReview(value.resume_review)) &&
-    (value.pause_action === undefined || value.pause_action === "PAUSE" || value.pause_action === "RESUME") &&
-    (value.pause_request === undefined || value.pause_request === "PAUSE_REQUESTED" || value.pause_request === "RESUME_REQUESTED") &&
-    (value.failure === undefined || isObject(value.failure) && typeof value.failure.at === "string" &&
-      typeof value.failure.summary === "string" && isOptionalString(value.failure.error) && isOptionalString(value.failure.stage)) &&
-    ["processed", "changed", "remaining", "retry_attempts", "max_attempts", "verified_decisions"].every((field) =>
-      value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
+    validOperationPause(value) &&
+    validOperationFailure(value.failure) &&
     (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence)) &&
-    (value.duplicate_sweep === undefined || isObject(value.duplicate_sweep) &&
-      (value.duplicate_sweep.summary === undefined || validDuplicateSweep(value.duplicate_sweep.summary))) &&
+    (value.duplicate_sweep === undefined || (isObject(value.duplicate_sweep) &&
+      (value.duplicate_sweep.summary === undefined || validDuplicateSweep(value.duplicate_sweep.summary)))) &&
     validCommandEvidence(value);
+  return flagsOk && countsOk && nestedOk;
 }
 
 const DUPLICATE_DAYS = ["discovered", "scheduled", "done", "left", "failed"];
@@ -459,7 +477,7 @@ const DUPLICATE_PAIRS = ["resolved", "dismissed", "awaiting_evidence", "owner_de
 const nonNegative = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const counts = (value: unknown) => isObject(value) && Object.values(value).every(nonNegative);
 
-export function validDuplicateSweep(value: unknown): value is DuplicateSweepSummary {
+function validDuplicateSweep(value: unknown): value is DuplicateSweepSummary {
   return isObject(value) && isObject(value.days) && isObject(value.pairs) &&
     ["started_at", "completed_at", "next_sweep_at"].every((field) => value[field] === null || typeof value[field] === "string") &&
     DUPLICATE_DAYS.every((field) => nonNegative((value.days as Record<string, unknown>)[field])) &&
@@ -541,34 +559,16 @@ function isMotherPRExemption(value: unknown): boolean {
   return optionalInts && optionalStrings && signals && skipped && deferred && blockers;
 }
 
-function record(value: unknown): ReleaseRecord {
-  if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
-    throw new ContractError("Invalid release record");
-  }
-  if (value.restore_comparison !== undefined && !isRestoreComparison(value.restore_comparison)) {
-    throw new ContractError("Invalid restore comparison");
-  }
-  if (value.retry_action !== undefined && !isRetryAction(value.retry_action) ||
-      value.retry !== undefined && !isRetry(value.retry) ||
-      value.ci_workflow !== undefined && !isCIWorkflow(value.ci_workflow)) {
-    throw new ContractError("Invalid release retry or CI evidence");
-  }
-  if (value.build_preparation !== undefined && !isBuildPreparation(value.build_preparation)) {
-    throw new ContractError("Invalid build preparation");
-  }
-  if (value.backup_progress !== undefined && !isBackupProgress(value.backup_progress) ||
-      value.backup_progress_interrupted !== undefined && !isBackupProgress(value.backup_progress_interrupted)) {
-    throw new ContractError("Invalid backup progress");
-  }
-  if (!hasValidQueueEvidence(value)) {
-    throw new ContractError("Invalid release queue evidence");
-  }
+function validateReleaseMilestones(value: Record<string, unknown>) {
   if (!validOperations(value.operations) ||
       !isOptionalString(value.service_deployed_at) || !isOptionalString(value.operations_completed_at) ||
-      value.rollout_state !== undefined &&
-      value.rollout_state !== "SERVICE_DEPLOYED" && value.rollout_state !== "ROLLOUT_COMPLETE") {
+      (value.rollout_state !== undefined &&
+      value.rollout_state !== "SERVICE_DEPLOYED" && value.rollout_state !== "ROLLOUT_COMPLETE")) {
     throw new ContractError("Invalid release operation milestones");
   }
+}
+
+function validateReleaseExemptions(value: Record<string, unknown>) {
   if (value.mother_pr_exemption !== undefined && !isMotherPRExemption(value.mother_pr_exemption)) {
     throw new ContractError("Invalid mother PR exemption");
   }
@@ -579,6 +579,32 @@ function record(value: unknown): ReleaseRecord {
       (!Array.isArray(value.undeclared_exemptions) || !value.undeclared_exemptions.every(isManualExemption))) {
     throw new ContractError("Invalid release undeclared exemptions");
   }
+}
+
+function record(value: unknown): ReleaseRecord {
+  if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
+    throw new ContractError("Invalid release record");
+  }
+  if (value.restore_comparison !== undefined && !isRestoreComparison(value.restore_comparison)) {
+    throw new ContractError("Invalid restore comparison");
+  }
+  if ((value.retry_action !== undefined && !isRetryAction(value.retry_action)) ||
+      (value.retry !== undefined && !isRetry(value.retry)) ||
+      (value.ci_workflow !== undefined && !isCIWorkflow(value.ci_workflow))) {
+    throw new ContractError("Invalid release retry or CI evidence");
+  }
+  if (value.build_preparation !== undefined && !isBuildPreparation(value.build_preparation)) {
+    throw new ContractError("Invalid build preparation");
+  }
+  if ((value.backup_progress !== undefined && !isBackupProgress(value.backup_progress)) ||
+      (value.backup_progress_interrupted !== undefined && !isBackupProgress(value.backup_progress_interrupted))) {
+    throw new ContractError("Invalid backup progress");
+  }
+  if (!hasValidQueueEvidence(value)) {
+    throw new ContractError("Invalid release queue evidence");
+  }
+  validateReleaseMilestones(value);
+  validateReleaseExemptions(value);
   if (value.deployment_duration_seconds !== undefined &&
       (typeof value.deployment_duration_seconds !== "number" ||
         !Number.isFinite(value.deployment_duration_seconds) || value.deployment_duration_seconds < 0)) {
@@ -787,7 +813,7 @@ export async function requestOperationRetry(operation: string, token: string, si
   return sendRetry("operations/retry", { operation_id: operation, request_id: token }, signal);
 }
 
-export type OperationPauseResult = { operation_id: string; paused: boolean; status: string; pause_request?: "PAUSE_REQUESTED" | "RESUME_REQUESTED" };
+type OperationPauseResult = { operation_id: string; paused: boolean; status: string; pause_request?: "PAUSE_REQUESTED" | "RESUME_REQUESTED" };
 
 /** Records the owner's pause or resume choice; the operation worker applies it on its next cycle. */
 export async function setOperationPause(operation: string, paused: boolean, signal?: AbortSignal): Promise<{ result: OperationPauseResult } | { error: string }> {
@@ -834,6 +860,9 @@ export async function requestReleaseExemption(payload: {
 }
 
 async function sendRetry(path: string, payload: Record<string, string>, signal?: AbortSignal): Promise<string | null> {
+  if (path.startsWith("/") || path.includes("://") || /(^|\/)\.\.(\/|$)/.test(path)) {
+    return "Invalid retry path.";
+  }
   try {
     const deadline = AbortSignal.timeout(10_000);
     const response = await fetch(`/admin/api/releases/${path}`, {
