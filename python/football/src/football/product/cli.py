@@ -3791,10 +3791,18 @@ def _run_result_review(args: argparse.Namespace) -> int:
 
 
 def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
+    from football.product import external_match_recovery
     from football.product.external_prediction_recovery import backfill_contextual_associations
+    from football.product.provider_admission import provider_permission
 
     with psycopg.connect(args.database_url) as connection:
         result = backfill_contextual_associations(connection, datetime.now(UTC), limit=args.limit)
+        allowed = [
+            code
+            for code in external_match_recovery.PROVIDERS
+            if provider_permission(connection, code, "CANONICAL").allows("FULL")
+        ]
+        external_match_recovery.refresh_cases(connection, allowed)
     print(json.dumps(result, sort_keys=True))
     return 0
 

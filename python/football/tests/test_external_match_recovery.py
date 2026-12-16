@@ -1,6 +1,7 @@
 """What recovery may admit and how it groups work, without a database (#1207)."""
 
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -193,3 +194,258 @@ def test_curated_competition_aliases_cover_required_variations() -> None:
         "Liga 3 - Seria 4",
     ):
         assert expected in all_names
+
+
+def test_multiple_candidates_same_fixture_resolve_and_reassociate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.product import external_match_recovery as rec
+    from football.product import fixture_matchday_duplicates as dup
+
+    ids = [uuid4(), uuid4(), uuid4()]
+    captured: list[list[UUID]] = []
+
+    def fake_resolve(_conn: Any, fixture_ids: list[UUID]) -> dict[str, Any]:
+        captured.append(list(fixture_ids))
+        return {
+            "resolved": 1,
+            "competition_redirects": 0,
+            "served": 1,
+            "remaining": [],
+            "dismissed": [],
+            "failures": [],
+        }
+
+    monkeypatch.setattr(dup, "resolve_fixtures", fake_resolve)
+    summary = rec._empty_summary()
+    outcome = rec._resolve_candidates(object(), {"candidate_fixture_ids": ids}, summary)
+    assert captured == [ids]
+    assert outcome.repaired is True
+    assert summary["duplicate_groups_resolved"] == 1
+
+    monkeypatch.setattr(
+        rec,
+        "auto_associate_single_recommendation",
+        lambda _c, _pid: (False, "AMBIGUOUS_CANDIDATES", {"contradictions": []}),
+    )
+    state, cause, detail = rec._resolve_rematch_state(
+        object(),
+        uuid4(),
+        {"effective_match_status": "UNMATCHED", "conflicting": False, "finalized": False},
+        {"classification": "CONTEXTUAL_MATCH", "basis": "POLICY", "policy_version": "V8"},
+        _source(),
+        outcome,
+        summary,
+        None,
+    )
+    assert (state, cause) == ("RESOLVED", "MATCHED")
+    assert detail["after"] == outcome.cause
+    assert summary["matched"] == 1
+    assert summary["matched_after_recovery"] == 1
+
+
+def test_multiple_candidates_distinct_fixtures_preserve_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.product import external_match_recovery as rec
+    from football.product import fixture_matchday_duplicates as dup
+
+    ids = [uuid4(), uuid4()]
+    monkeypatch.setattr(
+        dup,
+        "resolve_fixtures",
+        lambda _c, _ids: {
+            "resolved": 0,
+            "competition_redirects": 0,
+            "served": 2,
+            "remaining": [],
+            "dismissed": [
+                {
+                    "fixture_ids": [str(i) for i in ids],
+                    "blockers": ["PROVIDER_LISTS_SEPARATE_MATCHES"],
+                }
+            ],
+            "failures": [],
+        },
+    )
+    summary = rec._empty_summary()
+    outcome = rec._resolve_candidates(object(), {"candidate_fixture_ids": ids}, summary)
+    assert outcome.repaired is False
+    assert outcome.state == "NEEDS_REVIEW"
+    assert outcome.cause == "DISTINCT_FIXTURES"
+    assert summary["duplicate_groups_resolved"] == 0
+
+    monkeypatch.setattr(
+        rec,
+        "auto_associate_single_recommendation",
+        lambda _c, _pid: (False, "AMBIGUOUS_CANDIDATES", {"contradictions": []}),
+    )
+    state, cause, detail = rec._resolve_rematch_state(
+        object(),
+        uuid4(),
+        {"effective_match_status": "UNMATCHED", "conflicting": False, "finalized": False},
+        {
+            "classification": "NEEDS_REVIEW",
+            "basis": "POLICY",
+            "policy_version": "V8",
+            "evidence": {
+                "reason": "MULTIPLE_CANDIDATES",
+                "candidates": [{"fixture_id": str(ids[0])}, {"fixture_id": str(ids[1])}],
+            },
+        },
+        _source(),
+        outcome,
+        summary,
+        None,
+    )
+    assert (state, cause) == ("NEEDS_REVIEW", "DISTINCT_FIXTURES")
+    assert len(detail["investigation"]["candidates_examined"]) == 2
+    assert detail["investigation"]["duplicate_checks"]["clusters"][0]["disposition"] == "DISMISSED"
+    assert summary["owner_decision_required"] == 1
+
+
+def test_unresolved_duplicate_owner_and_awaiting_evidence_never_force_matched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.product import external_match_recovery as rec
+    from football.product import fixture_matchday_duplicates as dup
+
+    ids = [uuid4(), uuid4()]
+    for disposition, expected_state, expected_cause in (
+        ("OWNER_DECISION", "NEEDS_REVIEW", "DUPLICATE_NEEDS_OWNER"),
+        ("AWAITING_EVIDENCE", "WAITING", "DUPLICATE_AWAITING_EVIDENCE"),
+    ):
+        monkeypatch.setattr(
+            dup,
+            "resolve_fixtures",
+            lambda _c, _ids, d=disposition: {
+                "resolved": 0,
+                "competition_redirects": 0,
+                "served": 2,
+                "remaining": [{"disposition": d, "fixture_ids": [str(i) for i in ids]}],
+                "dismissed": [],
+                "failures": [],
+            },
+        )
+        outcome = rec._resolve_candidates(object(), {"candidate_fixture_ids": ids})
+        assert outcome.state == expected_state
+        assert outcome.cause == expected_cause
+        assert outcome.repaired is False
+
+
+def test_team_alias_repair_and_category_protection(monkeypatch: pytest.MonkeyPatch) -> None:
+    from football.product import external_match_investigation as inv
+
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        inv, "register_canonical_team_alias", lambda _cur, **kw: recorded.append(kw)
+    )
+    team_id = uuid4()
+    comp_id = uuid4()
+    base_candidate = {
+        "fixture_id": str(uuid4()),
+        "orientation": "HOME_AWAY",
+        "competition_relation": "MATCH",
+        "season_relation": "MATCH",
+        "date_relation": "SAME_DAY",
+        "identity_status": "VERIFIED",
+        "home_rule": "EXACT",
+        "away_rule": None,
+        "home_team": "Cagliari",
+        "away_team": "Venezia FC",
+        "home_team_id": str(uuid4()),
+        "away_team_id": str(team_id),
+        "competition_id": str(comp_id),
+        "competition_country": "Italy",
+    }
+
+    # Corroborated senior alias -> persisted
+    assert inv._repair_candidate_team_alias(
+        object(), _source(home_team="Cagliari", away_team="Venezia"), base_candidate, {}
+    ) == 1
+    assert len(recorded) == 1
+    assert recorded[0]["confidence"] == "CORROBORATED"
+
+    # Women's, youth, reserve, and rival-club names -> strictly refused
+    for bad_away, cat_away, known in (
+        ("Arsenal Women", "Arsenal", {}),
+        ("Arsenal U21", "Arsenal", {}),
+        ("Arsenal B", "Arsenal", {}),
+        ("Venezia", "Venezia FC", {"venezia": (uuid4(),)}),
+    ):
+        assert inv._repair_candidate_team_alias(
+            object(),
+            _source(home_team="Cagliari", away_team=bad_away),
+            {**base_candidate, "away_team": cat_away},
+            known,
+        ) == 0
+    assert len(recorded) == 1
+
+
+def test_provider_outage_and_concurrent_lock_safety(tmp_path: Path) -> None:
+    from football.product.api_football import ApiFootballError
+    from football.product.external_match_investigation import (
+        DefaultLiveFixtureRetriever,
+        LiveRetrievalResult,
+    )
+    from football.product.external_match_recovery import recover
+
+    class FailingClient:
+        def fixtures_for_range(self, *_a: Any, **_kw: Any) -> Any:
+            raise ApiFootballError("API-Football quota or cooldown active")
+
+    retriever = DefaultLiveFixtureRetriever(client=FailingClient())  # type: ignore[arg-type]
+    result = LiveRetrievalResult()
+    retriever._fetch_range(
+        object(), object(), FailingClient(), 140, 2026, [date(2026, 12, 12)], result  # type: ignore[arg-type]
+    )
+    assert result.provider_lookup_failures == 1
+    assert result.providers_consulted[0]["status"] == "FAILED"
+
+    class BusyConn:
+        closed = False
+
+        class info:
+            transaction_status = 0
+
+        def transaction(self) -> Any:
+            class Tx:
+                def __enter__(self) -> None:
+                    return None
+
+                def __exit__(self, *_a: Any) -> None:
+                    return None
+
+            return Tx()
+
+        def execute(self, *_a: Any) -> Any:
+            class Res:
+                def fetchone(self) -> tuple[bool]:
+                    return (False,)
+
+            return Res()
+
+    busy = recover(BusyConn(), tmp_path)  # type: ignore[arg-type]
+    assert busy["status"] == "BUSY"
+
+
+def test_append_auto_match_enqueues_settlement_refresh() -> None:
+    from football.product.external_match_investigation import _append_auto_match
+
+    executed: list[str] = []
+
+    class FakeCursor:
+        def execute(self, sql: str, _params: Any = None) -> None:
+            executed.append(sql)
+
+    _append_auto_match(
+        FakeCursor(),
+        uuid4(),
+        {"context_match_id": uuid4()},
+        {
+            "fixture_id": str(uuid4()),
+            "candidates": [{"fixture_id": str(uuid4()), "effective_fixture_id": str(uuid4())}],
+        },
+    )
+    assert any("INSERT INTO football.external_prediction_context_matches" in s for s in executed)
+    assert any("enqueue_external_prediction_refresh" in s for s in executed)

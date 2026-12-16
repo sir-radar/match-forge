@@ -93,7 +93,9 @@ _LOCK = "external-match-recovery"
 _OPEN = """
 SELECT c.prediction_id,
        CASE WHEN c.reason=ANY(%(ambiguous)s) THEN 'AMBIGUOUS'
-            WHEN c.reason=ANY(%(missing)s) THEN 'MISSING' ELSE 'MISMATCH' END AS category,
+            WHEN c.reason=ANY(%(missing)s) THEN 'MISSING'
+            WHEN cardinality(c.candidate_fixture_ids)>1 THEN 'AMBIGUOUS'
+            ELSE 'MISMATCH' END AS category,
        md5(concat_ws('|',c.reason,c.candidate_fixture_ids::text,%(access)s::text)) AS signature
 FROM football.external_prediction_context_current c
 JOIN football.external_prediction_effective e USING (prediction_id)
@@ -346,6 +348,11 @@ def _repair_mismatch(
     was_repaired = bool(
         repaired["team_aliases_repaired"] or repaired["competition_aliases_repaired"]
     )
+    if len(row.get("candidate_fixture_ids") or ()) > 1:
+        outcome = _resolve_candidates(connection, row, summary)
+        if was_repaired and not outcome.repaired:
+            return _Outcome(outcome.state, outcome.cause, outcome.detail, True)
+        return outcome
     return _Outcome(
         "NEEDS_REVIEW",
         str(row["evidence"]["reason"]),
