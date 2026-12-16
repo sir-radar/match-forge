@@ -16,6 +16,8 @@ const externalAgreementSQL = `COALESCE(convert_from(comparison.record_bytes,'UTF
 
 const externalProbabilitySQL = `(CASE WHEN jsonb_typeof(convert_from(comparison.record_bytes,'UTF8')::jsonb->'matchforge_probability')='number' THEN (convert_from(comparison.record_bytes,'UTF8')::jsonb->>'matchforge_probability')::double precision END)`
 
+const externalNativeOnlySQL = `coalesce(raw_ep.provider_metadata->>'provenance','PROVIDER_NATIVE')<>'SCORELINE_DERIVED'`
+
 // A contextual association counts prospectively only when it was made by the
 // outcome-blind policy, or reviewed before kickoff.
 const externalEligibleSQL = `(pf.identity_status='VERIFIED' AND (ep.effective_match_status='MATCHED'
@@ -136,6 +138,7 @@ const externalArchiveRevisionConflictSQL = `(ep.effective_fixture_id IS NOT NULL
           AND other.source_code=ep.source_code
           AND other.effective_fixture_id=ep.effective_fixture_id
           AND other.market=ep.market
+          AND football.external_market_slot(other.market,other.selection)=football.external_market_slot(ep.market,ep.selection)
           AND other.last_observed_at=ep.last_observed_at
           AND other.selection<>ep.selection
     ) AND NOT EXISTS (
@@ -144,6 +147,7 @@ const externalArchiveRevisionConflictSQL = `(ep.effective_fixture_id IS NOT NULL
           AND newer.source_code=ep.source_code
           AND newer.effective_fixture_id=ep.effective_fixture_id
           AND newer.market=ep.market
+          AND football.external_market_slot(newer.market,newer.selection)=football.external_market_slot(ep.market,ep.selection)
           AND (newer.last_observed_at,newer.prediction_id)>(ep.last_observed_at,ep.prediction_id)
     ))`
 
@@ -512,12 +516,12 @@ func readOptionalConsensus(ctx context.Context, tx pgx.Tx, filters ExternalPredi
 
 func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any) ([]ExternalConsensus, error) {
 	votes := `WITH selections AS (SELECT ep.effective_fixture_id AS fixture_id,ep.market,
-        CASE WHEN ep.market='TOTAL_GOALS' THEN coalesce(substring(ep.selection FROM '([0-9]+_[0-9]+)$'),'')
-             ELSE '' END AS line,
+        football.external_market_slot(ep.market,ep.selection) AS line,
         ep.selection,ep.source_code,pf.kickoff_at,home.name||' vs '||away.name AS fixture,
         ` + externalAgreementSQL + ` AS agreement ` + query + `
         AND ` + externalEligibleSQL + ` AND eps.public_predictions
         AND ep.effective_fixture_id IS NOT NULL AND ep.market<>'UNMAPPED'
+        AND ` + externalNativeOnlySQL + `
     ), source_picks AS (
         SELECT fixture_id,market,line,source_code,min(selection) AS selection,
             count(DISTINCT selection) AS picks,
@@ -704,7 +708,7 @@ func readExternalSourceAggregates(ctx context.Context, reader externalSourceRead
         ((binding.evidence->>'method'='REVIEWED_VERIFIED_PROVIDER_ID' AND binding.decided_at>=pf.kickoff_at)
           OR (ep.effective_match_status='CONTEXTUAL' AND context.basis='REVIEW' AND context.decided_at>=pf.kickoff_at)) AS reviewed_late,
         CASE WHEN ` + externalResultFixtureSQL + ` THEN result.settlement_state END AS settlement_state,
-        ` + externalAgreementSQL + ` AS agreement ` + query + `)
+        ` + externalAgreementSQL + ` AS agreement ` + query + ` AND ` + externalNativeOnlySQL + `)
     SELECT source_code,count(*)::int,
         count(*) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::int,
         count(*) FILTER(WHERE prospective AND settlement_state='WON')::int,

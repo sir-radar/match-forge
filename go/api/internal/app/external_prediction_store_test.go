@@ -494,3 +494,84 @@ func readArchiveInChunks(t *testing.T, store *PostgresProductStore, total int) [
 	}
 	return ids
 }
+
+func TestExternalConsensusExcludesScorelineDerivedRows(t *testing.T) {
+	store, _ := performanceDatabaseStore(t)
+	ctx := context.Background()
+
+	beforeSources, err := store.ExternalPredictionSources(ctx, ExternalPredictionFilters{Source: "soccervital"})
+	if err != nil || len(beforeSources) != 1 {
+		t.Fatalf("failed to load baseline soccervital metrics: %+v, %v", beforeSources, err)
+	}
+	beforePerf, err := store.externalSourcePerformance(ctx, ExternalPredictionFilters{Source: "soccervital"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed one native BTTS_YES and one SCORELINE_DERIVED BTTS_YES on the same verified fixture.
+	// Consensus requires >= 2 independent native sources, so the derived row must NOT create consensus,
+	// and must NOT inflate source-level Tracked/Prospective/Settled/Correct or performance cohorts.
+	var fixtureID, sourcePage string
+	err = store.pool.QueryRow(ctx, `
+		SELECT effective_fixture_id::text, source_page
+		FROM football.external_prediction_current
+		WHERE effective_fixture_id IS NOT NULL AND market='RESULT_1X2'
+		LIMIT 1
+	`).Scan(&fixtureID, &sourcePage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, `
+		INSERT INTO football.external_predictions
+		(prediction_id, revision_sha256, source_code, source_page, prediction_date,
+		 original_date_text, collected_at, fixture_id, competition_text, home_team_text,
+		 away_team_text, market, selection, match_status, provider_metadata)
+		VALUES
+		(gen_random_uuid(), encode(sha256('native-btts'::bytea), 'hex'), 'r2bet', $1, CURRENT_DATE,
+		 'today', now() - interval '2 hours', $2::uuid, 'Test', 'Home', 'Away',
+		 'BTTS', 'BTTS_YES', 'MATCHED', '{"provenance":"PROVIDER_NATIVE"}'::jsonb),
+		(gen_random_uuid(), encode(sha256('derived-btts'::bytea), 'hex'), 'soccervital', $1, CURRENT_DATE,
+		 'today', now() - interval '2 hours', $2::uuid, 'Test', 'Home', 'Away',
+		 'BTTS', 'BTTS_YES', 'MATCHED', '{"provenance":"SCORELINE_DERIVED","predicted_scoreline":"2-1"}'::jsonb)
+	`, sourcePage, fixtureID); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := store.ExternalPredictions(ctx, ExternalPredictionFilters{Page: 1, PageSize: 50, Market: "BTTS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Consensus {
+		if item.Market == "BTTS" {
+			t.Fatalf("scoreline-derived selection must not inflate independent consensus: %+v", item)
+		}
+	}
+
+	afterSources, err := store.ExternalPredictionSources(ctx, ExternalPredictionFilters{Source: "soccervital"})
+	if err != nil || len(afterSources) != 1 {
+		t.Fatalf("failed to load post-insert soccervital metrics: %+v, %v", afterSources, err)
+	}
+	if afterSources[0].TrackedSelections != beforeSources[0].TrackedSelections ||
+		afterSources[0].ProspectiveSelections != beforeSources[0].ProspectiveSelections ||
+		afterSources[0].SettledSelections != beforeSources[0].SettledSelections ||
+		afterSources[0].CorrectSelections != beforeSources[0].CorrectSelections {
+		t.Fatalf("scoreline-derived row inflated source metrics: before=%+v after=%+v", beforeSources[0], afterSources[0])
+	}
+
+	afterPerf, err := store.externalSourcePerformance(ctx, ExternalPredictionFilters{Source: "soccervital"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beforeDoc, afterDoc struct {
+		Cohorts []map[string]any `json:"cohorts"`
+	}
+	if err := json.Unmarshal(beforePerf, &beforeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(afterPerf, &afterDoc); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(beforeDoc.Cohorts) != fmt.Sprint(afterDoc.Cohorts) {
+		t.Fatalf("scoreline-derived row inflated performance cohorts: before=%v after=%v", beforeDoc.Cohorts, afterDoc.Cohorts)
+	}
+}

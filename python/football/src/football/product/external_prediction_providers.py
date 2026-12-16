@@ -10,6 +10,11 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from urllib.parse import urljoin, urlsplit
 
+from football.markets.scoreline_derivation import PROVENANCE_PROVIDER_NATIVE
+from football.product.external_prediction_derivation import (
+    materialize_scoreline_derived_predictions,
+    parse_correct_score_selection,
+)
 from football.product.external_prediction_sources import (
     Element,
     ParserBrokenError,
@@ -410,32 +415,47 @@ def _predictz_row_predictions(
         _rejected_row(rejected, "unmapped 1x2 outcome")
         return []
 
-    return [
-        ImportedPrediction(
-            source_page=one_x_two.source_page,
-            prediction_date=one_x_two.prediction_date,
-            original_date_text=one_x_two.original_date_text,
-            competition=one_x_two.competition,
-            home_team=one_x_two.home_team,
-            away_team=one_x_two.away_team,
-            market=one_x_two.market,
-            selection=one_x_two.selection,
-            fixture_reference_url=ref_url,
-            original_selection=tip_text,
-        ),
-        ImportedPrediction(
-            source_page=source_page,
-            prediction_date=prediction_date,
-            original_date_text=original_date_text,
-            competition=competition,
-            home_team=home_team,
-            away_team=away_team,
-            market="CORRECT_SCORE",
-            selection=f"SCORE_{home_goals}_{away_goals}",
-            fixture_reference_url=ref_url,
-            original_selection=tip_text,
-        ),
-    ]
+    score_text = f"{home_goals}-{away_goals}"
+    one_x_two_row = ImportedPrediction(
+        source_page=one_x_two.source_page,
+        prediction_date=one_x_two.prediction_date,
+        original_date_text=one_x_two.original_date_text,
+        competition=one_x_two.competition,
+        home_team=one_x_two.home_team,
+        away_team=one_x_two.away_team,
+        market=one_x_two.market,
+        selection=one_x_two.selection,
+        fixture_reference_url=ref_url,
+        original_selection=tip_text,
+        provider_metadata={
+            "provenance": PROVENANCE_PROVIDER_NATIVE,
+            "predicted_scoreline": score_text,
+        },
+    )
+    cs_row = ImportedPrediction(
+        source_page=source_page,
+        prediction_date=prediction_date,
+        original_date_text=original_date_text,
+        competition=competition,
+        home_team=home_team,
+        away_team=away_team,
+        market="CORRECT_SCORE",
+        selection=f"SCORE_{home_goals}_{away_goals}",
+        fixture_reference_url=ref_url,
+        original_selection=tip_text,
+        provider_metadata={
+            "provenance": PROVENANCE_PROVIDER_NATIVE,
+            "predicted_scoreline": score_text,
+        },
+    )
+    updated_cs, derived_rows = materialize_scoreline_derived_predictions(
+        cs_row,
+        home_goals,
+        away_goals,
+        provider_name="predictz",
+        existing_native=(one_x_two_row,),
+    )
+    return [one_x_two_row, updated_cs, *derived_rows]
 
 
 def _predictz_teams(row: Element, link_text: str) -> tuple[str, str]:
@@ -726,20 +746,80 @@ def _parse_btfstats_fixture(
         )
         if parsed is not None:
             rows.append(parsed)
-    if not any(row.market == "CORRECT_SCORE" for row in rows):
-        scenario = _parse_btfstats_scenario(
-            fixture=fixture,
-            competition=competition,
-            home=home,
-            away=away,
-            prediction_date=prediction_date,
-            original_date_text=original_date_text,
-            source_page=source_page,
-            rejected=rejected,
-        )
-        if scenario is not None:
-            rows.append(scenario)
+    _append_btfstats_scoreline_and_derived(
+        rows=rows,
+        fixture=fixture,
+        competition=competition,
+        home=home,
+        away=away,
+        prediction_date=prediction_date,
+        original_date_text=original_date_text,
+        source_page=source_page,
+        rejected=rejected,
+    )
     return rows
+
+
+def _append_btfstats_scoreline_and_derived(
+    *,
+    rows: list[ImportedPrediction],
+    fixture: dict[str, object],
+    competition: str,
+    home: str,
+    away: str,
+    prediction_date: date,
+    original_date_text: str,
+    source_page: str,
+    rejected: Counter[str],
+) -> None:
+    preserved_keys = ("provider_league_id", "provider_home_id", "provider_away_id")
+    native_cs_index = next(
+        (idx for idx, row in enumerate(rows) if row.market == "CORRECT_SCORE"),
+        None,
+    )
+    if native_cs_index is not None:
+        native_cs = rows[native_cs_index]
+        parsed_score = parse_correct_score_selection(native_cs.selection)
+        if parsed_score is None:
+            return
+        updated_cs, derived_rows = materialize_scoreline_derived_predictions(
+            native_cs,
+            parsed_score[0],
+            parsed_score[1],
+            provider_name="btfstats",
+            existing_native=rows,
+            preserved_metadata_keys=preserved_keys,
+        )
+        rows[native_cs_index] = updated_cs
+        rows.extend(derived_rows)
+        return
+
+    scenario = _parse_btfstats_scenario(
+        fixture=fixture,
+        competition=competition,
+        home=home,
+        away=away,
+        prediction_date=prediction_date,
+        original_date_text=original_date_text,
+        source_page=source_page,
+        rejected=rejected,
+    )
+    if scenario is None:
+        return
+    parsed_score = parse_correct_score_selection(scenario.selection)
+    if parsed_score is None:
+        rows.append(scenario)
+        return
+    updated_cs, derived_rows = materialize_scoreline_derived_predictions(
+        scenario,
+        parsed_score[0],
+        parsed_score[1],
+        provider_name="btfstats",
+        existing_native=rows,
+        preserved_metadata_keys=preserved_keys,
+    )
+    rows.append(updated_cs)
+    rows.extend(derived_rows)
 
 
 def _parse_btfstats_scenario(
@@ -792,6 +872,7 @@ def _parse_btfstats_scenario(
     rule_raw = card.get("rule")
     scenario_rule = rule_raw.strip() if isinstance(rule_raw, str) and rule_raw.strip() else None
     raw_meta: dict[str, object] = {
+        "provenance": PROVENANCE_PROVIDER_NATIVE,
         "prediction_kind": "scenario",
         "scenario_score": score_text,
         "scenario_prob_pct": _btfstats_non_negative_float(card.get("scp")),
@@ -863,6 +944,7 @@ def _parse_btfstats_tip(
         bookmaker_raw.strip() if isinstance(bookmaker_raw, str) and bookmaker_raw.strip() else None
     )
     raw_meta = {
+        "provenance": PROVENANCE_PROVIDER_NATIVE,
         "tier": tip.get("tier"),
         "free": tip.get("free"),
         "vip": tip.get("vip"),

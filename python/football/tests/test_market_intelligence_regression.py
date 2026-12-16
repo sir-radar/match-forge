@@ -347,7 +347,21 @@ def test_soccervital_and_predictz_cross_provider_and_unmapped_retention() -> Non
     </div>
     """
     pz_rows = parse_predictz(pz_html, TARGET_DATE, "https://www.predictz.com/predictions/")
-    assert [(r.market, r.selection) for r in pz_rows] == [
+    native_pz = [
+        (r.market, r.selection)
+        for r in pz_rows
+        if (r.provider_metadata or {}).get("provenance") == "PROVIDER_NATIVE"
+    ]
+    assert native_pz == [
         ("RESULT_1X2", "HOME_WIN"),
         ("CORRECT_SCORE", "SCORE_2_1"),
     ]
+    derived_pz = {
+        (r.market, r.selection)
+        for r in pz_rows
+        if (r.provider_metadata or {}).get("provenance") == "SCORELINE_DERIVED"
+    }
+    assert ("TOTAL_GOALS", "TOTAL_OVER_2_5") in derived_pz
+    assert ("BTTS", "BTTS_YES") in derived_pz
+    assert ("TOTAL_GOALS", "TOTAL_UNDER_3_5") in derived_pz
+    assert len([r for r in pz_rows if r.market == "RESULT_1X2"]) == 1

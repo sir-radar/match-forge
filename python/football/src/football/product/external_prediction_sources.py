@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
 from football.markets.interpreter import interpret_market
+from football.markets.scoreline_derivation import PROVENANCE_SCORELINE_DERIVED, market_slot
 from football.product.external_predictions import (
     ImportedPrediction,
     provider_fixture_reference,
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
 FetchPage = Callable[[str], str]
 Parser = Callable[[str, date, str, Counter[str]], tuple[ImportedPrediction, ...]]
-PredictionKey = tuple[date, str, str, str, str, str]
+PredictionKey = tuple[date, str, str, str, str, str, str]
 
 
 class ParserBrokenError(ValueError):
@@ -138,18 +139,36 @@ class PredictionGroups:
             row.home_team,
             row.away_team,
             row.market,
+            market_slot(row.market, row.selection),
             reference,
         )
         previous = self.rows.get(key)
+        row_derived = _is_derived(row)
         if previous is None:
             self.rows[key] = row
         elif previous.selection != row.selection:
-            self.conflicted.add(key)
+            prev_derived = _is_derived(previous)
+            if prev_derived != row_derived:
+                # Native provider picks always take precedence over scoreline-derived
+                # selections and must never quarantine unrelated fixture markets.
+                if prev_derived:
+                    self.rows[key] = row
+            else:
+                self.conflicted.add(key)
         else:
+            if _is_derived(previous) and not row_derived:
+                self.rows[key] = row
             self.duplicates += 1
 
     def accepted(self) -> tuple[ImportedPrediction, ...]:
         return tuple(row for key, row in self.rows.items() if key not in self.conflicted)
+
+
+def _is_derived(row: ImportedPrediction) -> bool:
+    return (
+        isinstance(row.provider_metadata, dict)
+        and row.provider_metadata.get("provenance") == PROVENANCE_SCORELINE_DERIVED
+    )
 
 
 @dataclass(frozen=True, slots=True)

@@ -673,8 +673,12 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
     (full,) = collect_sources(
         TARGET_DATE, requested_source="predictz", fetcher=fetch_ok, today=TARGET_DATE
     )
-    assert (full.status, full.date_verified, len(full.rows)) == ("ENABLED", True, 4)
-    assert [(r.competition, r.market, r.selection) for r in full.rows] == [
+    full_native = [
+        r for r in full.rows if (r.provider_metadata or {}).get("provenance") == "PROVIDER_NATIVE"
+    ]
+    assert (full.status, full.date_verified, len(full_native)) == ("ENABLED", True, 4)
+    assert len(full.rows) > 4
+    assert [(r.competition, r.market, r.selection) for r in full_native] == [
         ("Premier League", "RESULT_1X2", "HOME_WIN"),
         ("Premier League", "CORRECT_SCORE", "SCORE_2_0"),
         ("Championship", "RESULT_1X2", "DRAW"),
@@ -688,7 +692,13 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
     (partial,) = collect_sources(
         TARGET_DATE, requested_source="predictz", fetcher=fetch_stale, today=TARGET_DATE
     )
-    assert (partial.status, partial.date_verified, len(partial.rows)) == ("PARTIAL", True, 2)
+    partial_native = [
+        r
+        for r in partial.rows
+        if (r.provider_metadata or {}).get("provenance") == "PROVIDER_NATIVE"
+    ]
+    assert (partial.status, partial.date_verified, len(partial_native)) == ("PARTIAL", True, 2)
+    assert len(partial.rows) > 2
 
     match_html = (
         '<script type="application/ld+json">'

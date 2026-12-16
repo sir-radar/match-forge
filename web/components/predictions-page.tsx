@@ -440,7 +440,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
           <input aria-label="Continent" className={control} placeholder="All continents" value={filters.continent} onChange={(event) => onFilterChange("continent", event.target.value)} />
           <input aria-label="Country" className={control} placeholder="All countries" value={filters.country} onChange={(event) => onFilterChange("country", event.target.value)} />
           <input aria-label="Competition" className={control} placeholder="All competitions" value={filters.competition} onChange={(event) => onFilterChange("competition", event.target.value)} />
-          <select aria-label="Market" className={control} value={filters.market} onChange={(event) => onFilterChange("market", event.target.value)}><option value="">All Markets</option><option value="RESULT_1X2">1X2 Match Result</option><option value="DOUBLE_CHANCE">Double Chance</option><option value="DRAW_NO_BET">Draw No Bet</option><option value="TOTAL_GOALS">Total Goals O/U</option><option value="BTTS">Both Teams To Score</option><option value="CORRECT_SCORE">Correct Score</option><option value="WIN_EITHER_HALF">Win Either Half</option><option value="WIN_BOTH_HALVES">Win Both Halves</option><option value="HT_FT">Half-Time / Full-Time</option><option value="FIRST_HALF_RESULT">First-Half Result</option><option value="SECOND_HALF_RESULT">Second-Half Result</option><option value="ASIAN_GOAL_HANDICAP">Asian Handicap</option><option value="EUROPEAN_GOAL_HANDICAP">European Handicap</option><option value="CORNERS_TOTAL">Total Corners</option><option value="CARDS_TOTAL">Total Cards</option><option value="YELLOW_CARDS">Yellow Cards</option><option value="RED_CARDS">Red Cards</option><option value="CLEAN_SHEET">Clean Sheet</option><option value="WIN_TO_NIL">Win to Nil</option><option value="RESULT_BTTS">Result & BTTS</option><option value="RESULT_GOALS">Result & Total Goals</option><option value="UNMAPPED">Unmapped Provider Market</option></select>
+          <select aria-label="Market" className={control} value={filters.market} onChange={(event) => onFilterChange("market", event.target.value)}><option value="">All Markets</option><option value="RESULT_1X2">1X2 Match Result</option><option value="DOUBLE_CHANCE">Double Chance</option><option value="DRAW_NO_BET">Draw No Bet</option><option value="TOTAL_GOALS">Total Goals O/U</option><option value="TEAM_GOALS">Team Goals O/U</option><option value="BTTS">Both Teams To Score</option><option value="TEAM_TO_SCORE">Team to Score</option><option value="CORRECT_SCORE">Correct Score</option><option value="ODD_EVEN_GOALS">Odd/Even Goals</option><option value="EXACT_TOTAL_GOALS">Exact Total Goals</option><option value="GOAL_RANGE">Goal Range</option><option value="WINNING_MARGIN">Winning Margin</option><option value="WIN_EITHER_HALF">Win Either Half</option><option value="WIN_BOTH_HALVES">Win Both Halves</option><option value="HT_FT">Half-Time / Full-Time</option><option value="FIRST_HALF_RESULT">First-Half Result</option><option value="SECOND_HALF_RESULT">Second-Half Result</option><option value="ASIAN_GOAL_HANDICAP">Asian Handicap</option><option value="EUROPEAN_GOAL_HANDICAP">European Handicap</option><option value="CORNERS_TOTAL">Total Corners</option><option value="CARDS_TOTAL">Total Cards</option><option value="YELLOW_CARDS">Yellow Cards</option><option value="RED_CARDS">Red Cards</option><option value="CLEAN_SHEET">Clean Sheet</option><option value="WIN_TO_NIL">Win to Nil</option><option value="RESULT_BTTS">Result & BTTS</option><option value="RESULT_GOALS">Result & Total Goals</option><option value="DOUBLE_CHANCE_BTTS">Double Chance & BTTS</option><option value="DOUBLE_CHANCE_GOALS">Double Chance & Total Goals</option><option value="GOALS_BTTS">Total Goals & BTTS</option><option value="UNMAPPED">Unmapped Provider Market</option></select>
           <select aria-label="Agreement" className={control} value={filters.agreement} onChange={(event) => onFilterChange("agreement", event.target.value)}><option value="">All Statuses</option><option value="AGREES">Agrees</option><option value="WEAK_SUPPORT">Weak support</option><option value="DISAGREES">Disagrees</option><option value="UNABLE_TO_EVALUATE">Unable to evaluate</option></select>
           <div className="col-span-2 flex items-center gap-1 sm:col-span-1">
             <button type="button" aria-label="Reset filters" onClick={onReset} className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-sm bg-mf-high px-2 text-mf-10 text-mf-muted hover:bg-mf-bright ${mono}`}><span aria-hidden="true">↻</span> Reset</button>
@@ -547,6 +547,14 @@ function Results({ predictions }: { predictions: Predictions }) {
                   )}
                   {typeof item.provider_metadata?.tier === "string" && (
                     <span className="ml-1.5 rounded-sm border border-mf-high bg-mf-low px-1 py-0.5 text-mf-9 uppercase text-mf-muted">{item.provider_metadata.tier}</span>
+                  )}
+                  {item.provider_metadata?.provenance === "SCORELINE_DERIVED" && (
+                    <span
+                      className="ml-1.5 rounded-sm border border-mf-bright bg-mf-high px-1 py-0.5 text-mf-9 uppercase text-mf-muted"
+                      title={typeof item.provider_metadata?.predicted_scoreline === "string" ? `Derived from Correct Score ${item.provider_metadata.predicted_scoreline}` : "Derived from Correct Score"}
+                    >
+                      Derived
+                    </span>
                   )}</TD>
                 <TD className="text-center"><span title={item.result_score_basis ? `Score basis: ${item.result_score_basis}` : undefined}>{item.actual_home_score === null ? "—" : `${item.actual_home_score}–${item.actual_away_score}`}</span></TD>
                 <TD className="text-center"><SettlementBadge state={item.settlement_state} title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined} />
@@ -566,6 +574,15 @@ function Results({ predictions }: { predictions: Predictions }) {
                       {item.source_published_at && <span><strong className="text-mf-outline">Published:</strong> {collected(item.source_published_at)}</span>}
                       {item.source_odds !== null && item.source_odds !== undefined && <span><strong className="text-mf-outline">Provider odds:</strong> {item.source_odds.toFixed(2)}{item.source_bookmaker ? ` (${item.source_bookmaker})` : ""}</span>}
                       {typeof item.provider_metadata?.rationale === "string" && <span><strong className="text-mf-outline">Rationale:</strong> {item.provider_metadata.rationale}</span>}
+                      {item.provider_metadata?.provenance === "SCORELINE_DERIVED" && (
+                        <span>
+                          <strong className="text-mf-outline">Provenance:</strong> Scoreline-derived
+                          {typeof item.provider_metadata?.predicted_scoreline === "string" ? ` (from ${item.provider_metadata.predicted_scoreline})` : ""}
+                        </span>
+                      )}
+                      {Array.isArray(item.provider_metadata?.derived_conflicts) && item.provider_metadata.derived_conflicts.length > 0 && (
+                        <span><strong className="text-mf-outline">Native conflicts preserved:</strong> {item.provider_metadata.derived_conflicts.length}</span>
+                      )}
                       {item.comparison_reason && <span><strong className="text-mf-outline">Comparison note:</strong> {item.comparison_reason.replaceAll("_", " ")}</span>}
                     </div>
                   </td>
@@ -682,8 +699,14 @@ function market(value: string) {
     DOUBLE_CHANCE: "Double Chance",
     DRAW_NO_BET: "Draw No Bet",
     TOTAL_GOALS: "Total Goals O/U",
+    TEAM_GOALS: "Team Goals O/U",
     BTTS: "Both Teams to Score",
+    TEAM_TO_SCORE: "Team to Score",
     CORRECT_SCORE: "Correct Score",
+    ODD_EVEN_GOALS: "Odd/Even Goals",
+    EXACT_TOTAL_GOALS: "Exact Total Goals",
+    GOAL_RANGE: "Goal Range",
+    WINNING_MARGIN: "Winning Margin",
     WIN_EITHER_HALF: "Win Either Half",
     WIN_BOTH_HALVES: "Win Both Halves",
     HT_FT: "Half-Time / Full-Time",
@@ -699,6 +722,9 @@ function market(value: string) {
     WIN_TO_NIL: "Win to Nil",
     RESULT_BTTS: "Result & BTTS",
     RESULT_GOALS: "Result & Total Goals",
+    DOUBLE_CHANCE_BTTS: "Double Chance & BTTS",
+    DOUBLE_CHANCE_GOALS: "Double Chance & Total Goals",
+    GOALS_BTTS: "Total Goals & BTTS",
     UNMAPPED: "Unmapped Provider Market",
   } as Record<string, string>)[value] ?? status(value);
 }

@@ -52,7 +52,7 @@ func (store *PostgresProductStore) externalSourcePerformance(ctx context.Context
 				AND ep.market<>'UNMAPPED' AND result.evidence->>'blocker' IS DISTINCT FROM 'UNSUPPORTED_MARKET',false) AS eligible,
 			COALESCE(result.evidence->>'evaluation'='RETROSPECTIVE'
 				OR ep.collected_at>=pf.kickoff_at OR ep.revision_started_at>=pf.kickoff_at,false) AS retrospective
-		` + query + `
+		` + query + ` AND ` + externalNativeOnlySQL + `
 	), buckets AS (
 		SELECT *,date_trunc($` + strconv.Itoa(len(args)) + `,prediction_date::timestamp)::date AS bucket FROM evidence
 	), metrics AS (

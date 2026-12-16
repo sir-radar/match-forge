@@ -522,12 +522,34 @@ _SELECTIONS = {
 }
 
 
-def selection_agreement(
+def _lookup_total_goals_probability(selection: str, values: Mapping[str, float]) -> float | None:
+    direct = values.get(selection.lower())
+    if direct is not None:
+        return direct
+    if selection.startswith("TOTAL_OVER_"):
+        opposite = values.get(f"total_under_{selection.removeprefix('TOTAL_OVER_').lower()}")
+        return None if opposite is None else 1.0 - opposite
+    if selection.startswith("TOTAL_UNDER_"):
+        opposite = values.get(f"total_over_{selection.removeprefix('TOTAL_UNDER_').lower()}")
+        return None if opposite is None else 1.0 - opposite
+    return None
+
+
+_CLEAN_SHEET_MAP: dict[tuple[str, str], tuple[str, bool]] = {
+    ("CLEAN_SHEET", "HOME_YES"): ("home_clean_sheet", False),
+    ("CLEAN_SHEET", "HOME_NO"): ("home_clean_sheet", True),
+    ("CLEAN_SHEET", "AWAY_YES"): ("away_clean_sheet", False),
+    ("CLEAN_SHEET", "AWAY_NO"): ("away_clean_sheet", True),
+    ("TEAM_TO_SCORE", "HOME_YES"): ("away_clean_sheet", True),
+    ("TEAM_TO_SCORE", "HOME_NO"): ("away_clean_sheet", False),
+    ("TEAM_TO_SCORE", "AWAY_YES"): ("home_clean_sheet", True),
+    ("TEAM_TO_SCORE", "AWAY_NO"): ("home_clean_sheet", False),
+}
+
+
+def _lookup_selection_probability(
     market: str, selection: str, values: Mapping[str, float]
-) -> tuple[float | None, str]:
-    # The public policy permits selection-only lookup even with a legacy market tag.
-    # domain.agreement_for_selection has a different, market-specific contract.
-    selection = selection.strip().upper()
+) -> float | None:
     if selection in ("HOME_OR_DRAW", "DRAW_OR_AWAY", "HOME_OR_AWAY"):
         first, second = (
             ("home", "draw")
@@ -536,11 +558,31 @@ def selection_agreement(
             if selection == "DRAW_OR_AWAY"
             else ("home", "away")
         )
-        probability = (
-            values[first] + values[second] if first in values and second in values else None
-        )
-    else:
-        probability = values.get(_SELECTIONS.get(selection, ""))
+        return values[first] + values[second] if first in values and second in values else None
+    if selection == "BTTS_NO":
+        btts_yes = values.get("btts_yes")
+        return None if btts_yes is None else 1.0 - btts_yes
+    if selection.startswith(("TOTAL_OVER_", "TOTAL_UNDER_")):
+        return _lookup_total_goals_probability(selection, values)
+    if cs_spec := _CLEAN_SHEET_MAP.get((market, selection)):
+        key, invert = cs_spec
+        prob = values.get(key)
+        return None if prob is None else (1.0 - prob if invert else prob)
+    if market == "DRAW_NO_BET" and selection in {"HOME", "AWAY"}:
+        home_p, away_p = values.get("home"), values.get("away")
+        if home_p is None or away_p is None or (home_p + away_p) <= 0:
+            return None
+        return (home_p if selection == "HOME" else away_p) / (home_p + away_p)
+    return values.get(_SELECTIONS.get(selection, ""))
+
+
+def selection_agreement(
+    market: str, selection: str, values: Mapping[str, float]
+) -> tuple[float | None, str]:
+    # The public policy permits selection-only lookup even with a legacy market tag.
+    # domain.agreement_for_selection has a different, market-specific contract.
+    selection = selection.strip().upper()
+    probability = _lookup_selection_probability(market, selection, values)
     if not _valid_probability(probability):
         return None, "UNABLE_TO_EVALUATE"
     assert probability is not None

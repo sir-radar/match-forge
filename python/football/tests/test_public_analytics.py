@@ -204,6 +204,45 @@ def test_invalid_comparison_probabilities_are_explicitly_unavailable(probability
     )
 
 
+def test_selection_agreement_supports_derived_complements_and_clean_sheets() -> None:
+    probs = {
+        "home": 0.55,
+        "draw": 0.25,
+        "away": 0.20,
+        "btts_yes": 0.35,
+        "total_over_1_5": 0.72,
+        "total_over_2_5": 0.44,
+        "total_under_2_5": 0.56,
+        "total_under_3_5": 0.78,
+        "home_clean_sheet": 0.60,
+        "away_clean_sheet": 0.22,
+    }
+    prob_btts_no, agree_btts_no = selection_agreement("BTTS", "BTTS_NO", probs)
+    assert prob_btts_no == pytest.approx(0.65)
+    assert agree_btts_no == "AGREES"
+
+    prob_u15, agree_u15 = selection_agreement("TOTAL_GOALS", "TOTAL_UNDER_1_5", probs)
+    assert prob_u15 == pytest.approx(0.28)
+    assert agree_u15 == "DISAGREES"
+
+    prob_o35, agree_o35 = selection_agreement("TOTAL_GOALS", "TOTAL_OVER_3_5", probs)
+    assert prob_o35 == pytest.approx(0.22)
+    assert agree_o35 == "DISAGREES"
+
+    assert selection_agreement("CLEAN_SHEET", "HOME_YES", probs) == (0.60, "AGREES")
+    prob_cs_no, agree_cs_no = selection_agreement("CLEAN_SHEET", "AWAY_NO", probs)
+    assert prob_cs_no == pytest.approx(0.78)
+    assert agree_cs_no == "AGREES"
+
+    prob_tts, agree_tts = selection_agreement("TEAM_TO_SCORE", "HOME_YES", probs)
+    assert prob_tts == pytest.approx(0.78)
+    assert agree_tts == "AGREES"
+
+    prob_dnb, agree_dnb = selection_agreement("DRAW_NO_BET", "HOME", probs)
+    assert prob_dnb == pytest.approx(0.55 / 0.75)
+    assert agree_dnb == "AGREES"
+
+
 @pytest.mark.parametrize(
     "changes", [{"home": 0.7}, {"draw": None}, {"draw": True}, {"draw": float("nan")}]
 )
