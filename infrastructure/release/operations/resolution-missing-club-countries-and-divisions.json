@@ -11,6 +11,26 @@
       "database": "football",
       "migrations": ["20261216070735"],
       "depends_on": []
+    },
+    {
+      "id": "retry-resolution-recoverable-mappings",
+      "handler": "retry-recoverable-mappings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Refresh curated team and competition aliases, reconsider eligible provider mappings, and re-evaluate external prediction associations after PR #1341 and PR #1342 deploy.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["verify-resolution-missing-club-countries-and-divisions"]
+    },
+    {
+      "id": "settle-resolution-external-predictions",
+      "handler": "settle-external-predictions@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Settle newly matched external predictions after recoverable mapping and alias refresh completes.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["retry-resolution-recoverable-mappings"]
     }
   ]
 }
