@@ -6,7 +6,13 @@ from uuid import UUID, uuid4
 
 import pytest
 from football.product.competition_identity import competition_name_variants, names_agree
+from football.product.competition_identity_aliases import CURATED_COMPETITION_ALIASES
 from football.product.competition_redirects import _cup_beside_league
+from football.product.external_match_investigation import (
+    _candidate_contradictions,
+    _match_api_football_league,
+    build_investigation_detail,
+)
 from football.product.external_match_recovery import (
     _agreed,
     _cases,
@@ -133,3 +139,57 @@ def test_a_cup_is_not_a_copy_of_the_league_it_is_named_after(
     ]
     assert all(_cup_beside_league(a, b, root) is refused for a, b in pairs)
     assert pairs or not refused
+
+
+def test_candidate_contradictions_and_investigation_detail() -> None:
+    clean = {"conflicting_evidence": ["COMPETITION_UNCONFIRMED"], "category_unconfirmed": False}
+    assert _candidate_contradictions(clean) == []
+
+    contradicted = {
+        "conflicting_evidence": ["COMPETITION_CONFLICT", "KICKOFF_MISMATCH"],
+        "category_unconfirmed": True,
+        "orientation": "REVERSED",
+    }
+    assert _candidate_contradictions(contradicted) == [
+        "CATEGORY_UNCONFIRMED",
+        "COMPETITION_CONFLICT",
+        "KICKOFF_MISMATCH",
+        "ORIENTATION_REVERSED",
+    ]
+
+    detail = build_investigation_detail(
+        source=_source(),
+        evidence={"reason": "MULTIPLE_CANDIDATES", "candidates": [{"fixture_id": "f1"}]},
+        providers_consulted=[{"provider": "api_football", "status": "OK"}],
+        contradictions=["COMPETITION_CONFLICT"],
+    )
+    assert detail["candidates_examined"][0]["fixture_id"] == "f1"
+    assert detail["providers_consulted"][0]["provider"] == "api_football"
+    assert detail["contradictions"] == ["COMPETITION_CONFLICT"]
+    assert detail["missing_evidence"] == "MULTIPLE_CANDIDATES"
+
+
+def test_api_football_league_matching_for_range_batching() -> None:
+    rows = [("La Liga", "Spain", "140", date(2026, 8, 1))]
+    req = _source(competition="LaLiga", prediction_date=date(2026, 12, 12))
+    assert _match_api_football_league(req, rows) == (140, 2026)
+
+
+def test_curated_competition_aliases_cover_required_variations() -> None:
+    all_names = {
+        name
+        for item in CURATED_COMPETITION_ALIASES
+        for name in (*item.names, *(n for vals in item.aliases.values() for n in vals))
+    }
+    for expected in (
+        "LaLiga",
+        "La Liga",
+        "FAW Welsh Cup",
+        "Welsh Cup",
+        "Bulgarian Cup",
+        "David Kipiani Cup",
+        "Georgian Cup",
+        "Liga III - Serie 4",
+        "Liga 3 - Seria 4",
+    ):
+        assert expected in all_names

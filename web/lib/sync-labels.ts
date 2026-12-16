@@ -8,7 +8,7 @@ const SYNC_TYPE_LABELS: Record<SyncType, string> = {
   MVP_SYNC: "API-Football fixtures", OPENFOOTBALL: "OpenFootball history", FOOTBALL_DATA_UK: "Football-Data.co.uk history",
   HISTORY_BACKFILL: "Historical backfill", FORECAST_REFRESH: "Forecast refresh", CONTEXT_REPORTS: "Context reports",
   PUBLIC_REPORTS: "Reports and automatic settlement", EXTERNAL_PREDICTIONS: "External prediction collection",
-  EXTERNAL_PREDICTION_SETTLEMENT: "Prediction settlement", ALL_DATA: "Full data sync", FOTMOB_SYNC: "FotMob fixtures and scores",
+  EXTERNAL_PREDICTION_SETTLEMENT: "Prediction settlement", EXTERNAL_MATCH_RECOVERY: "Resolve awaiting fixture reviews", ALL_DATA: "Full data sync", FOTMOB_SYNC: "FotMob fixtures and scores",
   PITCHAPI_SYNC: "PitchAPI fixtures and scores", MANUAL_BACKUP: "Manual backup", STORAGE_LIFECYCLE: "Storage lifecycle",
   RESULT_RECOVERY: "Result recovery", RIVALRY_MAINTENANCE: "Rivalry maintenance", OFFICIAL_SOURCES: "Official sources",
   SOCCERWAY_LIVE: "Soccerway live scores (primary)", SOCCERWAY_BACKFILL: "Soccerway historical backfill",
