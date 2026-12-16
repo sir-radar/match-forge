@@ -583,3 +583,211 @@ def test_btfstats_and_missing_provider_ids_persist_through_retain_predictions(
                    WHERE source_code=%s AND home_team_text=%s""",
                 (code, expected_home),
             ).fetchall() == [(None, None)]
+
+
+def test_btfstats_scenario_persistence_survives_incomplete_fetch_and_merge(
+    source_database_url,
+):
+    from collections import Counter
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from psycopg.types.json import Jsonb
+
+    from football.product.external_prediction_providers import btfstats_page_url, parse_btfstats
+    from football.product.external_prediction_recovery import refresh_prediction_binding
+    from football.product.external_predictions import retain_predictions
+
+    target_day = date(2026, 12, 16)
+    observed_at = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    later_at = datetime(2026, 12, 16, 13, 0, tzinfo=UTC)
+    url = btfstats_page_url(target_day, target_day)
+    payload = json.dumps(
+        {
+            "date": "2026-12-16",
+            "timezone": "UTC",
+            "fixtures": [
+                {
+                    "id": 2932032,
+                    "ts": 1797433200,
+                    "country": "Egypt",
+                    "league": "Premier League",
+                    "home": "Al Mokawloon Al Arab",
+                    "away": "Modern Sport Fc",
+                    "g5": [2.2, 2.2, 3.0, 2.2],
+                    "card": {"sc": [1, 0], "scp": 13, "rule": "few", "xh": 1.19, "xa": 1.0},
+                    "tips": [],
+                },
+                {
+                    "id": 9999999,
+                    "ts": 1797433200,
+                    "country": "Egypt",
+                    "league": "Premier League",
+                    "home": "Unknown Home",
+                    "away": "Unknown Away",
+                    "card": {"sc": [2, 1]},
+                    "tips": [],
+                },
+            ],
+        }
+    )
+    rows = parse_btfstats(payload, target_day, url, Counter())
+    assert len(rows) == 2
+
+    with psycopg.connect(source_database_url) as conn:
+        first_pub = retain_predictions(
+            conn,
+            rows,
+            source_code="btfstats",
+            collected_at=observed_at,
+            commit=True,
+            date_validated=True,
+        )
+        assert first_pub.inserted == 2
+        assert first_pub.persistence_failures == 0
+
+        # Incomplete subsequent fetch (e.g., little-data/empty payload) leaves stored rows intact.
+        incomplete_rows = parse_btfstats(
+            json.dumps({"date": "2026-12-16", "timezone": "UTC", "fixtures": []}),
+            target_day,
+            url,
+            Counter(),
+        )
+        assert incomplete_rows == []
+        empty_pub = retain_predictions(
+            conn,
+            incomplete_rows,
+            source_code="btfstats",
+            collected_at=later_at,
+            commit=True,
+            date_validated=True,
+        )
+        assert empty_pub.inserted == 0
+        assert (
+            conn.execute(
+                """SELECT count(*) FROM football.external_predictions
+                   WHERE source_code='btfstats' AND market='CORRECT_SCORE'"""
+            ).fetchone()[0]
+            == 2
+        )
+
+        # Unmapped native IDs remain UNMATCHED rather than bypassing identity resolution.
+        stored = conn.execute(
+            """SELECT prediction_id, selection, match_status, provider_metadata
+               FROM football.external_predictions
+               WHERE source_code='btfstats' AND provider_fixture_id='2932032'"""
+        ).fetchone()
+        assert stored is not None
+        prediction_id, selection, match_status, metadata = stored
+        assert selection == "SCORE_1_0"
+        assert match_status == "UNMATCHED"
+        assert metadata["avg_goals"]["home_last5"] == 2.2
+
+        # Verified mapping + DUPLICATE_RESOLVED fixture merge keeps prediction bound to representative.
+        comp_id = conn.execute(
+            "INSERT INTO football.competitions DEFAULT VALUES RETURNING id"
+        ).fetchone()[0]
+        conn.execute(
+            """INSERT INTO football.product_competitions
+               (competition_id, name, country, continent, competition_type, season_label,
+                availability_status, source_roles, updated_at)
+               VALUES (%s, 'Premier League', 'Egypt', 'Africa', 'LEAGUE', '2026/27',
+                       'NOT_ENOUGH_HISTORY', '{}'::jsonb, clock_timestamp())""",
+            (comp_id,),
+        )
+        season_id = conn.execute(
+            "INSERT INTO football.seasons (competition_id) VALUES (%s) RETURNING id",
+            (comp_id,),
+        ).fetchone()[0]
+        home_id = conn.execute("INSERT INTO football.teams DEFAULT VALUES RETURNING id").fetchone()[
+            0
+        ]
+        conn.execute(
+            "INSERT INTO football.product_teams (team_id, name, country, updated_at) "
+            "VALUES (%s, 'Al Mokawloon Al Arab', 'Egypt', clock_timestamp())",
+            (home_id,),
+        )
+        away_id = conn.execute("INSERT INTO football.teams DEFAULT VALUES RETURNING id").fetchone()[
+            0
+        ]
+        conn.execute(
+            "INSERT INTO football.product_teams (team_id, name, country, updated_at) "
+            "VALUES (%s, 'Modern Sport Fc', 'Egypt', clock_timestamp())",
+            (away_id,),
+        )
+        kickoff = datetime.fromtimestamp(1797433200, tz=UTC)
+        member_fixture = conn.execute(
+            "INSERT INTO football.matches (competition_id, season_id) VALUES (%s, %s) RETURNING id",
+            (comp_id, season_id),
+        ).fetchone()[0]
+        conn.execute(
+            """INSERT INTO football.product_fixtures
+               (fixture_id, competition_id, home_team_id, away_team_id,
+                kickoff_at, status, forecast_availability, identity_status, updated_at)
+               VALUES (%s, %s, %s, %s, %s, 'SCHEDULED', 'FORECAST_AVAILABLE', 'VERIFIED', clock_timestamp())""",
+            (member_fixture, comp_id, home_id, away_id, kickoff),
+        )
+        rep_fixture = conn.execute(
+            "INSERT INTO football.matches (competition_id, season_id) VALUES (%s, %s) RETURNING id",
+            (comp_id, season_id),
+        ).fetchone()[0]
+        conn.execute(
+            """INSERT INTO football.product_fixtures
+               (fixture_id, competition_id, home_team_id, away_team_id,
+                kickoff_at, status, forecast_availability, identity_status, updated_at)
+               VALUES (%s, %s, %s, %s, %s, 'SCHEDULED', 'FORECAST_AVAILABLE', 'VERIFIED', clock_timestamp())""",
+            (rep_fixture, comp_id, home_id, away_id, kickoff),
+        )
+        provider_id = conn.execute(
+            """INSERT INTO football.providers (id, code, name, source_type)
+               VALUES (uuidv7(), 'btfstats', 'BTFStats', 'http_api')
+               ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name
+               RETURNING id"""
+        ).fetchone()[0]
+        snapshot_id = conn.execute(
+            """INSERT INTO football.source_snapshots
+               (provider_id, source_identity, source_revision, acquired_at,
+                manifest_path, manifest_sha256, status)
+               VALUES (%s, 'btfstats-test', 'v1', %s, 'test.json', %s, 'validated')
+               RETURNING id""",
+            (provider_id, observed_at, uuid4().hex * 2),
+        ).fetchone()[0]
+        conn.execute(
+            """INSERT INTO football.match_provider_mappings
+               (id, match_id, provider_id, provider_match_id, valid_from, valid_to,
+                first_seen_at, last_seen_at, mapping_method, mapping_confidence,
+                source_snapshot_id)
+               VALUES (uuidv7(), %s, %s, '2932032', %s, NULL, %s, %s, 'deterministic', 1, %s)""",
+            (member_fixture, provider_id, kickoff, observed_at, observed_at, snapshot_id),
+        )
+        conn.execute(
+            """INSERT INTO football.fixture_identity_resolutions
+               (canonical_real_fixture_id, member_fixture_id, representative_fixture_id,
+                resolution_status, resolution_reason, evidence_json, evidence_sha256,
+                resolution_version, created_at)
+               VALUES (%s, %s, %s, 'DUPLICATE_RESOLVED', 'Merged duplicate fixture',
+                       %s, %s, 'test', %s)""",
+            (
+                rep_fixture,
+                member_fixture,
+                rep_fixture,
+                Jsonb({"reason": "test merge"}),
+                uuid4().hex * 2,
+                observed_at,
+            ),
+        )
+        refresh_prediction_binding(conn, prediction_id)
+        conn.commit()
+
+        bound = conn.execute(
+            """SELECT binding.fixture_id, binding.match_status,
+                      binding.evidence->>'effective_fixture_id'
+               FROM football.external_prediction_bindings binding
+               WHERE binding.prediction_id=%s
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.external_prediction_bindings succ
+                     WHERE succ.previous_binding_id=binding.binding_id
+                 )""",
+            (prediction_id,),
+        ).fetchone()
+        assert bound == (member_fixture, "MATCHED", str(rep_fixture))

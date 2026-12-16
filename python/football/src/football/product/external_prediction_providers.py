@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
 from dataclasses import replace
@@ -512,6 +513,22 @@ _BTFSTATS_BTTS_SELECTIONS = {
     "GG": "BTTS Yes",
     "NG": "BTTS No",
 }
+_BTFSTATS_SCORELINE_RE = re.compile(r"^\s*(\d+)\s*[-–:]\s*(\d+)\s*$")
+_BTFSTATS_AVG_GOAL_KEYS = (
+    "home_last5",
+    "away_last5",
+    "home_venue_last5",
+    "away_venue_last5",
+)
+_BTFSTATS_CARD_PROB_KEYS = (
+    ("p1", "home_win_pct"),
+    ("px", "draw_pct"),
+    ("p2", "away_win_pct"),
+    ("o15", "over_1_5_pct"),
+    ("o25", "over_2_5_pct"),
+    ("o35", "over_3_5_pct"),
+    ("bts", "btts_pct"),
+)
 
 
 def btfstats_page_url(target: date, _today: date) -> str:
@@ -533,7 +550,90 @@ def _btfstats_positive_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     parsed = float(value)
-    return parsed if parsed > 0 else None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
+
+
+def _btfstats_non_negative_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    parsed = float(value)
+    return parsed if math.isfinite(parsed) and parsed >= 0 else None
+
+
+def _btfstats_non_negative_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _btfstats_scoreline(value: object) -> tuple[int, int] | None:
+    if isinstance(value, list | tuple) and len(value) == 2:
+        h = _btfstats_non_negative_int(value[0])
+        a = _btfstats_non_negative_int(value[1])
+        return (h, a) if h is not None and a is not None else None
+    if isinstance(value, dict):
+        h = _btfstats_non_negative_int(value.get("home"))
+        a = _btfstats_non_negative_int(value.get("away"))
+        return (h, a) if h is not None and a is not None else None
+    if isinstance(value, str):
+        match = _BTFSTATS_SCORELINE_RE.fullmatch(value)
+        return (int(match[1]), int(match[2])) if match else None
+    return None
+
+
+def _btfstats_avg_goals(value: object) -> dict[str, float] | None:
+    if not isinstance(value, list):
+        return None
+    parsed: dict[str, float] = {}
+    for key, raw in zip(_BTFSTATS_AVG_GOAL_KEYS, value, strict=False):
+        num = _btfstats_non_negative_float(raw)
+        if num is not None:
+            parsed[key] = num
+    return parsed or None
+
+
+def _btfstats_expected_goals(card: dict[str, object], proj: object) -> dict[str, float] | None:
+    xh = _btfstats_non_negative_float(card.get("xh"))
+    xa = _btfstats_non_negative_float(card.get("xa"))
+    if (xh is None or xa is None) and isinstance(proj, dict):
+        xh = xh if xh is not None else _btfstats_non_negative_float(proj.get("xh"))
+        xa = xa if xa is not None else _btfstats_non_negative_float(proj.get("xa"))
+    if xh is None or xa is None:
+        return None
+    return {"home": xh, "away": xa}
+
+
+def _btfstats_card_probabilities(card: dict[str, object]) -> dict[str, float] | None:
+    probs: dict[str, float] = {}
+    for src_key, dst_key in _BTFSTATS_CARD_PROB_KEYS:
+        num = _btfstats_non_negative_float(card.get(src_key))
+        if num is not None:
+            probs[dst_key] = num
+    return probs or None
+
+
+def _btfstats_venue_scenario(cardv: object) -> dict[str, object] | None:
+    if not isinstance(cardv, dict):
+        return None
+    score = _btfstats_scoreline(cardv.get("sc"))
+    if score is None:
+        return None
+    summary: dict[str, object] = {"score": f"{score[0]}-{score[1]}"}
+    if (prob := _btfstats_non_negative_float(cardv.get("scp"))) is not None:
+        summary["prob_pct"] = prob
+    rule = cardv.get("rule")
+    if isinstance(rule, str) and rule.strip():
+        summary["rule"] = rule.strip()
+    if (xg := _btfstats_expected_goals(cardv, None)) is not None:
+        summary["expected_goals"] = xg
+    return summary
+
+
+def _btfstats_provider_fixture_id(fixture: dict[str, object]) -> str | None:
+    raw_id = fixture.get("id")
+    if raw_id is None or isinstance(raw_id, bool):
+        return None
+    return str(raw_id).strip() or None
 
 
 def _btfstats_selection_input(raw_sel: str, period: str) -> tuple[str, str]:
@@ -590,11 +690,15 @@ def _parse_btfstats_fixture(
     if not isinstance(fixture, dict):
         _rejected_row(rejected, "invalid_fixture")
         return []
-    tips = fixture.get("tips")
-    if not tips:
-        return []
-    if not isinstance(tips, list):
-        _rejected_row(rejected, "invalid_tips")
+    raw_tips = fixture.get("tips")
+    tips: list[object] = []
+    if raw_tips is not None:
+        if not isinstance(raw_tips, list):
+            _rejected_row(rejected, "invalid_tips")
+        else:
+            tips = raw_tips
+    has_card = fixture.get("card") is not None and fixture.get("little") is not True
+    if not tips and not has_card:
         return []
 
     home = str(fixture.get("home") or "").strip()
@@ -622,7 +726,94 @@ def _parse_btfstats_fixture(
         )
         if parsed is not None:
             rows.append(parsed)
+    if not any(row.market == "CORRECT_SCORE" for row in rows):
+        scenario = _parse_btfstats_scenario(
+            fixture=fixture,
+            competition=competition,
+            home=home,
+            away=away,
+            prediction_date=prediction_date,
+            original_date_text=original_date_text,
+            source_page=source_page,
+            rejected=rejected,
+        )
+        if scenario is not None:
+            rows.append(scenario)
     return rows
+
+
+def _parse_btfstats_scenario(
+    *,
+    fixture: dict[str, object],
+    competition: str,
+    home: str,
+    away: str,
+    prediction_date: date,
+    original_date_text: str,
+    source_page: str,
+    rejected: Counter[str],
+) -> ImportedPrediction | None:
+    if fixture.get("little") is True:
+        return None
+    card = fixture.get("card")
+    if card is None:
+        return None
+    if not isinstance(card, dict):
+        _rejected_row(rejected, "invalid_card")
+        return None
+    raw_sc = card.get("sc")
+    if raw_sc is None:
+        return None
+    score = _btfstats_scoreline(raw_sc)
+    if score is None:
+        _rejected_row(rejected, "invalid_scenario")
+        return None
+
+    home_goals, away_goals = score
+    score_text = f"{home_goals}-{away_goals}"
+    mapped = _mapped_prediction(
+        source_page=source_page,
+        prediction_date=prediction_date,
+        original_date_text=original_date_text,
+        competition=competition,
+        home_team=home,
+        away_team=away,
+        raw_selection=score_text,
+        original_selection=f"Scenario {score_text}",
+        provider_code="btfstats",
+        market_hint="CORRECT_SCORE",
+    )
+    if mapped is None:
+        _rejected_row(rejected, "invalid_scenario")
+        return None
+
+    kickoff_at = _btfstats_unix_utc(fixture.get("ts"))
+    provider_fixture_id = _btfstats_provider_fixture_id(fixture)
+    rule_raw = card.get("rule")
+    scenario_rule = rule_raw.strip() if isinstance(rule_raw, str) and rule_raw.strip() else None
+    raw_meta: dict[str, object] = {
+        "prediction_kind": "scenario",
+        "scenario_score": score_text,
+        "scenario_prob_pct": _btfstats_non_negative_float(card.get("scp")),
+        "scenario_rule": scenario_rule,
+        "expected_goals": _btfstats_expected_goals(card, fixture.get("proj")),
+        "avg_goals": _btfstats_avg_goals(fixture.get("g5")),
+        "card_probabilities": _btfstats_card_probabilities(card),
+        "venue_scenario": _btfstats_venue_scenario(fixture.get("cardv")),
+        "provider_league_id": fixture.get("lid"),
+        "provider_home_id": fixture.get("hid"),
+        "provider_away_id": fixture.get("aid"),
+    }
+    provider_metadata = {k: v for k, v in raw_meta.items() if v is not None}
+
+    return replace(
+        mapped,
+        kickoff_at=kickoff_at,
+        source_timezone="UTC" if kickoff_at is not None else None,
+        provider_code="btfstats" if provider_fixture_id else None,
+        provider_fixture_id=provider_fixture_id,
+        provider_metadata=provider_metadata or None,
+    )
 
 
 def _parse_btfstats_tip(
@@ -666,12 +857,7 @@ def _parse_btfstats_tip(
         return None
 
     kickoff_at = _btfstats_unix_utc(fixture.get("ts"))
-    raw_id = fixture.get("id")
-    provider_fixture_id = (
-        str(raw_id).strip() or None
-        if raw_id is not None and not isinstance(raw_id, bool)
-        else None
-    )
+    provider_fixture_id = _btfstats_provider_fixture_id(fixture)
     bookmaker_raw = tip.get("b")
     source_bookmaker = (
         bookmaker_raw.strip() if isinstance(bookmaker_raw, str) and bookmaker_raw.strip() else None
@@ -687,6 +873,7 @@ def _parse_btfstats_tip(
         "model_prob_pct": tip.get("mp"),
         "provider_result_code": tip.get("r"),
         "target_odds": tip.get("tg"),
+        "avg_goals": _btfstats_avg_goals(fixture.get("g5")),
         "provider_league_id": fixture.get("lid"),
         "provider_home_id": fixture.get("hid"),
         "provider_away_id": fixture.get("aid"),
