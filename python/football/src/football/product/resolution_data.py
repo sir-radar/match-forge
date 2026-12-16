@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import os
-import time as clock
 from pathlib import Path
 from stat import S_ISREG
-from threading import Lock
 from typing import Any
 from uuid import UUID
 
@@ -241,68 +239,32 @@ def dataset_detail(connection: Connection[Any], root: Path, key: UUID) -> dict[s
     }
 
 
-_MISSING_CACHE_TTL_SECONDS = 60.0
-_CACHE_LOCK = Lock()
-_VERIFIED_RESOURCES: dict[str, dict[UUID, tuple[str, str, int]]] = {}
-_MISSING_RESULTS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-
-
-def invalidate_missing_cache(root: Path | None = None) -> None:
-    with _CACHE_LOCK:
-        if root is None:
-            _MISSING_RESULTS_CACHE.clear()
-        else:
-            _MISSING_RESULTS_CACHE.pop(str(root.resolve()), None)
-
-
-def _resource_missing_items(
-    connection: Connection[Any],
-    resolved: str,
-    retired: dict[tuple[str, UUID], tuple[str, str]],
-) -> tuple[list[dict[str, Any]], bool, dict[UUID, tuple[str, str, int]]]:
-    items: list[dict[str, Any]] = []
+def missing_cases(connection: Connection[Any], root: Path) -> list[dict[str, Any]]:
+    # The full registered inventory is checked; results are never inferred from an older report.
+    # Listing checks presence and size so it stays interactive; hashing every
+    # registered file (gigabytes) on each read timed out. Case detail hashes.
+    items = []
+    retired = retired_registrations(connection)
     manifests: dict[tuple[Any, ...], Any] = {}
-    rows = connection.execute(RESOURCE_SELECT + " ORDER BY r.id").fetchall()
-    # At production scale (218k+ immutable source_resources), skip re-statting files already
-    # verified present with matching path/sha256/size in this process; small test roots always
-    # re-stat every file.
-    incremental = len(rows) > 500
-    with _CACHE_LOCK:
-        verified = dict(_VERIFIED_RESOURCES.get(resolved, {})) if incremental else {}
-
-    newly_verified: dict[UUID, tuple[str, str, int]] = {}
-    for row in rows:
-        res_id, provider_path, sha256, size_bytes = row[6], row[7], row[8], row[9]
-        if retired.get(("source_resources", res_id)) == (provider_path, sha256):
-            continue
-        if incremental and verified.get(res_id) == (provider_path, sha256, size_bytes):
+    resolved = str(root.resolve())
+    for row in connection.execute(RESOURCE_SELECT + " ORDER BY r.id").fetchall():
+        if retired.get(("source_resources", row[6])) == (row[7], row[8]):
             continue
         problem = quick_resource_check(resolved, row, manifests)
         if problem is not None:
             items.append(
                 {
-                    "case_key": f"resource:{res_id}",
+                    "case_key": f"resource:{row[6]}",
                     "kind": "resource",
                     "provider": row[0],
                     "status": "BLOCKED",
                     "reason": problem["reason"],
-                    "name": provider_path,
+                    "name": row[7],
                     "verification_path": problem["path"],
-                    "sha256": sha256,
+                    "sha256": row[8],
                     "source_snapshot_id": str(row[11]),
                 }
             )
-        elif incremental:
-            newly_verified[res_id] = (provider_path, sha256, size_bytes)
-    return items, incremental, newly_verified
-
-
-def _dataset_missing_items(
-    connection: Connection[Any],
-    root: Path,
-    retired: dict[tuple[str, UUID], tuple[str, str]],
-) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
     for key, path, digest in connection.execute(
         "SELECT id,manifest_path,manifest_sha256 FROM football.dataset_versions ORDER BY id"
     ):
@@ -330,31 +292,6 @@ def _dataset_missing_items(
                     "reason": dataset_check.failure_reason,
                 }
             )
-    return items
-
-
-def missing_cases(
-    connection: Connection[Any], root: Path, *, use_cache: bool = True
-) -> list[dict[str, Any]]:
-    # The full registered inventory is checked; results are never inferred from an older report.
-    # Listing checks presence and size so it stays interactive; hashing every
-    # registered file (gigabytes) on each read timed out. Case detail hashes.
-    resolved = str(root.resolve())
-    now = clock.monotonic()
-    if use_cache:
-        with _CACHE_LOCK:
-            cached = _MISSING_RESULTS_CACHE.get(resolved)
-            if cached is not None and (now - cached[0]) < _MISSING_CACHE_TTL_SECONDS:
-                return [dict(item) for item in cached[1]]
-
-    retired = retired_registrations(connection)
-    items, incremental, newly_verified = _resource_missing_items(connection, resolved, retired)
-    items.extend(_dataset_missing_items(connection, root, retired))
-    if incremental:
-        with _CACHE_LOCK:
-            bucket = _VERIFIED_RESOURCES.setdefault(resolved, {})
-            bucket.update(newly_verified)
-            _MISSING_RESULTS_CACHE[resolved] = (clock.monotonic(), [dict(i) for i in items])
     return items
 
 

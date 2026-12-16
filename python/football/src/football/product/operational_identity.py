@@ -709,10 +709,6 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             "exact_candidates": [str(item[0]) for item in exact],
         }
         if len(exact) != 1:
-            if not exact and row.kickoff_at > row.observed_at + timedelta(days=14):
-                # Future fixtures beyond the 14-day scheduling horizon are retained as
-                # observations and matched once a canonical fixture enters the window.
-                return None
             reason = "no exact canonical candidate" if not exact else "ambiguous exact candidates"
             self._record_mapping_decision(
                 row, snapshot_id, None, "REVIEW_REQUIRED", reason, evidence

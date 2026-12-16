@@ -1533,7 +1533,6 @@ class Worker:
             operations.SETTLE_EXTERNAL_PREDICTIONS_HANDLER: self.settle_external_predictions,
             operations.REQUALIFY_PROVISIONAL_FIXTURES_HANDLER: self.requalify_provisional_fixtures,
             operations.GOVERNED_DUPLICATE_DELETION_HANDLER: self.governed_duplicate_deletion,
-            operations.REMEDIATE_RESOLUTION_BACKLOG_HANDLER: self.remediate_resolution_backlog,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1743,56 +1742,6 @@ class Worker:
             progress,
             running,
             f"Requalified {total_promoted} provisional fixtures in {batches} batches.",
-        )
-
-    def remediate_resolution_backlog(
-        self,
-        operation: dict[str, Any],
-        progress: dict[str, Any],
-        running: dict[str, Any],
-    ) -> bool:
-        from football.product.resolution_backlog_remediation import (
-            dry_run_report,
-            run_remediation,
-        )
-
-        key = operation["id"]
-        data_root = self.config.workspace / ".local" / "football-data"
-        remaining = max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
-        try:
-            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
-                if "baseline_dry_run" not in progress:
-                    progress["baseline_dry_run"] = dry_run_report(db)
-                    self.save(key, progress)
-                state = run_remediation(
-                    db,
-                    data_root,
-                    dry_run=False,
-                    time_budget_seconds=remaining,
-                    progress=progress.get("remediation_state"),
-                )
-        except Exception as error:
-            progress["error"] = f"{type(error).__name__}: {error}"[:500]
-            self.save(key, progress)
-            raise Block(f"Resolution backlog remediation failed: {progress['error']}") from error
-
-        progress["remediation_state"] = state
-        progress["serving_sha"] = running.get("sha")
-        if not state.get("completed"):
-            self.save(key, progress)
-            return False
-
-        audit = self.directory / "operation-evidence" / key
-        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(audit / "report.json", progress)
-        return self.complete(
-            key,
-            progress,
-            running,
-            "Remediated Resolution Center backlog: "
-            f"promoted={state.get('provisional_promoted', 0)}, "
-            f"settled={state.get('settled_natives_reconciled', 0)}, "
-            f"disposed={state.get('unbound_natives_disposed', 0)}.",
         )
 
     def governed_duplicate_deletion(
