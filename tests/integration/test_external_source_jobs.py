@@ -306,11 +306,15 @@ def test_eaglepredict_and_statarea_persist_through_retain_predictions(source_dat
     )
     eagle_html = f"""<!doctype html><html><body>
       <div wire:snapshot="{snapshot}">
-        <div><a href="https://eaglepredict.com/predictions/league/england-premier-league/">Premier League</a></div>
+        <div><a href="https://eaglepredict.com/predictions/league/england-premier-league/">
+          Premier League</a></div>
         <div class="card">
           <a href="https://eaglepredict.com/predictions/match/arsenal-vs-chelsea-16-12-2026/">
             <div class="grid" data-f-id="8641562">
-              <div class="flex items-center"><div><p>19:30</p></div><div class="ml-auto text-right">Arsenal</div></div>
+              <div class="flex items-center">
+                <div><p>19:30</p></div>
+                <div class="ml-auto text-right">Arsenal</div>
+              </div>
               <div><span>-</span></div>
               <div class="flex items-center"><img alt="Chelsea" /><div>Chelsea</div></div>
             </div>
@@ -356,7 +360,12 @@ def test_eaglepredict_and_statarea_persist_through_retain_predictions(source_dat
         for code, expected_fixture_id, rows in cases:
             assert len(rows) == 1
             pub = retain_predictions(
-                conn, rows, source_code=code, collected_at=observed_at, commit=True, date_validated=True
+                conn,
+                rows,
+                source_code=code,
+                collected_at=observed_at,
+                commit=True,
+                date_validated=True,
             )
             assert pub.inserted == 1
             assert pub.persistence_failures == 0
