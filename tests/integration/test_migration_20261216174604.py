@@ -11,8 +11,8 @@ from psycopg.errors import CheckViolation
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261216165329"
-VERSION = "20261216170139"
+PREVIOUS = "20261216171712"
+VERSION = "20261216174604"
 
 
 def test_btfscores_provider_and_sync_lanes_migration() -> None:
