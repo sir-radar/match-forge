@@ -1,0 +1,41 @@
+// Shared same-origin /admin/api JSON request mechanics for client admin flows.
+// Domain modules retain their own error classes, messages, and response parsers.
+
+export type AdminJsonRequestOptions<T, E extends Error> = {
+  init?: RequestInit;
+  parse: (body: unknown) => T;
+  fallbackError: string;
+  createError: (message: string, code?: string) => E;
+  networkError?: string;
+};
+
+export async function adminJsonRequest<T, E extends Error>(
+  path: string,
+  options: AdminJsonRequestOptions<T, E>,
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/admin/api/${path}`, {
+      cache: "no-store",
+      ...options.init,
+      headers: { "Content-Type": "application/json", ...options.init?.headers },
+    });
+  } catch {
+    throw options.createError(
+      options.networkError ?? "The local API could not be reached. Check that it is running.",
+      "network",
+    );
+  }
+  const parsedBody: unknown = await response.json().catch(() => ({}));
+  const record =
+    typeof parsedBody === "object" && parsedBody !== null
+      ? (parsedBody as Record<string, unknown>)
+      : {};
+  if (!response.ok) {
+    throw options.createError(
+      typeof record.error === "string" ? record.error : options.fallbackError,
+      typeof record.code === "string" ? record.code : undefined,
+    );
+  }
+  return options.parse(parsedBody);
+}
