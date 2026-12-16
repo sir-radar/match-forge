@@ -48,3 +48,10 @@ def match_outcome_index(home_goals: int, away_goals: int) -> int:
     if home_goals > away_goals:
         return 0
     return 2 if home_goals < away_goals else 1
+
+
+def away_draw_home_index(home_goals: int, away_goals: int) -> int:
+    """Map full-time goals to ``2`` (home), ``1`` (draw), or ``0`` (away)."""
+    if home_goals > away_goals:
+        return 2
+    return 0 if home_goals < away_goals else 1

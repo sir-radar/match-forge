@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 import pytest
 from football.forecasting.metrics import (
+    away_draw_home_index,
     binary_ece,
     match_outcome,
     match_outcome_index,
@@ -74,3 +75,6 @@ def test_match_outcome_and_index_cover_all_results() -> None:
     assert match_outcome_index(2, 1) == 0
     assert match_outcome_index(1, 1) == 1
     assert match_outcome_index(0, 3) == 2
+    assert away_draw_home_index(2, 1) == 2
+    assert away_draw_home_index(1, 1) == 1
+    assert away_draw_home_index(0, 3) == 0
