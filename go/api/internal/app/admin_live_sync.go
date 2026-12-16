@@ -36,7 +36,7 @@ const liveSyncProvidersSQL = `
 WITH providers(provider_code, sync_type, observes) AS (
     VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),
            ('soccerway','SOCCERWAY_LIVE',true),('soccervital','SOCCERVITAL_LIVE',true),
-           ('api_football','MVP_SYNC',true)
+           ('btfscores','BTFSCORES_LIVE',true),('api_football','MVP_SYNC',true)
 ), since AS (SELECT clock_timestamp() - make_interval(secs => $1) AS at),
 soccerway_runs AS (
     SELECT status, finished_at, summary->>'ended' AS ended,
@@ -224,6 +224,7 @@ func (application *App) liveSyncProviders(response http.ResponseWriter, request 
 			"soccervital_enabled":                  application.config.SoccerVitalEnabled,
 			"soccervital_live_enabled":             application.config.SoccerVitalLiveEnabled,
 			"soccervital_sync_interval_seconds":    int(application.config.SoccerVitalSyncInterval.Seconds()),
+			"btfscores_enabled":                    application.config.BTFScoresEnabled,
 			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
 			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
 			"soccerway_backfill_interval":          "0s",

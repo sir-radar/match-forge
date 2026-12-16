@@ -91,6 +91,7 @@ def _source_count_for_provider(
         "soccerway": "SOCCERWAY_FIXTURES",
         "fotmob": "FOTMOB_SYNC",
         "pitchapi": "PITCHAPI_SYNC",
+        "btfscores": "BTFSCORES_SYNC",
     }
     sync_type = sync_type_map.get(provider_code)
     if sync_type is None:

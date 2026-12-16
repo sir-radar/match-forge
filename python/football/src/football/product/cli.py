@@ -27,6 +27,13 @@ from football.product.api_football import (
     ApiFootballError,
     PostgresApiFootballBudget,
 )
+from football.product.btfscores_sync import (
+    VALID_SYNC_MODES as BTFSCORES_SYNC_MODES,
+)
+from football.product.btfscores_sync import (
+    sync_btfscores,
+    sync_btfscores_live,
+)
 from football.product.competition_discovery import add_discovery_arguments, run_discovery
 from football.product.competition_geography import refresh_competition_geography
 from football.product.competition_identity_aliases import refresh_identity_aliases
@@ -425,6 +432,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     soccervital_live.add_argument("--live-details-limit", type=int, default=10)
     soccervital_live.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    btfscores_sync = commands.add_parser(
+        "btfscores-sync",
+        help="BTFScores fixtures, results, and match-detail synchronization",
+    )
+    btfscores_sync.add_argument("--from-date", type=date.fromisoformat)
+    btfscores_sync.add_argument("--date", type=date.fromisoformat)
+    btfscores_sync.add_argument("--mode", choices=BTFSCORES_SYNC_MODES, default="all")
+    btfscores_sync.add_argument("--details-limit", type=int, default=10)
+    btfscores_sync.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    btfscores_live = commands.add_parser(
+        "btfscores-live",
+        help="BTFScores live score delta polling",
+    )
+    btfscores_live.add_argument("--max-polls", type=int, default=1)
+    btfscores_live.add_argument("--details-limit", type=int, default=5)
+    btfscores_live.add_argument(
         "--data-root",
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
@@ -934,6 +965,8 @@ def main(argv: list[str] | None = None) -> int:
         "soccerway-fixtures",
         "soccervital-sync",
         "soccervital-live",
+        "btfscores-sync",
+        "btfscores-live",
         "refresh-forecasts",
         "refresh-context-reports",
         "refresh-public-reports",
@@ -1478,6 +1511,7 @@ def _pitchapi_fetch_fn(
     if competition_root is not None:
         league_id = _pitchapi_scoped_league_id(connection, competition_root)
         if league_id is not None:
+
             def fetch_league(_day: date) -> Any:
                 return client.league_matches(league_id, status="all")
 
@@ -1582,9 +1616,7 @@ def _score_refresh_fotmob_client(
     )
 
 
-def _merge_fotmob_deferrals(
-    summary: dict[str, object], plan: Any, client: FotmobClient
-) -> None:
+def _merge_fotmob_deferrals(summary: dict[str, object], plan: Any, client: FotmobClient) -> None:
     deferred = list(plan.deferred_entries())
     runtime_deferred = client.last_deferred_leagues
     if runtime_deferred:
@@ -1629,9 +1661,7 @@ def _score_refresh_fotmob_step(
             connection,
             args.data_root,
             provider_code="fotmob",
-            stale_after_seconds=int(
-                os.environ.get("MATCHFORGE_LIVE_STALE_AFTER_SECONDS", "180")
-            ),
+            stale_after_seconds=int(os.environ.get("MATCHFORGE_LIVE_STALE_AFTER_SECONDS", "180")),
             minimum_interval_seconds=float(
                 os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
             ),
@@ -1847,9 +1877,7 @@ def _reconcile_score_consensus(
         }
 
 
-def _apply_consensus_to_summary(
-    summary: dict[str, object], consensus: dict[str, object]
-) -> None:
+def _apply_consensus_to_summary(summary: dict[str, object], consensus: dict[str, object]) -> None:
     consensus_applied = consensus.get("applied")
     if isinstance(consensus_applied, list) and consensus_applied:
         existing_rec = set(cast(list[str], summary.get("recovered_fixtures", [])))
@@ -2462,7 +2490,69 @@ _DATA_OPERATIONS: dict[
     "soccerway-fixtures": lambda connection, args: _soccerway_fixtures(connection, args),
     "soccervital-sync": lambda connection, args: _soccervital_sync_cmd(connection, args),
     "soccervital-live": lambda connection, args: _soccervital_live_cmd(connection, args),
+    "btfscores-sync": lambda connection, args: _btfscores_sync_cmd(connection, args),
+    "btfscores-live": lambda connection, args: _btfscores_live_cmd(connection, args),
 }
+
+
+def _btfscores_enabled() -> bool:
+    return os.environ.get("MATCHFORGE_BTFSCORES_ENABLED", "false").strip().lower() == "true"
+
+
+def _btfscores_sync(
+    connection: psycopg.Connection[Any], data_root: Path
+) -> tuple[OperationalProviderSync, Any]:
+    from football.providers.btfscores import BTFScoresClient
+
+    if not _btfscores_enabled():
+        raise ValueError("BTFScores is disabled (MATCHFORGE_BTFSCORES_ENABLED=false)")
+    require_provider_permission(connection, "btfscores")
+    connection.commit()
+    budget = HistoryRequestBudget(connection, "btfscores", historical=False, yield_to_live=False)
+    sync = OperationalProviderSync(
+        connection,
+        data_root,
+        provider_code="btfscores",
+        minimum_interval_seconds=1.0,
+    )
+    return sync, BTFScoresClient(budget=budget)
+
+
+def _btfscores_sync_cmd(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    today = datetime.now(UTC).date()
+    through_date = args.date or (today + timedelta(days=1))
+    from_date = args.from_date or (args.date or (today - timedelta(days=1)))
+    sync, client = _btfscores_sync(connection, args.data_root)
+    return sync_btfscores(
+        sync,
+        client,
+        from_date,
+        through_date,
+        mode=args.mode,
+        details_limit=args.details_limit,
+    )
+
+
+def _btfscores_live_cmd(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    sync, client = _btfscores_sync(connection, args.data_root)
+    summary = sync_btfscores_live(
+        sync,
+        client,
+        max_polls=args.max_polls,
+        details_limit=args.details_limit,
+    )
+    return {
+        "provider": summary.provider,
+        "polls": summary.polls,
+        "deltas_applied": summary.deltas_applied,
+        "events_stored": summary.events_stored,
+        "stopped_reason": summary.stopped_reason,
+        "counts": summary.counts,
+    }
 
 
 def _soccervital_enabled() -> bool:

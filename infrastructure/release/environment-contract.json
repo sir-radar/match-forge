@@ -337,6 +337,14 @@
         "api"
       ]
     },
+    "MATCHFORGE_BTFSCORES_ENABLED": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
     "MATCHFORGE_SOCCERWAY_LIVE_MODE": {
       "scope": "runtime",
       "requirement": "optional",

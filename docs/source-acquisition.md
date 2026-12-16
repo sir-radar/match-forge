@@ -1979,3 +1979,12 @@ primary provider and its repaired mappings.
 ## Storage evolution
 
 `ImmutableRawStore` currently provides the local filesystem implementation used for development and deterministic tests. A later object-store implementation must preserve the same exclusive publication, checksum, path, manifest, retry, and attribution contracts.
+
+## BTFScores fixture, results, and live-score provider
+
+- **Endpoints**:
+  - Daily schedule/live/results HTML: `GET https://www.btfscores.com/classes/sports/soccer-0.php?timezone=UTC&date=YYYY-MM-DD&sort=Sort+league` (`X-Requested-With: XMLHttpRequest`), covering a rolling ±7 day window across senior men's, senior women's, youth, reserves, cups, and lower divisions.
+  - Live delta JSON: `GET https://www.btfscores.com/classes/sports/soccer-5.php?timezone=UTC&date=YYYY-MM-DD&sort=Sort+league&type=0&last=<unix_ts>` (`X-Requested-With: XMLHttpRequest`).
+  - Match detail HTML: `GET https://www.btfscores.com/match/soccer.php?m=m<id>` (half-time/second-half splits and minute-by-minute events where present).
+  - `/widgets/` is restricted by CSP `frame-ancestors` to BTF sister domains and is not a public API.
+- **Access & operational gate**: `/terms-conditions` §6.2 prohibits scraping/systematic extraction without written permission (`info@btfscores.com`); `robots.txt` disallows `/classes/`. Registered in `football.providers` (defaults to `RESTRICTED` in Provider Integrity Center) and disabled by default (`MATCHFORGE_BTFSCORES_ENABLED=false`) until permission/activation is confirmed. Shares the `btf_network` upstream family with BTFStats (`DEPENDENT` in `config/provider-integrity/policy-v1.json`).
