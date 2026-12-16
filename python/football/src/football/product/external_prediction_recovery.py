@@ -578,7 +578,7 @@ def backfill_contextual_associations(
 # Waits between attempts when manual settlement cannot take a prediction's row
 # lock within lock_timeout (55P03). Report and provider workers hold those locks
 # only briefly, so a transient conflict should not fail the whole run.
-LOCK_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0)
+LOCK_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0)
 
 
 def reconcile_pending_prediction(
