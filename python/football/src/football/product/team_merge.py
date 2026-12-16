@@ -418,6 +418,29 @@ def _final_unserved(pair: dict[str, Any], representative: Any, member: Any) -> b
 SERVED_FINALS = frozenset({"FINISHED", "AWARDED"})
 
 
+def _prefer_served_final(
+    pair: dict[str, Any], representative: Any, member: Any, member_in_history: bool
+) -> tuple[Any, Any, bool]:
+    """Keep a FINISHED/AWARDED copy as representative over an unplayed copy when safe."""
+    roles = {pair["absorbed_fixture"]: "absorbed", pair["survivor_fixture"]: "survivor"}
+    statuses = {
+        pair["absorbed_fixture"]: pair["absorbed_status"],
+        pair["survivor_fixture"]: pair["survivor_status"],
+    }
+    if statuses.get(member) not in SERVED_FINALS or statuses.get(representative) != "SCHEDULED":
+        return representative, member, member_in_history
+    rep_role, mem_role = roles[representative], roles[member]
+    if pair.get(f"{rep_role}_in_history") and not pair.get(f"{mem_role}_in_history"):
+        return representative, member, member_in_history
+    if pair.get(f"{rep_role}_forecasts") and not _lineage_serves(pair, representative, member):
+        return representative, member, member_in_history
+    rep_lin = pair.get(f"{rep_role}_lineage")
+    mem_lin = pair.get(f"{mem_role}_lineage")
+    if rep_lin is not None and mem_lin is not None and rep_lin[2] and not mem_lin[2]:
+        return representative, member, member_in_history
+    return member, representative, bool(pair.get(f"{rep_role}_in_history"))
+
+
 @dataclass(frozen=True, slots=True)
 class _PairOutcome:
     record: dict[str, Any]
@@ -464,6 +487,9 @@ def _classify_pair(
         member_in_history = pair["absorbed_in_history"]
     if settled is None and member is not None:
         representative, member, member_in_history = _keep_served_copy(
+            pair, representative, member, member_in_history
+        )
+        representative, member, member_in_history = _prefer_served_final(
             pair, representative, member, member_in_history
         )
     # Forecasts on a resolved copy are served under the representative through forecast
@@ -639,6 +665,30 @@ def _unpaired_same_date(
     )
 
 
+def _drop_excusable_unscored_pairs(
+    failures: list[str],
+    pairs: list[dict[str, Any]],
+    season_failures: list[str],
+    per_season: Counter[tuple[str, str]],
+    min_pairs_per_season: int,
+) -> list[str]:
+    """Excuse UNSCORED_PAIR on same-kickoff, same-side copies when seasons are proven."""
+    if season_failures or not any(count >= min_pairs_per_season for count in per_season.values()):
+        return failures
+    excusable = {
+        f"UNSCORED_PAIR:{pair['absorbed_fixture']}"
+        for pair in pairs
+        if pair.get("same_kickoff")
+        and pair.get("same_side")
+        and (
+            (pair["absorbed_home"] is None and pair["survivor_home"] is None)
+            or pair["absorbed_status"] in SERVED_FINALS
+            or pair["survivor_status"] in SERVED_FINALS
+        )
+    }
+    return [f for f in failures if f not in excusable]
+
+
 def preview(
     connection: Connection[Any], survivor: UUID, absorbed: UUID, min_pairs_per_season: int
 ) -> dict[str, Any]:
@@ -723,6 +773,9 @@ def preview(
         ),
     )
     failures.extend(season_failures)
+    failures = _drop_excusable_unscored_pairs(
+        failures, pairs, season_failures, per_season, min_pairs_per_season
+    )
     failures.extend(_unpaired_same_date(connection, params, pairs))
 
     impact = _impact(connection, survivor, absorbed)
