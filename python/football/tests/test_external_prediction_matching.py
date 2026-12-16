@@ -1387,9 +1387,7 @@ def test_singleton_and_twin_guardrails_reject_age_gender_and_competition_conflic
     provisional = fixture(key="provisional-senior", identity="PROVISIONAL")
     # Two verified candidates never auto-resolve.
     second_verified = fixture(key="second-verified", identity="VERIFIED")
-    assert (
-        decide(source(), [verified, second_verified], COUNTRIES).classification == "NEEDS_REVIEW"
-    )
+    assert decide(source(), [verified, second_verified], COUNTRIES).classification == "NEEDS_REVIEW"
     # Age-group and women's picks never match senior men's fixtures.
     assert (
         decide(source(home="Everton U21"), [provisional, verified], COUNTRIES).classification
