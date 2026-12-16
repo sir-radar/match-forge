@@ -377,6 +377,9 @@ func operationalProviderTypes(config Config) []SyncType {
 	if config.SoccerVitalLiveEnabled {
 		types = append(types, SyncSoccerVitalLive)
 	}
+	if config.BTFScoresEnabled {
+		types = append(types, SyncBTFScoresLive)
+	}
 	return types
 }
 
@@ -430,7 +433,7 @@ const operationalSyncLookaheadDays = 1
 // scheduledOperationalSyncRequest covers yesterday (late results) through the
 // lookahead day (upcoming fixtures) in the Africa/Lagos product day.
 func scheduledOperationalSyncRequest(syncType SyncType, now time.Time) SyncRequest {
-	if syncType == SyncSoccerwayLive || syncType == SyncSoccerVitalLive {
+	if syncType == SyncSoccerwayLive || syncType == SyncSoccerVitalLive || syncType == SyncBTFScoresLive {
 		return SyncRequest{Type: syncType}
 	}
 	lagosNow := now.In(time.FixedZone("Africa/Lagos", 60*60))

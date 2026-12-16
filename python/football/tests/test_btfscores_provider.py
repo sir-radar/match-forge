@@ -264,3 +264,42 @@ def test_sync_btfscores_window_and_failure_recovery(
         poll_interval_seconds=0,
     )
     assert live_failed.stopped_reason == "SOURCE_UNAVAILABLE"
+
+
+def test_btfscores_client_prefers_ipv4_and_maps_http_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    from email.message import Message
+    from urllib.error import HTTPError
+
+    from football.providers.btfscores import _ipv4_first_addresses
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _host, _port, type=0: [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2a01:4f9:3051:4350::2", 443, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("65.109.89.20", 443)),
+        ],
+    )
+    ordered = _ipv4_first_addresses("www.btfscores.com", 443)
+    assert [addr for _fam, addr in ordered] == ["65.109.89.20", "2a01:4f9:3051:4350::2"]
+
+    def _raise_403(_req: object, _timeout: float) -> tuple[int, bytes]:
+        raise HTTPError("https://www.btfscores.com/test", 403, "Forbidden", Message(), None)
+
+    def _raise_500(_req: object, _timeout: float) -> tuple[int, bytes]:
+        raise HTTPError("https://www.btfscores.com/test", 500, "Server Error", Message(), None)
+
+    budget = MagicMock()
+    refused_client = BTFScoresClient(opener=_raise_403, budget=budget)
+    with pytest.raises(BTFScoresRefusedError):
+        refused_client.fetch_day(date(2026, 12, 16))
+    assert budget.before_request.call_count == 1
+    assert budget.record_http_error.call_count == 1
+
+    error_client = BTFScoresClient(opener=_raise_500, budget=budget)
+    with pytest.raises(ProviderFetchError) as exc_info:
+        error_client.fetch_day(date(2026, 12, 16))
+    assert not isinstance(exc_info.value, BTFScoresRefusedError)

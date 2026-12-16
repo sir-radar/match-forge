@@ -140,6 +140,7 @@ function enabled(view: LiveSyncProviders, provider: LiveProvider["provider"]): b
   if (provider === "pitchapi") return view.configuration.pitchapi_enabled;
   if (provider === "soccerway") return view.configuration.soccerway_live_enabled;
   if (provider === "soccervital") return view.configuration.soccervital_live_enabled ?? null;
+  if (provider === "btfscores") return view.configuration.btfscores_enabled ?? null;
   return null;
 }
 

@@ -435,7 +435,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
           </div>
 
           <select aria-label="Source" className={control} disabled={Boolean(lockedSource)} value={filters.source} onChange={(event) => onFilterChange("source", event.target.value)}>
-            {lockedSource ? <option value={lockedSource}>{lockedSource === "soccervital" ? "SoccerVital" : "PredictZ"}</option> : <><option value="">All Sources ({sources.length})</option>{sources.map((source) => <option key={source.code} value={source.code}>{source.name}</option>)}</>}
+            {lockedSource ? <option value={lockedSource}>{DEDICATED_PREDICTION_SOURCES.find((item) => item.code === lockedSource)?.label ?? lockedSource}</option> : <><option value="">All Sources ({sources.length})</option>{sources.map((source) => <option key={source.code} value={source.code}>{source.name}</option>)}</>}
           </select>
           <input aria-label="Continent" className={control} placeholder="All continents" value={filters.continent} onChange={(event) => onFilterChange("continent", event.target.value)} />
           <input aria-label="Country" className={control} placeholder="All countries" value={filters.country} onChange={(event) => onFilterChange("country", event.target.value)} />
