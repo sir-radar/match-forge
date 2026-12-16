@@ -56,7 +56,7 @@ var (
 	providerSyncTypes = map[string]SyncType{"fotmob": SyncFotMob, "pitchapi": SyncPitchAPI,
 		"soccerway": SyncSoccerwayLive, "soccervital": SyncSoccerVitalLive, "api_football": SyncMVP}
 	historySyncTypes = []SyncType{SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
-		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncHighProbabilitySettlement, SyncFotMob, SyncPitchAPI,
+		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncExternalMatchRecovery, SyncHighProbabilitySettlement, SyncFotMob, SyncPitchAPI,
 		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
 		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures, SyncStatisticsRecovery,
 		SyncProviderIntegrity, SyncProviderCoverageAudit, SyncCoverageGapRepair,

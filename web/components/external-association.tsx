@@ -25,6 +25,7 @@ const EXPLANATIONS: Record<string, string> = {
   UNIQUE_ADJACENT_DAY: "One fixture in the source's named competition fits; it kicks off on the neighbouring day.",
   UNIQUE_EXACT_KICKOFF: "The source's kickoff time and teams point to exactly one fixture.",
   UNIQUE_VERIFIED_TWIN: "One verified fixture fits; the other records are provisional copies at the same kickoff.",
+  AUTO_MATCHED_SINGLE_RECOMMENDATION: "Revalidated the sole recommended fixture against canonical team, competition, season and occurrence evidence.",
   REVIEWED_ASSOCIATION: "An owner chose this fixture from the retained candidates.",
   REVIEWED_REJECTION: "An owner rejected the proposed fixture.",
   MULTIPLE_CANDIDATES: "More than one fixture fits the source's teams and date.",

@@ -583,6 +583,41 @@ describe("PredictionsPage", () => {
     await waitFor(() => expect(signals[0].aborted).toBe(true));
     expect(await screen.findByText("No external selections match the filters for 2026-09-27.")).toBeInTheDocument();
   });
+
+  it("triggers Resolve Awaiting Fixture Reviews, polls until completion, and shows summary", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/admin/api/sync/recover-external-fixture-reviews") && init?.method === "POST") {
+        return Response.json({
+          run_id: "run-rec-1",
+          sync_type: "EXTERNAL_MATCH_RECOVERY",
+          status: "SUCCEEDED",
+          initiator: "LOCAL_ADMIN_BROWSER",
+          parameters: {},
+          summary: {
+            recovery: {
+              records_checked: 23,
+              matched: 14,
+              duplicate_groups_resolved: 4,
+              missing_fixtures_recovered: 2,
+              owner_decision_required: 3,
+            },
+          },
+          requested_at: "2026-09-28T20:00:00Z",
+        });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    const button = await screen.findByRole("button", { name: "Resolve Awaiting Fixture Reviews" });
+    fireEvent.click(button);
+
+    expect(
+      await screen.findByText(/23 reviewed · 14 automatically matched · 4 duplicate groups resolved · 2 fixtures recovered · 3 still require review/),
+    ).toBeInTheDocument();
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

@@ -40,6 +40,15 @@ from football.identity.resolver import IdentityResolver
 from football.product import pair_failures
 from football.product.competition_geography import infer_competition_geography
 from football.product.competition_identity import competition_scope
+from football.product.competition_identity_aliases import Root, load_roots
+from football.product.external_match_investigation import (
+    DefaultLiveFixtureRetriever,
+    LiveFixtureRetriever,
+    auto_associate_single_recommendation,
+    build_investigation_detail,
+    reconcile_aliases_for_prediction,
+    run_alias_and_redirect_refresh,
+)
 from football.product.external_prediction_association import (
     CURRENT_CONTEXT,
     ContextualCatalogueCache,
@@ -84,7 +93,9 @@ _LOCK = "external-match-recovery"
 _OPEN = """
 SELECT c.prediction_id,
        CASE WHEN c.reason=ANY(%(ambiguous)s) THEN 'AMBIGUOUS'
-            WHEN c.reason=ANY(%(missing)s) THEN 'MISSING' ELSE 'MISMATCH' END AS category,
+            WHEN c.reason=ANY(%(missing)s) THEN 'MISSING'
+            WHEN cardinality(c.candidate_fixture_ids)>1 THEN 'AMBIGUOUS'
+            ELSE 'MISMATCH' END AS category,
        md5(concat_ws('|',c.reason,c.candidate_fixture_ids::text,%(access)s::text)) AS signature
 FROM football.external_prediction_context_current c
 JOIN football.external_prediction_effective e USING (prediction_id)
@@ -120,8 +131,12 @@ SELECT r.prediction_id,r.category,p.source_code,p.prediction_date,p.competition_
 FROM football.external_match_recovery r
 JOIN football.external_predictions p USING (prediction_id)
 JOIN football.external_prediction_context_current c USING (prediction_id)
-WHERE r.state IN ('PENDING','WAITING','NEEDS_REVIEW') AND r.next_attempt_at<=clock_timestamp()
+WHERE r.state IN ('PENDING','WAITING','NEEDS_REVIEW')
+  AND (%(force_due)s OR r.next_attempt_at<=clock_timestamp())
   AND r.category=ANY(%(categories)s)
+  AND (%(from_date)s::date IS NULL OR p.prediction_date>=%(from_date)s::date)
+  AND (%(to_date)s::date IS NULL OR p.prediction_date<=%(to_date)s::date)
+  AND (%(source)s::text IS NULL OR p.source_code=%(source)s::text)
 ORDER BY r.attempts,abs(p.prediction_date-current_date),p.prediction_date DESC,r.prediction_id
 """
 
@@ -148,6 +163,31 @@ class _Outcome:
     repaired: bool = False
 
 
+def _empty_summary() -> dict[str, Any]:
+    return {
+        "status": "COMPLETED",
+        "records_checked": 0,
+        "cases": 0,
+        "auto_matched_single_recommendation": 0,
+        "duplicate_groups_resolved": 0,
+        "team_aliases_repaired": 0,
+        "competition_aliases_repaired": 0,
+        "missing_fixtures_recovered": 0,
+        "fixtures_admitted": 0,
+        "matched_after_recovery": 0,
+        "repaired": 0,
+        "matched": 0,
+        "awaiting_evidence": 0,
+        "owner_decision_required": 0,
+        "provider_lookup_failures": 0,
+        "skipped_already_resolved": 0,
+        "skipped_owner_protected": 0,
+        "open": {},
+        "unresolved_reasons": {},
+        "failed": 0,
+    }
+
+
 def recover(
     connection: Connection[Any],
     data_root: Path,
@@ -155,39 +195,85 @@ def recover(
     limit: int = CASE_LIMIT,
     budget: timedelta = BUDGET,
     categories: Sequence[str] = ("AMBIGUOUS", "MISSING", "MISMATCH"),
+    force_due: bool = False,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    source: str | None = None,
+    live_retriever: LiveFixtureRetriever | None = None,
+    skip_alias_refresh: bool = False,
 ) -> dict[str, Any]:
     """Repair and rematch the due cases, each committed on its own.
 
     Predictions of one match share one repair. Bounded by ``limit`` cases and ``budget``;
     what is left stays due. One recovery runs at a time; a second call reports BUSY.
     """
-    summary: dict[str, Any] = {"status": "COMPLETED", "cases": 0, "repaired": 0, "matched": 0,
-                               "open": {}, "failed": 0}  # fmt: skip
+    summary = _empty_summary()
     _idle(connection)
     if not _scalar(connection, "SELECT pg_try_advisory_lock(hashtext(%s))", (_LOCK,)):
         return summary | {"status": "BUSY"}
     try:
         deadline = time.monotonic() + budget.total_seconds()
+        if not skip_alias_refresh:
+            run_alias_and_redirect_refresh(connection)
         levels = {code: provider_permission(connection, code, "CANONICAL") for code in PROVIDERS}
         allowed = [code for code in PROVIDERS if levels[code].allows("FULL")]
         _idle(connection)  # every write below must be its own transaction
         refresh_cases(connection, allowed)
         with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-            due = cursor.execute(_DUE, {"categories": list(categories)}).fetchall()
-        admission = _Admission(connection, data_root, allowed)
-        for case in _cases(due)[:limit]:
+            due = cursor.execute(
+                _DUE,
+                {
+                    "categories": list(categories),
+                    "force_due": force_due,
+                    "from_date": from_date,
+                    "to_date": to_date,
+                    "source": source,
+                },
+            ).fetchall()
+        retriever = live_retriever or DefaultLiveFixtureRetriever()
+        admission = _Admission(connection, data_root, allowed, live_retriever=retriever)
+        grouped = _cases(due)
+        for case in grouped[:limit]:
             if time.monotonic() >= deadline:
                 break
             summary["cases"] += 1
+            summary["records_checked"] += len(case)
             _recover_case(connection, case, admission, summary)
         refresh_cases(connection, allowed)
-        summary["due"] = max(0, len(_cases(due)) - summary["cases"])
+        summary["due"] = max(0, len(grouped) - summary["cases"])
     finally:
         if not connection.closed:
             if connection.info.transaction_status != TransactionStatus.IDLE:
                 connection.rollback()
             _scalar(connection, "SELECT pg_advisory_unlock(hashtext(%s))", (_LOCK,))
     return summary
+
+
+def recover_awaiting_fixture_reviews(
+    connection: Connection[Any],
+    data_root: Path,
+    *,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    source: str | None = None,
+    limit: int = 500,
+    budget: timedelta = timedelta(minutes=5),
+    live_retriever: LiveFixtureRetriever | None = None,
+    skip_alias_refresh: bool = False,
+) -> dict[str, Any]:
+    """Bulk-recover all eligible Awaiting fixture review and open records across the dataset."""
+    return recover(
+        connection,
+        data_root,
+        limit=limit,
+        budget=budget,
+        force_due=True,
+        from_date=from_date,
+        to_date=to_date,
+        source=source,
+        live_retriever=live_retriever,
+        skip_alias_refresh=skip_alias_refresh,
+    )
 
 
 def refresh_cases(connection: Connection[Any], allowed: Sequence[str]) -> None:
@@ -225,9 +311,9 @@ def _recover_case(
         connection.execute(_ATTEMPT, (ids,))
     failures: list[dict[str, Any]] = []
     repairs: dict[str, Callable[[], _Outcome]] = {
-        "AMBIGUOUS": lambda: _resolve_candidates(connection, case[0]),
-        "MISSING": lambda: admission.recover(case[0]),
-        "MISMATCH": lambda: _Outcome("NEEDS_REVIEW", str(case[0]["evidence"]["reason"])),
+        "AMBIGUOUS": lambda: _resolve_candidates(connection, case[0], summary),
+        "MISSING": lambda: admission.recover(case[0], summary),
+        "MISMATCH": lambda: _repair_mismatch(connection, case[0], admission, summary),
     }
     done, outcome = pair_failures.contain(
         connection, failures, "external_match_recovery", (), repairs[case[0]["category"]]
@@ -238,7 +324,41 @@ def _recover_case(
     summary["repaired"] += outcome.repaired
     cache = ContextualCatalogueCache()
     for prediction_id in ids:
-        _rematch(connection, prediction_id, outcome, cache, summary)
+        _rematch(connection, prediction_id, outcome, cache, summary, admission=admission)
+
+
+def _repair_mismatch(
+    connection: Connection[Any],
+    row: dict[str, Any],
+    admission: _Admission,
+    summary: dict[str, Any],
+) -> _Outcome:
+    """Repair team/competition aliases before re-evaluating a MISMATCH / NEEDS_REVIEW case."""
+    source, roots, countries, known_teams = admission.context_for_alias_repair(row["prediction_id"])
+    repaired = reconcile_aliases_for_prediction(
+        connection,
+        source,
+        row["evidence"],
+        known_teams=known_teams,
+        roots=roots,
+        countries=countries,
+    )
+    summary["team_aliases_repaired"] += repaired["team_aliases_repaired"]
+    summary["competition_aliases_repaired"] += repaired["competition_aliases_repaired"]
+    was_repaired = bool(
+        repaired["team_aliases_repaired"] or repaired["competition_aliases_repaired"]
+    )
+    if len(row.get("candidate_fixture_ids") or ()) > 1:
+        outcome = _resolve_candidates(connection, row, summary)
+        if was_repaired and not outcome.repaired:
+            return _Outcome(outcome.state, outcome.cause, outcome.detail, True)
+        return outcome
+    return _Outcome(
+        "NEEDS_REVIEW",
+        str(row["evidence"]["reason"]),
+        {"alias_repairs": repaired},
+        was_repaired,
+    )
 
 
 def _rematch(
@@ -247,8 +367,10 @@ def _rematch(
     outcome: _Outcome,
     cache: ContextualCatalogueCache,
     summary: dict[str, Any],
+    *,
+    admission: _Admission | None = None,
 ) -> None:
-    """Let the matcher decide again, then record the result or why the case stays open."""
+    """Let the matcher decide again, auto-associate unique recommendations, and record status."""
     _idle(connection)
     try:
         reconcile_pending_prediction(
@@ -271,20 +393,13 @@ def _rematch(
             (prediction_id,),
         ).fetchone()
         current = cursor.execute(CURRENT_CONTEXT, (prediction_id,)).fetchone()
-        assert effective is not None
-        hold = contextual_refresh_hold(effective, current)
-        if hold == "ALREADY_ASSOCIATED" or (
-            current is not None and current["classification"] == "CONTEXTUAL_MATCH"
-        ):
-            state, cause, detail = "RESOLVED", "MATCHED", {"after": outcome.cause}
-            summary["matched"] += 1
-        elif hold is not None:
-            # A settled pick keeps its decision until it is reviewed; the repair stands.
-            state, cause = "HELD", hold
-            detail = {"blocked_by": outcome.cause, **outcome.detail}
-        else:
-            state, cause, detail = outcome.state, outcome.cause, outcome.detail
-        cursor.execute(
+        source = source_facts(cursor, prediction_id)
+    assert effective is not None
+    state, cause, detail = _resolve_rematch_state(
+        connection, prediction_id, effective, current, source, outcome, summary, admission
+    )
+    with connection.transaction():
+        connection.execute(
             """UPDATE football.external_match_recovery
                SET state=%s,cause=%s,detail=%s::jsonb,updated_at=clock_timestamp()
                WHERE prediction_id=%s""",
@@ -292,9 +407,64 @@ def _rematch(
         )
     if state != "RESOLVED":
         summary["open"][cause] = summary["open"].get(cause, 0) + 1
+        summary["unresolved_reasons"][cause] = summary["unresolved_reasons"].get(cause, 0) + 1
 
 
-def _resolve_candidates(connection: Connection[Any], row: dict[str, Any]) -> _Outcome:
+def _resolve_rematch_state(
+    connection: Connection[Any],
+    prediction_id: UUID,
+    effective: dict[str, Any],
+    current: dict[str, Any] | None,
+    source: SourcePrediction,
+    outcome: _Outcome,
+    summary: dict[str, Any],
+    admission: _Admission | None,
+) -> tuple[str, str, dict[str, Any]]:
+    hold = contextual_refresh_hold(effective, current)
+    if hold == "ALREADY_ASSOCIATED" or (
+        current is not None and current["classification"] == "CONTEXTUAL_MATCH"
+    ):
+        summary["matched"] += 1
+        if outcome.repaired:
+            summary["matched_after_recovery"] += 1
+        return "RESOLVED", "MATCHED", {"after": outcome.cause}
+    auto_detail: dict[str, Any] = {}
+    if hold is None and current is not None and current["classification"] == "NEEDS_REVIEW":
+        auto_matched, _auto_reason, auto_detail = auto_associate_single_recommendation(
+            connection, prediction_id
+        )
+        if auto_matched:
+            summary["auto_matched_single_recommendation"] += 1
+            summary["repaired"] += 1
+            summary["matched"] += 1
+            summary["matched_after_recovery"] += 1
+            return "RESOLVED", "AUTO_MATCHED_SINGLE_RECOMMENDATION", {
+                "after": outcome.cause,
+                **auto_detail,
+            }
+    if hold is not None:
+        if hold == "EXPLICIT_REVIEW":
+            summary["skipped_owner_protected"] += 1
+        return "HELD", hold, {"blocked_by": outcome.cause, **outcome.detail}
+    detail = dict(outcome.detail)
+    detail["investigation"] = build_investigation_detail(
+        source=source,
+        evidence=current["evidence"] if current else None,
+        providers_consulted=admission.last_providers_consulted if admission else (),
+        duplicate_detail={"clusters": detail["clusters"]} if detail.get("clusters") else None,
+        contradictions=auto_detail.get("contradictions") or (),
+        missing_evidence=outcome.cause,
+    )
+    if outcome.state == "NEEDS_REVIEW":
+        summary["owner_decision_required"] += 1
+    else:
+        summary["awaiting_evidence"] += 1
+    return outcome.state, outcome.cause, detail
+
+
+def _resolve_candidates(
+    connection: Connection[Any], row: dict[str, Any], summary: dict[str, Any] | None = None
+) -> _Outcome:
     """Run the Duplicate Resolver for one prediction's candidates and keep its verdict."""
     from football.product.fixture_matchday_duplicates import resolve_fixtures
 
@@ -302,6 +472,8 @@ def _resolve_candidates(connection: Connection[Any], row: dict[str, Any]) -> _Ou
     result = resolve_fixtures(connection, candidates)
     remaining, dismissed = result["remaining"], result["dismissed"]
     repaired = bool(result["resolved"] or result["competition_redirects"])
+    if summary is not None and repaired:
+        summary["duplicate_groups_resolved"] += 1
     detail = {
         "resolved": result["resolved"],
         "competition_redirects": result["competition_redirects"],
@@ -362,24 +534,81 @@ _REPLAY = (
 
 
 class _Admission:
-    """Missing-fixture recovery from what the permitted providers already delivered."""
+    """Missing-fixture recovery from retained observations, aliases, and live providers."""
 
-    def __init__(self, connection: Connection[Any], data_root: Path, allowed: list[str]) -> None:
+    def __init__(
+        self,
+        connection: Connection[Any],
+        data_root: Path,
+        allowed: list[str],
+        *,
+        live_retriever: LiveFixtureRetriever | None = None,
+    ) -> None:
         self.connection = connection
         self.data_root = data_root
         self.allowed = allowed
         self._syncs: dict[str, Any] = {}
         self._held: dict[date, list[dict[str, Any]]] = {}
         self._catalogue = ContextualCatalogueCache()
+        self._roots: dict[UUID, Root] | None = None
+        self._live_retriever = live_retriever
+        self.last_providers_consulted: list[dict[str, Any]] = []
 
-    def recover(self, row: dict[str, Any]) -> _Outcome:
+    def context_for_alias_repair(
+        self, prediction_id: UUID
+    ) -> tuple[SourcePrediction, dict[UUID, Root], frozenset[str], Any]:
         with self.connection.transaction(), self.connection.cursor(row_factory=dict_row) as cursor:
-            source = source_facts(cursor, row["prediction_id"])
+            source = source_facts(cursor, prediction_id)
             if self._catalogue.countries is None:
                 self._catalogue.countries = load_countries(cursor)
                 self._catalogue.known_teams = load_known_team_index(cursor)
+        if self._roots is None:
+            with self.connection.transaction():
+                self._roots = load_roots(self.connection)
+        assert self._catalogue.countries is not None
+        return source, self._roots, self._catalogue.countries, self._catalogue.known_teams
+
+    def recover(self, row: dict[str, Any], summary: dict[str, Any] | None = None) -> _Outcome:
+        source, roots, countries, known_teams = self.context_for_alias_repair(row["prediction_id"])
         near = _near_miss(row["evidence"])
+        if near is not None:
+            repaired_aliases = reconcile_aliases_for_prediction(
+                self.connection,
+                source,
+                row["evidence"],
+                known_teams=known_teams,
+                roots=roots,
+                countries=countries,
+            )
+            if summary is not None:
+                summary["team_aliases_repaired"] += repaired_aliases["team_aliases_repaired"]
+                summary["competition_aliases_repaired"] += repaired_aliases[
+                    "competition_aliases_repaired"
+                ]
+            if (
+                repaired_aliases["team_aliases_repaired"]
+                or repaired_aliases["competition_aliases_repaired"]
+            ):
+                return _Outcome(
+                    "WAITING", "ALIAS_REPAIRED", {"alias_repairs": repaired_aliases}, True
+                )
         held = self._matching(source)
+        if not held and self._live_retriever is not None:
+            live = self._live_retriever.retrieve_missing(self.connection, self.data_root, [source])
+            self.last_providers_consulted = live.providers_consulted
+            if summary is not None:
+                summary["fixtures_admitted"] += live.fixtures_admitted
+                summary["missing_fixtures_recovered"] += live.missing_fixtures_recovered
+                summary["provider_lookup_failures"] += live.provider_lookup_failures
+            if live.fixtures_admitted > 0:
+                self._held.clear()
+                return _Outcome(
+                    "WAITING",
+                    "LIVE_FIXTURE_ADMITTED",
+                    {"providers_consulted": live.providers_consulted},
+                    True,
+                )
+            held = self._matching(source)
         if not held:
             return self._diagnose(source, near)
         selected = _agreed(held, self.allowed)
