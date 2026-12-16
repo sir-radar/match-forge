@@ -63,7 +63,9 @@ def test_credentials_require_owner_only_file_and_ignore_restic_overrides(
     monkeypatch.setenv("RESTIC_PASSWORD_COMMAND", "unsafe-command")
     env = credential_environment(cfg)
     assert env["RESTIC_PASSWORD_FILE"] == str(password)
-    assert env["GOMAXPROCS"] == "2"
+    assert 2 <= int(env["GOMAXPROCS"]) <= 8
+    monkeypatch.setenv("MATCHFORGE_BACKUP_GOMAXPROCS", "4")
+    assert credential_environment(cfg)["GOMAXPROCS"] == "4"
     assert "RESTIC_REPOSITORY" not in env
     assert "RESTIC_PASSWORD_COMMAND" not in env
     password.unlink()

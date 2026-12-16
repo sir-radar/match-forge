@@ -365,7 +365,9 @@ def credential_environment(config: BackupConfig) -> dict[str, str]:
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith(("RESTIC_", "AWS_"))
     }
-    environment["GOMAXPROCS"] = "2"
+    environment["GOMAXPROCS"] = os.environ.get("MATCHFORGE_BACKUP_GOMAXPROCS") or str(
+        min(max(os.cpu_count() or 4, 2), 8)
+    )
     if config.password_file and not config.keychain_service:
         path = Path(config.password_file)
         try:
