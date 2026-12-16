@@ -30,9 +30,11 @@ const (
 )
 
 const externalSettlementChannel = "matchforge_external_settlement"
+const highProbSettlementChannel = "matchforge_high_probability_settlement"
 
 type eventHub struct {
-	settlementWake chan struct{}
+	settlementWake         chan struct{}
+	highProbSettlementWake chan struct{}
 	// backups wakes the Backup & Recovery streams; nil when nothing serves them.
 	backups       *eventHub
 	log           productEventLog
@@ -53,7 +55,8 @@ type eventHub struct {
 
 func newEventHub(log productEventLog) *eventHub {
 	return &eventHub{
-		settlementWake: make(chan struct{}, 1),
+		settlementWake:         make(chan struct{}, 1),
+		highProbSettlementWake: make(chan struct{}, 1),
 		log:            log, limit: defaultEventStreamLimit, catchUp: defaultEventCatchUp,
 		heartbeat: defaultEventHeartbeat, lifetime: defaultEventLifetime,
 		writeDeadline: defaultEventWriteDeadline,
@@ -116,11 +119,12 @@ func (hub *eventHub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	// A LISTEN session is never returned to the pool.
 	defer func() { _ = connection.Hijack().Close(context.Background()) }()
-	if _, err = connection.Exec(ctx, "LISTEN "+productEventsChannel+"; LISTEN "+externalSettlementChannel+"; LISTEN "+backupEventsChannel); err != nil {
+	if _, err = connection.Exec(ctx, "LISTEN "+productEventsChannel+"; LISTEN "+externalSettlementChannel+"; LISTEN "+highProbSettlementChannel+"; LISTEN "+backupEventsChannel); err != nil {
 		return err
 	}
 	hub.wake()
 	signalLiveRecovery(hub.settlementWake)
+	signalLiveRecovery(hub.highProbSettlementWake)
 	for {
 		notification, err := connection.Conn().WaitForNotification(ctx)
 		if err != nil {
@@ -128,6 +132,10 @@ func (hub *eventHub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		if notification.Channel == externalSettlementChannel {
 			signalLiveRecovery(hub.settlementWake)
+			continue
+		}
+		if notification.Channel == highProbSettlementChannel {
+			signalLiveRecovery(hub.highProbSettlementWake)
 			continue
 		}
 		if notification.Channel == backupEventsChannel {

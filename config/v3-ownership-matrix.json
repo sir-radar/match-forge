@@ -545,6 +545,16 @@
       "kind": "operational",
       "writer": "matchforge_worker"
     },
+    "high_probability_prediction_settlements": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "high_probability_settlement_work": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
     "market_threshold_audit_events": {
       "domain": "operations",
       "kind": "operational",

@@ -1,3 +1,4 @@
+import type { HighProbabilitySettlementRun } from "@/lib/contracts";
 import {
   parseMarketCapabilitySummary,
   parseCompetitions,
@@ -137,6 +138,20 @@ export const api = {
     return parseScoreRefresh(await response.json());
   },
   scoreRefresh: (runId: string, signal?: AbortSignal) => request(`/v1/score-refresh/${encodeURIComponent(runId)}`, parseScoreRefresh, { signal }),
+  startHighProbabilitySettlement: (date?: string, signal?: AbortSignal) =>
+    request("/v1/high-probability-settlement", (value) => value as HighProbabilitySettlementRun, {
+      method: "POST",
+      body: date ? { date, timezone: DISPLAY_TIME_ZONE } : {},
+      signal,
+    }),
+  activeHighProbabilitySettlement: async (signal?: AbortSignal) => {
+    const response = await fetchResponse("/v1/high-probability-settlement", {}, signal);
+    if (response.status === 204) return null;
+    if (!response.ok) throw await responseError(response);
+    return (await response.json()) as HighProbabilitySettlementRun;
+  },
+  highProbabilitySettlement: (runId: string, signal?: AbortSignal) =>
+    request(`/v1/high-probability-settlement/${encodeURIComponent(runId)}`, (value) => value as HighProbabilitySettlementRun, { signal }),
   startMvpSync: (body: Record<string, string>) => startSync("mvp", body),
   startOpenFootballSync: (body: Record<string, string>) => startSync("openfootball", body),
   startFootballDataUKSync: (body: Record<string, string>) => startSync("football-data-uk", body),

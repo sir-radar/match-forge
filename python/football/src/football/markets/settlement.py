@@ -65,6 +65,16 @@ _PERIOD_MARKETS = frozenset(
         "HT_FT",
     }
 )
+_PROJECTION_REGULATION_MARKETS = frozenset(
+    {
+        "SCORING_TEAMS",
+        "TEAM_EXACT_GOALS",
+        "TEAM_GOAL_RANGE",
+        "RESULT_OR_GOALS",
+        "RESULT_OR_BTTS",
+    }
+)
+_TOTAL_GOALS_LINE_RE = re.compile(r"^TOTAL_GOALS_(\d+_\d+)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,18 +218,49 @@ def _settle_regulation_basic(
         return _settle_side_no_bet(market_id, selection, h, a)
     both = h > 0 and a > 0
     tables: dict[str, dict[str, bool]] = {
-        "RESULT_1X2": {"HOME_WIN": h > a, "DRAW": h == a, "AWAY_WIN": a > h},
-        "DOUBLE_CHANCE": {"HOME_OR_DRAW": h >= a, "DRAW_OR_AWAY": a >= h, "HOME_OR_AWAY": h != a},
-        "BTTS": {"BTTS_YES": both, "BTTS_NO": not both},
+        "RESULT_1X2": {
+            "HOME_WIN": h > a,
+            "HOME": h > a,
+            "DRAW": h == a,
+            "AWAY_WIN": a > h,
+            "AWAY": a > h,
+        },
+        "DOUBLE_CHANCE": {
+            "HOME_OR_DRAW": h >= a,
+            "DRAW_OR_AWAY": a >= h,
+            "AWAY_OR_DRAW": a >= h,
+            "HOME_OR_AWAY": h != a,
+        },
+        "BTTS": {"BTTS_YES": both, "YES": both, "BTTS_NO": not both, "NO": not both},
+        "SCORING_TEAMS": {
+            "ONLY_HOME": h > 0 and a == 0,
+            "ONLY_AWAY": h == 0 and a > 0,
+            "BOTH": both,
+            "NEITHER": h == 0 and a == 0,
+        },
         "ODD_EVEN_GOALS": {"ODD": (h + a) % 2 == 1, "EVEN": (h + a) % 2 == 0},
-        "CLEAN_SHEET": {"HOME_YES": a == 0, "HOME_NO": a > 0, "AWAY_YES": h == 0, "AWAY_NO": h > 0},
+        "CLEAN_SHEET": {
+            "HOME_YES": a == 0,
+            "HOME": a == 0,
+            "HOME_NO": a > 0,
+            "AWAY_YES": h == 0,
+            "AWAY": h == 0,
+            "AWAY_NO": h > 0,
+        },
         "TEAM_TO_SCORE": {
             "HOME_YES": h > 0,
             "HOME_NO": h == 0,
             "AWAY_YES": a > 0,
             "AWAY_NO": a == 0,
         },
-        "WIN_TO_NIL": {"HOME": h > a and a == 0, "AWAY": a > h and h == 0},
+        "WIN_TO_NIL": {
+            "HOME": h > a and a == 0,
+            "HOME_YES": h > a and a == 0,
+            "HOME_NO": not (h > a and a == 0),
+            "AWAY": a > h and h == 0,
+            "AWAY_YES": a > h and h == 0,
+            "AWAY_NO": not (a > h and h == 0),
+        },
         "NO_GOAL_SCORER": {"NO_GOAL": h == 0 and a == 0},
     }
     table = tables.get(market_id)
@@ -229,7 +270,13 @@ def _settle_regulation_basic(
 
 
 def _settle_correct_score(selection: str, h: int, a: int) -> SettlementOutcome | None:
-    if match := re.fullmatch(r"SCORE_(\d+)_(\d+)", selection):
+    if selection == "OTHER_HOME":
+        return _from_bool((h > 4 or a > 4) and h > a)
+    if selection == "OTHER_DRAW":
+        return _from_bool((h > 4 or a > 4) and h == a)
+    if selection == "OTHER_AWAY":
+        return _from_bool((h > 4 or a > 4) and a > h)
+    if match := re.fullmatch(r"(?:SCORE_)?(\d+)_(\d+)", selection):
         return _from_bool(h == int(match[1]) and a == int(match[2]))
     return None
 
@@ -248,14 +295,30 @@ def _settle_team_goals(selection: str, h: int, a: int) -> SettlementOutcome | No
 
 
 def _settle_exact_goals(selection: str, h: int, a: int) -> SettlementOutcome | None:
-    if match := re.fullmatch(r"EXACT_(\d+)", selection):
+    if selection == "7_PLUS":
+        return _from_bool(h + a >= 7)
+    if match := re.fullmatch(r"(?:EXACT_)?(\d+)", selection):
         return _from_bool(h + a == int(match[1]))
     return None
 
 
 def _settle_goal_range(selection: str, h: int, a: int) -> SettlementOutcome | None:
-    if match := re.fullmatch(r"RANGE_(\d+)_(\d+)", selection):
+    if match := re.fullmatch(r"(?:RANGE_)?(\d+)_(\d+)", selection):
         return _from_bool(int(match[1]) <= h + a <= int(match[2]))
+    return None
+
+
+def _settle_team_exact_goals(selection: str, h: int, a: int) -> SettlementOutcome | None:
+    if match := re.fullmatch(r"(HOME|AWAY)_(3_PLUS|\d+)", selection):
+        goals = h if match[1] == "HOME" else a
+        return _from_bool(goals >= 3 if match[2] == "3_PLUS" else goals == int(match[2]))
+    return None
+
+
+def _settle_team_goal_range(selection: str, h: int, a: int) -> SettlementOutcome | None:
+    if match := re.fullmatch(r"(HOME|AWAY)_(\d+)_(\d+)", selection):
+        goals = h if match[1] == "HOME" else a
+        return _from_bool(int(match[2]) <= goals <= int(match[3]))
     return None
 
 
@@ -276,7 +339,11 @@ def _settle_eh(selection: str, h: int, a: int) -> SettlementOutcome | None:
 def _settle_winning_margin(selection: str, h: int, a: int) -> SettlementOutcome | None:
     if selection == "DRAW":
         return _from_bool(h == a)
-    if match := re.fullmatch(r"(HOME|AWAY)_BY_(\d+)", selection):
+    if selection == "HOME_4_PLUS":
+        return _from_bool(h - a >= 4)
+    if selection == "AWAY_4_PLUS":
+        return _from_bool(a - h >= 4)
+    if match := re.fullmatch(r"(HOME|AWAY)_(?:BY_)?(\d+)", selection):
         diff = (h - a) if match[1] == "HOME" else (a - h)
         return _from_bool(diff == int(match[2]))
     return None
@@ -288,6 +355,8 @@ _PARAMETRIC_HANDLERS: dict[str, Callable[[str, int, int], SettlementOutcome | No
     "TEAM_GOALS": _settle_team_goals,
     "EXACT_TOTAL_GOALS": _settle_exact_goals,
     "GOAL_RANGE": _settle_goal_range,
+    "TEAM_EXACT_GOALS": _settle_team_exact_goals,
+    "TEAM_GOAL_RANGE": _settle_team_goal_range,
     "ASIAN_GOAL_HANDICAP": _settle_ah,
     "EUROPEAN_GOAL_HANDICAP": _settle_eh,
     "WINNING_MARGIN": _settle_winning_margin,
@@ -299,7 +368,13 @@ def _result_matches(side: str, h: int, a: int) -> bool:
 
 
 def _dc_matches(dc: str, h: int, a: int) -> bool:
-    return (h >= a) if dc == "HOME_OR_DRAW" else (a >= h) if dc == "DRAW_OR_AWAY" else (h != a)
+    return (
+        (h >= a)
+        if dc == "HOME_OR_DRAW"
+        else (a >= h)
+        if dc in {"DRAW_OR_AWAY", "AWAY_OR_DRAW"}
+        else (h != a)
+    )
 
 
 def _settle_combined(
@@ -315,8 +390,16 @@ def _settle_combined(
         return _from_bool(
             _result_matches(match[1], h, a) and (both if match[2] == "YES" else not both)
         )
+    if market_id == "RESULT_OR_BTTS" and (
+        match := re.fullmatch(r"(HOME|DRAW|AWAY)_(YES|NO)", selection)
+    ):
+        return _from_bool(
+            _result_matches(match[1], h, a) or (both if match[2] == "YES" else not both)
+        )
     if market_id == "DOUBLE_CHANCE_BTTS" and (
-        match := re.fullmatch(r"(HOME_OR_DRAW|DRAW_OR_AWAY|HOME_OR_AWAY)_(YES|NO)", selection)
+        match := re.fullmatch(
+            r"(HOME_OR_DRAW|DRAW_OR_AWAY|AWAY_OR_DRAW|HOME_OR_AWAY)_(YES|NO)", selection
+        )
     ):
         return _from_bool(_dc_matches(match[1], h, a) and (both if match[2] == "YES" else not both))
     if market_id == "RESULT_GOALS" and (
@@ -325,9 +408,15 @@ def _settle_combined(
         line = _parse_line(match[3])
         goals_ok = (h + a > line) if match[2] == "OVER" else (h + a < line)
         return _from_bool(_result_matches(match[1], h, a) and goals_ok)
+    if market_id == "RESULT_OR_GOALS" and (
+        match := re.fullmatch(r"(HOME|DRAW|AWAY)_(OVER|UNDER)", selection)
+    ):
+        goals_ok = (h + a > 2.5) if match[2] == "OVER" else (h + a < 2.5)
+        return _from_bool(_result_matches(match[1], h, a) or goals_ok)
     if market_id == "DOUBLE_CHANCE_GOALS" and (
         match := re.fullmatch(
-            r"(HOME_OR_DRAW|DRAW_OR_AWAY|HOME_OR_AWAY)_(OVER|UNDER)_(\d+_\d+)", selection
+            r"(HOME_OR_DRAW|DRAW_OR_AWAY|AWAY_OR_DRAW|HOME_OR_AWAY)_(OVER|UNDER)_(\d+_\d+)",
+            selection,
         )
     ):
         line = _parse_line(match[3])
@@ -490,7 +579,10 @@ def _pre_score_blocker(
 ) -> SettlementOutcome | None:
     if data.fixture_status in _VOID_STATUSES:
         return _void("MATCH_VOID", period)
-    if get_market_spec(market_id) is None or market_id == "UNMAPPED":
+    if (
+        market_id not in _PROJECTION_REGULATION_MARKETS
+        and (get_market_spec(market_id) is None or market_id == "UNMAPPED")
+    ):
         return _pending("UNSUPPORTED_MARKET", period)
     if market_id in _EVENT_OR_PLAYER_MARKETS:
         return _pending("EVENT_DATA_UNAVAILABLE", period)
@@ -501,12 +593,21 @@ def _pre_score_blocker(
     return None
 
 
+def _normalize_market_selection(market_id: str, selection: str) -> tuple[str, str]:
+    if line_match := _TOTAL_GOALS_LINE_RE.fullmatch(market_id):
+        sel_upper = selection.strip().upper()
+        if sel_upper in {"OVER", "UNDER"}:
+            return "TOTAL_GOALS", f"TOTAL_{sel_upper}_{line_match[1]}"
+    return market_id, selection
+
+
 def settle_market(
     market_id: str,
     selection: str,
     data: MatchSettlementData,
 ) -> SettlementOutcome:
     """Settle a canonical market and selection against verified match data."""
+    market_id, selection = _normalize_market_selection(market_id, selection)
     spec = get_market_spec(market_id)
     period = spec.period.value if spec is not None else "REGULATION_90"
 

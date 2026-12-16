@@ -74,13 +74,46 @@ export type Fixture = {
 const rivalryKinds = ["DERBY", "RIVALRY"] as const;
 const rivalryTypes = ["SAME_CITY", "REGIONAL", "HISTORIC", "CULTURAL_OR_POLITICAL", "INSTITUTIONAL"] as const;
 
-export type HighProbabilityMarketOutcome = "WON" | "LOST" | "VOID";
+export type HighProbabilityMarketOutcome = "WON" | "LOST" | "VOID" | "PENDING";
 
 export type FixtureHighProbabilityOutcomeSummary = {
   status: "SETTLED";
   won_count: number;
   eligible_count: number;
   void_count: number;
+  pending_count?: number;
+};
+
+export type HighProbabilitySettlementFailedFixture = {
+  fixture_id: string;
+  label: string;
+  reason: string;
+};
+
+export type HighProbabilitySettlementSummary = {
+  enqueued: number;
+  fixtures_scanned: number;
+  fixtures_settled: number;
+  fixtures_pending: number;
+  fixtures_failed: number;
+  predictions_settled: number;
+  predictions_won: number;
+  predictions_lost: number;
+  predictions_void: number;
+  predictions_pending: number;
+  failed_fixtures?: HighProbabilitySettlementFailedFixture[];
+};
+
+export type HighProbabilitySettlementRun = {
+  run_id: string;
+  status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
+  date?: string;
+  joined?: boolean;
+  requested_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  summary?: HighProbabilitySettlementSummary | null;
+  error?: string | null;
 };
 
 export type FixtureHighProbabilitySummary = {

@@ -595,3 +595,129 @@ func TestHighProbabilityOutcomeFractionsVoidDuplicatesAndCorrections(t *testing.
 		}
 	}
 }
+
+func TestApplyPersistedHighProbabilitySettlementsPartialAndVoid(t *testing.T) {
+	entries := []QualifyingMarketEntry{
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "RESULT_1X2", SelectionKey: "HOME"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DOUBLE_CHANCE", SelectionKey: "HOME_OR_DRAW"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_1_5", SelectionKey: "OVER"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "OVER"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "BTTS", SelectionKey: "YES"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_TO_SCORE", SelectionKey: "HOME_YES"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DRAW_NO_BET", SelectionKey: "HOME"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5"},
+	}
+	persisted := map[persistedSettlementKey]string{
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "RESULT_1X2", SelectionKey: "HOME"}:           HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DOUBLE_CHANCE", SelectionKey: "HOME_OR_DRAW"}: HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_1_5", SelectionKey: "OVER"}:      HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "OVER"}:      HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "BTTS", SelectionKey: "YES"}:                 HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_TO_SCORE", SelectionKey: "HOME_YES"}:   HighProbOutcomeLost,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DRAW_NO_BET", SelectionKey: "HOME"}:          HighProbOutcomeVoid,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5"}:    HighProbOutcomePending,
+	}
+
+	out, summary, used := applyPersistedHighProbabilitySettlements(entries, persisted)
+	if !used || summary == nil {
+		t.Fatalf("expected persisted settlement summary, used=%v summary=%v", used, summary)
+	}
+	if summary.WonCount != 5 || summary.EligibleCount != 6 || summary.VoidCount != 1 || summary.PendingCount != 1 {
+		t.Fatalf("expected 5/6 with 1 void and 1 pending, got %+v", summary)
+	}
+	if out[7].Outcome == nil || *out[7].Outcome != HighProbOutcomePending {
+		t.Fatalf("expected CORNERS_TOTAL to be PENDING, got %v", out[7].Outcome)
+	}
+}
+
+type hpSettlementSyncStub struct {
+	unavailableSyncRunner
+	run      SyncRun
+	conflict bool
+	started  []SyncRequest
+}
+
+func (s *hpSettlementSyncStub) Start(_ context.Context, req SyncRequest) (SyncRun, error) {
+	s.started = append(s.started, req)
+	if s.conflict {
+		return SyncRun{}, syncConflictError{ActiveRun: s.run}
+	}
+	return s.run, nil
+}
+
+func (s *hpSettlementSyncStub) Get(_ context.Context, id string) (SyncRun, error) {
+	if id != s.run.ID {
+		return SyncRun{}, errSyncRunNotFound
+	}
+	return s.run, nil
+}
+
+func TestHighProbabilitySettlementHandlersStartDedupAndSummary(t *testing.T) {
+	now := time.Date(2026, 12, 16, 1, 0, 0, 0, time.UTC)
+	stub := &hpSettlementSyncStub{
+		run: SyncRun{
+			ID:          "hp-run-1",
+			Type:        SyncHighProbabilitySettlement,
+			Status:      "SUCCEEDED",
+			RequestedAt: now,
+			Summary: map[string]any{
+				"fixtures_scanned":    3,
+				"fixtures_settled":    2,
+				"fixtures_pending":    1,
+				"predictions_settled": 12,
+				"predictions_won":     10,
+				"predictions_lost":    2,
+			},
+		},
+	}
+	application := NewWithSyncRunner(
+		Config{AllowedOrigin: "http://localhost:3000"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		readinessStub{},
+		unavailableProductStore{},
+		stub,
+	)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/high-probability-settlement", bytes.NewReader([]byte("{}")))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /v1/high-probability-settlement status = %d, want 202 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(stub.started) != 1 || stub.started[0].Type != SyncHighProbabilitySettlement || stub.started[0].PendingOnly {
+		t.Fatalf("unexpected sync request: %+v", stub.started)
+	}
+
+	// Duplicate concurrent request joins active run instead of starting another.
+	stub.conflict = true
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/high-probability-settlement", bytes.NewReader([]byte("{}")))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusAccepted {
+		t.Fatalf("dedup POST status = %d, want 202", rec2.Code)
+	}
+	var joined highProbSettlementStatus
+	if err := json.Unmarshal(rec2.Body.Bytes(), &joined); err != nil {
+		t.Fatalf("decode joined response: %v", err)
+	}
+	if !joined.Joined || joined.RunID != "hp-run-1" {
+		t.Fatalf("expected joined=true run_id=hp-run-1, got %+v", joined)
+	}
+
+	// GET status returns parsed summary.
+	req3 := httptest.NewRequest(http.MethodGet, "/v1/high-probability-settlement/hp-run-1", nil)
+	rec3 := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, want 200", rec3.Code)
+	}
+	var statusResp highProbSettlementStatus
+	if err := json.Unmarshal(rec3.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode status response: %v", err)
+	}
+	if statusResp.Summary == nil || statusResp.Summary.FixturesSettled != 2 || statusResp.Summary.PredictionsWon != 10 {
+		t.Fatalf("unexpected summary: %+v", statusResp.Summary)
+	}
+}

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureExplorer } from "@/components/fixture-explorer";
 import { ExpandedFixture } from "@/components/expanded-fixture";
+import { HighProbabilityMarketsPanel } from "@/components/high-probability-markets-panel";
 import { MarketThresholdsConsole } from "@/components/admin/market-thresholds-console";
 import { OwnerSessionProvider } from "@/components/external-sources/owner-actions";
 import { parseFixtureGroups, type MarketThresholdsView } from "@/lib/contracts";
@@ -472,11 +473,107 @@ describe("MarketThresholdsConsole", () => {
     // Valid global threshold calls POST /admin/api/market-thresholds/global
     fireEvent.change(globalInput, { target: { value: "75" } });
     fireEvent.click(screen.getByRole("button", { name: "Save global default" }));
-    await waitFor(() => {
+      await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/admin/api/market-thresholds/global",
         expect.objectContaining({ method: "POST" }),
       );
     });
+  });
+});
+
+describe("Manual High-Probability Settlement & Partial/Void Visuals", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("triggers manual settlement button, prevents duplicate clicks, and reports successes and unresolved fixtures", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    let postCalls = 0;
+    let pollCalls = 0;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1/competitions")) return okJson([]);
+      if (url.includes("/v1/fixtures?")) {
+        return okJson({ groups: [{ competition, fixtures: [qualifyingFixtureRaw] }], checkpoint: "v1;fixtures:2026-12-15=1" });
+      }
+      if (url.endsWith("/v1/high-probability-settlement") && init?.method === "POST") {
+        postCalls += 1;
+        return okJson({ run_id: "hp-run-42", status: "RUNNING", requested_at: "2026-12-16T01:00:00Z" });
+      }
+      if (url.endsWith("/v1/high-probability-settlement")) {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url.includes("/v1/high-probability-settlement/hp-run-42")) {
+        pollCalls += 1;
+        return okJson({
+          run_id: "hp-run-42",
+          status: "SUCCEEDED",
+          requested_at: "2026-12-16T01:00:00Z",
+          summary: {
+            enqueued: 3,
+            fixtures_scanned: 3,
+            fixtures_settled: 2,
+            fixtures_pending: 1,
+            fixtures_failed: 0,
+            predictions_settled: 11,
+            predictions_won: 9,
+            predictions_lost: 2,
+            predictions_void: 0,
+            predictions_pending: 12,
+            failed_fixtures: [
+              { fixture_id: "f-levski", label: "Levski Sofia vs Ludogorets", reason: "QUALIFIED_SCORE_UNAVAILABLE" },
+            ],
+          },
+        });
+      }
+      return okJson({});
+    }));
+
+    render(<FixtureExplorer initialDate="2026-12-15" />);
+    const btn = await screen.findByRole("button", { name: "Settle High-Probability Predictions" });
+    fireEvent.click(btn);
+    expect(btn.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(btn);
+    expect(postCalls).toBe(1);
+
+    await waitFor(() => {
+      expect(pollCalls).toBeGreaterThanOrEqual(1);
+    }, { timeout: 3000 });
+    expect(await screen.findByText(/Processed 3 fixtures · 2 settled \(11 predictions: 9 won, 2 lost\)/i)).toBeTruthy();
+    expect(screen.getByText(/Levski Sofia vs Ludogorets \(QUALIFIED_SCORE_UNAVAILABLE\)/i)).toBeTruthy();
+  });
+
+  it("renders settled green/red rows alongside pending and void badges excluded from the denominator", () => {
+    const partialData = {
+      ...highProbPayload,
+      qualifying_count: 4,
+      outcome: { status: "SETTLED" as const, won_count: 1, eligible_count: 2, void_count: 1, pending_count: 1 },
+      markets: [
+        { ...highProbPayload.markets[0], outcome: "WON" as const },
+        { ...highProbPayload.markets[1], outcome: "LOST" as const },
+        { ...highProbPayload.markets[0], market_id: "DRAW_NO_BET", market_name: "Draw No Bet", selection_key: "HOME", selection_label: "Home", outcome: "VOID" as const },
+        { ...highProbPayload.markets[0], market_id: "CORNERS_TOTAL", market_name: "Corners Total", selection_key: "OVER_8_5", selection_label: "Over 8.5", outcome: "PENDING" as const },
+      ],
+    };
+
+    const { container } = render(
+      <HighProbabilityMarketsPanel
+        data={partialData}
+        fixtureStatus="FINISHED"
+        loading={false}
+        error={null}
+        retry={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("1/2")).toBeTruthy();
+    expect(screen.getByText("Void")).toBeTruthy();
+    expect(screen.getByText("Pending")).toBeTruthy();
+    expect(container.querySelectorAll('[data-market-outcome="WON"]').length).toBe(1);
+    expect(container.querySelectorAll('[data-market-outcome="LOST"]').length).toBe(1);
+    expect(container.querySelectorAll('[data-market-outcome="VOID"]').length).toBe(1);
+    expect(container.querySelectorAll('[data-market-outcome="PENDING"]').length).toBe(1);
   });
 });

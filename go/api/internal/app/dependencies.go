@@ -78,6 +78,7 @@ func requireSoccerwayQueueSchema(ctx context.Context, pool *pgxpool.Pool) error 
 var syncSchemaProbes = map[SyncType]string{
 	SyncExternalPredictions:      `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,
 	SyncExternalSettlement:       "SELECT to_regprocedure('football.guard_external_settlement_transition()') IS NOT NULL",
+	SyncHighProbabilitySettlement: "SELECT to_regclass('football.high_probability_settlement_work') IS NOT NULL",
 	SyncManualBackup:             gooseMigrationAppliedProbe(backupJobsMigration),
 	SyncResultRecovery:           "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
 	SyncRivalryMaintenance:       "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
