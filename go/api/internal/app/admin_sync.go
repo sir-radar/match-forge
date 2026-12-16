@@ -165,8 +165,9 @@ type SyncRequest struct {
 	BackupGovernedSHA256    string   `json:"-"`
 	BackupJobID             string   `json:"-"`
 	// A Fixtures score refresh: result recovery limited to one local matchday.
-	ScoreRefreshMatchday string `json:"-"`
-	ScoreRefreshTimezone string `json:"-"`
+	ScoreRefreshMatchday   string `json:"-"`
+	ScoreRefreshTimezone   string `json:"-"`
+	ScoreRefreshFixtureIDs string `json:"-"`
 	// Fixtures Resolve Duplicates: the duplicate rules limited to one local matchday.
 	DuplicateResolutionMatchday string `json:"-"`
 	DuplicateResolutionTimezone string `json:"-"`
@@ -379,6 +380,7 @@ type CommandSyncRunner struct {
 	mu                    sync.Mutex
 	active                map[string]*syncRunControl
 	resolutionWake        chan struct{}
+	resultRecoveryWake    chan struct{}
 	soccerwayLiveHandoff  chan struct{}
 	soccerwayDispatchWake chan struct{}
 	backupWake            chan struct{}
@@ -449,6 +451,7 @@ func NewCommandSyncRunner(
 		ctx: ctx, pool: pool, repoRoot: repoRoot, logger: logger,
 		active:                make(map[string]*syncRunControl),
 		resolutionWake:        make(chan struct{}, 1),
+		resultRecoveryWake:    make(chan struct{}, 1),
 		soccerwayLiveHandoff:  make(chan struct{}, 1),
 		soccerwayDispatchWake: make(chan struct{}, 1),
 		backupWake:            make(chan struct{}, 1),
@@ -666,8 +669,9 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"source_timezone":        request.ExternalTimezone,
 		"source_version":         request.ExternalVersion,
 		"official_scope":         request.OfficialScope,
-		"score_refresh_matchday": request.ScoreRefreshMatchday,
-		"score_refresh_timezone": request.ScoreRefreshTimezone,
+		"score_refresh_matchday":    request.ScoreRefreshMatchday,
+		"score_refresh_timezone":    request.ScoreRefreshTimezone,
+		"score_refresh_fixture_ids": request.ScoreRefreshFixtureIDs,
 		"duplicate_resolution_matchday": valueOrDefault(request.DuplicateResolutionMatchday, valueOrDefault(request.DateCorrectionMatchday, func() string {
 			if request.DuplicateSubmitPayload != "" {
 				return "manual-duplicate-submit"
@@ -817,7 +821,51 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 		if isSoccerwaySync(request.Type) {
 			runner.wakeSoccerwayDispatch()
 		}
+		if status == string(SyncRunSucceeded) && (liveSyncLane(request.Type) || request.Type == SyncSoccerVital) {
+			if runner.hasNewlyEligibleRecoveryFixtures(context.WithoutCancel(runner.ctx)) {
+				runner.WakeResultRecovery()
+			}
+		}
 	}
+}
+
+// ResultRecoveryWake returns the coalescing channel signalled when a live sync
+// finishes with fixtures that newly qualify for result recovery.
+func (runner *CommandSyncRunner) ResultRecoveryWake() <-chan struct{} {
+	return runner.resultRecoveryWake
+}
+
+// WakeResultRecovery requests an immediate result-recovery pass without blocking.
+func (runner *CommandSyncRunner) WakeResultRecovery() {
+	if runner == nil || runner.resultRecoveryWake == nil {
+		return
+	}
+	select {
+	case runner.resultRecoveryWake <- struct{}{}:
+	default:
+	}
+}
+
+func (runner *CommandSyncRunner) hasNewlyEligibleRecoveryFixtures(ctx context.Context) bool {
+	if runner.pool == nil {
+		return false
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var exists bool
+	err := runner.pool.QueryRow(queryCtx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM football.product_result_recovery_candidates c
+			WHERE c.identity_status = 'VERIFIED'
+			  AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
+			  AND c.kickoff_at >= statement_timestamp() - interval '2 days'
+			  AND NOT EXISTS (
+				  SELECT 1 FROM football.product_result_recovery_state s
+				  WHERE s.fixture_id = c.fixture_id
+			  )
+		)`).Scan(&exists)
+	return err == nil && exists
 }
 
 const completeSyncRun = `UPDATE football.product_sync_runs
@@ -1271,6 +1319,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.FullHistory, _ = run.Parameters["full_history"].(bool)
 	request.ScoreRefreshMatchday = stringParameter(run.Parameters, "score_refresh_matchday")
 	request.ScoreRefreshTimezone = stringParameter(run.Parameters, "score_refresh_timezone")
+	request.ScoreRefreshFixtureIDs = stringParameter(run.Parameters, "score_refresh_fixture_ids")
 	request.DateCorrectionMatchday = stringParameter(run.Parameters, "date_correction_matchday")
 	request.DateCorrectionTimezone = stringParameter(run.Parameters, "date_correction_timezone")
 	request.IntegrityCompetitionID = stringParameter(run.Parameters, "competition_id")
@@ -2302,6 +2351,9 @@ func appendResultRecoveryArgs(args []string, request SyncRequest) []string {
 			"--timezone", request.ScoreRefreshTimezone)
 		if request.IntegrityCompetitionID != "" {
 			args = append(args, "--competition-id", request.IntegrityCompetitionID)
+		}
+		if request.ScoreRefreshFixtureIDs != "" {
+			args = append(args, "--fixture-ids", request.ScoreRefreshFixtureIDs)
 		}
 	}
 	return args

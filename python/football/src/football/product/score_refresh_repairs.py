@@ -61,6 +61,7 @@ WHERE f.kickoff_at >= %(start)s AND f.kickoff_at < %(end)s
   AND f.status NOT IN ('POSTPONED', 'CANCELLED', 'ABANDONED', 'SUSPENDED')
   AND NOT (f.status IN ('LIVE', 'HALF_TIME')
            AND f.kickoff_at >= statement_timestamp() - interval '4 hours')
+  AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
   AND (%(competition_root)s::uuid IS NULL
        OR football.product_competition_root(f.competition_id) = %(competition_root)s)
   AND {SERVED.format(f="f")}
@@ -314,9 +315,16 @@ def build_repair_plan(
     timezone: str,
     competition_root: UUID | None = None,
     consensus: Mapping[str, object] | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
 ) -> dict[str, Any]:
     """Classify unresolved Score Refresh issues and plan non-blocking background repairs."""
-    params = {"start": window[0], "end": window[1], "competition_root": competition_root}
+    scoped_ids = list(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
+    params = {
+        "start": window[0],
+        "end": window[1],
+        "competition_root": competition_root,
+        "fixture_ids": scoped_ids,
+    }
     rows = connection.execute(_UNRESOLVED_FIXTURES_SQL, params).fetchall()
     unlinked_row = connection.execute(_UNLINKED_OBS_SQL, params).fetchone()
     connection.commit()

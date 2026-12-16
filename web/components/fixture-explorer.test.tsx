@@ -838,6 +838,20 @@ describe("FixtureExplorer", () => {
     let resolvePendingScore: ((res: Response) => void) | null = null;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
       const url = String(input);
+      if (url.includes("/v1/fixtures?")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          date: "2026-09-29",
+          groups: [{
+            competition: { id: "comp-1", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: false, team_stats: false }, availability_status: "FORECAST_AVAILABLE", sources: {} },
+            fixtures: [{
+              id: "awaiting-1", kickoff_at: "2026-09-29T10:00:00Z", status: "SCHEDULED", lifecycle_state: "AWAITING_RESULT",
+              result_score_basis: "UNKNOWN", home: { id: "h", name: "Arsenal", crest_url: null }, away: { id: "a", name: "Chelsea", crest_url: null },
+              home_score: null, away_score: null, venue: null, round: null, forecast_availability: "FORECAST_AVAILABLE",
+              forecast: { id: "f", expected_home_goals: 1.5, expected_away_goals: 1, probabilities: { home: 0.55, draw: 0.35, away: 0.1 } },
+            }],
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
       if (url.endsWith("/v1/score-refresh")) {
         const body = JSON.parse(String(options?.body ?? "{}"));
         if (body.competition_id) {
@@ -926,7 +940,7 @@ describe("FixtureExplorer", () => {
         competition_id: "comp-1", reused: false, recovered: 1, states: { VERIFIED: 1 },
       }), { status: 200, headers: { "Content-Type": "application/json" } }));
     });
-    await waitFor(() => expect(screen.getByTestId("competition-integrity-feedback")).toHaveTextContent(/1 score recovered/));
+    await waitFor(() => expect(screen.getByTestId("competition-integrity-feedback")).toHaveTextContent(/1 score updated/));
     expect(scoresBtn).toHaveAttribute("aria-busy", "false");
 
     // Dismissing completion persists in localStorage.
@@ -934,4 +948,42 @@ describe("FixtureExplorer", () => {
     expect(screen.queryByTestId("competition-integrity-feedback")).not.toBeInTheDocument();
   });
 
+  it("submits only Awaiting Results fixture IDs even when team or status filters are active", async () => {
+    window.localStorage?.clear?.();
+    const original = fetch;
+    const postedBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1/fixtures?")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          date: "2026-09-29",
+          groups: [{
+            competition: { id: "comp-1", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: false, team_stats: false }, availability_status: "FORECAST_AVAILABLE", sources: {} },
+            fixtures: [
+              { id: "await-1", kickoff_at: "2026-09-29T10:00:00Z", status: "SCHEDULED", lifecycle_state: "AWAITING_RESULT", result_score_basis: "UNKNOWN", home: { id: "h1", name: "Arsenal", crest_url: null }, away: { id: "a1", name: "Chelsea", crest_url: null }, home_score: null, away_score: null, venue: null, round: null, forecast_availability: "FORECAST_AVAILABLE", forecast: null },
+              { id: "await-2", kickoff_at: "2026-09-29T11:00:00Z", status: "SUSPENDED", lifecycle_state: "AWAITING_RESULT", result_score_basis: "UNKNOWN", home: { id: "h2", name: "Roma", crest_url: null }, away: { id: "a2", name: "Lazio", crest_url: null }, home_score: null, away_score: null, venue: null, round: null, forecast_availability: "FORECAST_AVAILABLE", forecast: null },
+              { id: "settled-1", kickoff_at: "2026-09-29T09:00:00Z", status: "FINISHED", lifecycle_state: "FINISHED", result_score_basis: "REGULATION_90", home: { id: "h3", name: "Inter", crest_url: null }, away: { id: "a3", name: "Milan", crest_url: null }, home_score: 1, away_score: 0, venue: null, round: null, forecast_availability: "FORECAST_AVAILABLE", forecast: null },
+              { id: "live-1", kickoff_at: "2026-09-29T15:00:00Z", status: "LIVE", lifecycle_state: "LIVE", result_score_basis: "UNKNOWN", home: { id: "h4", name: "Porto", crest_url: null }, away: { id: "a4", name: "Braga", crest_url: null }, home_score: 0, away_score: 0, venue: null, round: null, forecast_availability: "FORECAST_AVAILABLE", forecast: null },
+            ],
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      if (url.endsWith("/v1/score-refresh")) {
+        postedBodies.push(JSON.parse(String(options?.body ?? "{}")));
+        return Promise.resolve(new Response(JSON.stringify({
+          run_id: "run-await-only", status: "SUCCEEDED", date: "2026-09-29", timezone: "Africa/Lagos",
+          reused: false, recovered: 2, result: { outcome: "COMPLETE", selected: 2, resolved: 2, refreshed: 2 },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return original(input, options);
+    }));
+
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("4 matching fixtures of 4");
+    // Filter UI down to Finished only — Refresh all scores must still submit both awaiting IDs.
+    fireEvent.click(screen.getByRole("button", { name: /^Finished/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh all scores" }));
+    await waitFor(() => expect(postedBodies).toHaveLength(1));
+    expect(postedBodies[0].fixture_ids).toEqual(["await-1", "await-2"]);
+  });
 });

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import urllib.error
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -305,6 +305,11 @@ def build_parser() -> argparse.ArgumentParser:
     recovery = commands.add_parser("recover-results")
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
+    recovery.add_argument(
+        "--fixture-ids",
+        default=None,
+        help="comma-separated awaiting-result fixture UUIDs for score refresh",
+    )
     recovery.add_argument(
         "--matchday",
         type=date.fromisoformat,
@@ -1529,6 +1534,7 @@ def _score_refresh_fotmob_client(
     window: tuple[datetime, datetime] | None,
     fixture_id: UUID | None,
     competition_root: UUID | None,
+    fixture_ids: Sequence[UUID] | None = None,
 ) -> tuple[FotmobClient, Any]:
     from football.product.score_refresh_fotmob import create_score_refresh_fotmob_client
 
@@ -1537,6 +1543,7 @@ def _score_refresh_fotmob_client(
         day=day,
         window=window,
         fixture_id=fixture_id,
+        fixture_ids=fixture_ids,
         competition_root=competition_root,
     )
 
@@ -1578,6 +1585,8 @@ def _score_refresh_fotmob_step(
     args: argparse.Namespace,
     window: tuple[datetime, datetime] | None,
     competition_root: UUID | None,
+    *,
+    fixture_ids: Sequence[UUID] | None = None,
 ) -> tuple[str, RecoveryStep]:
     from football.product.provider_history_scopes import RetainedLeaguePages
 
@@ -1600,6 +1609,7 @@ def _score_refresh_fotmob_step(
             window=window,
             fixture_id=args.fixture_id,
             competition_root=competition_root,
+            fixture_ids=fixture_ids,
         )
         client.attach_page_cache(RetainedLeaguePages(sync))
         try:
@@ -1610,6 +1620,7 @@ def _score_refresh_fotmob_step(
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
+                fixture_ids=fixture_ids,
                 window=window,
                 competition_root=competition_root,
             )
@@ -1628,11 +1639,14 @@ def _maybe_add_score_refresh_fotmob(
     competition_root: UUID | None,
     *,
     score_only: bool,
+    fixture_ids: Sequence[UUID] | None = None,
 ) -> None:
     from football.product.score_refresh_fotmob import score_refresh_fotmob_enabled
 
     if score_only and score_refresh_fotmob_enabled():
-        steps.append(_score_refresh_fotmob_step(args, window, competition_root))
+        steps.append(
+            _score_refresh_fotmob_step(args, window, competition_root, fixture_ids=fixture_ids)
+        )
 
 
 def _recovery_steps(
@@ -1641,6 +1655,8 @@ def _recovery_steps(
     competition_root: UUID | None = None,
     *,
     score_only: bool = False,
+    fixture_ids: Sequence[UUID] | None = None,
+    api_football_fixture_ids: Sequence[UUID] | None = None,
 ) -> list[tuple[str, RecoveryStep]]:
     """Each enabled provider's recovery pass, in preference order, on a given connection.
 
@@ -1649,7 +1665,9 @@ def _recovery_steps(
     no entity it does not already map.
     """
     steps: list[tuple[str, RecoveryStep]] = []
-    _maybe_add_score_refresh_fotmob(steps, args, window, competition_root, score_only=score_only)
+    _maybe_add_score_refresh_fotmob(
+        steps, args, window, competition_root, score_only=score_only, fixture_ids=fixture_ids
+    )
     providers: tuple[
         tuple[
             str,
@@ -1702,6 +1720,7 @@ def _recovery_steps(
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
+                fixture_ids=fixture_ids,
                 window=window,
                 competition_root=competition_root,
             )
@@ -1717,6 +1736,7 @@ def _recovery_steps(
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
+                fixture_ids=fixture_ids,
                 routes=tuple(getattr(args, "soccerway_route", ()) or ()),
                 window=window,
                 competition_root=competition_root,
@@ -1734,13 +1754,15 @@ def _recovery_steps(
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
+                fixture_ids=fixture_ids,
                 window=window,
                 competition_root=competition_root,
             )
 
         steps.append(("soccervital", run_soccervital))
     api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
-    if api_key:
+    af_ids = api_football_fixture_ids if api_football_fixture_ids is not None else fixture_ids
+    if api_key and (af_ids is None or len(af_ids) > 0):
 
         def run_api_football(connection: psycopg.Connection[Any]) -> dict[str, object]:
             product = _product_sync()(
@@ -1760,6 +1782,7 @@ def _recovery_steps(
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
+                fixture_ids=af_ids,
                 window_days=_api_football_recovery_window(),
                 reserve=_api_football_recovery_reserve(),
                 window=window,
@@ -1810,6 +1833,7 @@ def _classify_score_refresh_repairs(
     competition_root: UUID | None,
     *,
     consensus: dict[str, object] | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
 ) -> dict[str, object]:
     try:
         from football.product.score_refresh_repairs import build_repair_plan
@@ -1822,66 +1846,58 @@ def _classify_score_refresh_repairs(
             timezone=args.timezone,
             competition_root=competition_root,
             consensus=consensus,
+            fixture_ids=fixture_ids,
         )
     except Exception as error:  # noqa: BLE001 - repair classification must never lose scores
         return {"actions": [], "manual_review": [], "classification_error": str(error)[:200]}
 
 
-def _refresh_scores(
-    connection: psycopg.Connection[Any], args: argparse.Namespace
+def _parse_fixture_ids(raw: str | None) -> list[UUID]:
+    if not raw:
+        return []
+    parsed: list[UUID] = []
+    seen: set[UUID] = set()
+    for token in raw.split(","):
+        cleaned = token.strip()
+        if not cleaned:
+            continue
+        fid = UUID(cleaned)
+        if fid not in seen:
+            seen.add(fid)
+            parsed.append(fid)
+    return parsed
+
+
+def _run_score_refresh_providers(
+    args: argparse.Namespace,
+    window: tuple[datetime, datetime],
+    competition_root: UUID | None,
+    remaining_after_prepass: Sequence[UUID],
+    resolved_by_prepass: set[str],
+    fixtures_count: int,
+    errors: dict[str, str],
+    timings: dict[str, float],
+    report: Callable[[dict[str, object]], None],
 ) -> dict[str, object]:
-    """Score refresh for one local matchday (see ``football.product.score_refresh``).
+    from football.product.result_recovery import RESOLVED
+    from football.product.score_refresh import SCORE_ONLY, bind_write_scope
 
-    Scores only: every session runs under the ``score_only`` write scope, and no
-    identity reconciliation, duplicate consolidation, kickoff relocation, fixture
-    discovery or competition alignment runs. Retained provider evidence is applied
-    first; PitchAPI, Soccerway and SoccerVital then run at once (FotMob is excluded
-    from Score Refresh), each on its own connection, and API-Football runs last so
-    its daily quota is spent only on fixtures the others left unresolved.
-    """
-    if args.date is not None or args.fixture_id is not None:
-        raise ValueError("--matchday cannot be combined with --date or --fixture-id")
-    try:
-        window = matchday_window(args.matchday, args.timezone)
-    except (ValueError, LookupError) as error:
-        raise ValueError(f"invalid time zone {args.timezone!r}") from error
-    from football.product.score_refresh import (
-        SCORE_ONLY,
-        bind_write_scope,
-        matchday_fixtures,
-        recover_from_retained_evidence,
-        resolve_competition_root,
+    wave1_steps = _recovery_steps(
+        args,
+        window,
+        competition_root=competition_root,
+        score_only=True,
+        fixture_ids=remaining_after_prepass,
+        api_football_fixture_ids=[],
     )
-
-    started = time.monotonic()
-    timings: dict[str, float] = {}
-    run_id = _sync_run_id()
-    errors: dict[str, str] = {}
-
-    def report(patch: dict[str, object]) -> None:
-        if run_id is not None:
-            merge_run_summary(args.database_url, run_id, {"progress": patch})
-
-    def timed(name: str, since: float) -> float:
-        now = time.monotonic()
-        timings[name] = round(now - since, 3)
-        return now
-
-    mark = time.monotonic()
-    bind_write_scope(connection, SCORE_ONLY)
-    competition_root = resolve_competition_root(connection, getattr(args, "competition_id", None))
-    fixtures = matchday_fixtures(connection, window, competition_root=competition_root)
-    mark = timed("fixture_selection", mark)
-    steps = _recovery_steps(args, window, competition_root=competition_root, score_only=True)
+    has_api_football = bool(os.environ.get("API_FOOTBALL_API_KEY", ""))
     progress: dict[str, object] = {
-        "phase": "EVIDENCE",
-        "fixtures_in_scope": len(fixtures),
-        "providers_total": len(steps),
+        "phase": "PROVIDERS",
+        "fixtures_in_scope": fixtures_count,
+        "providers_total": len(wave1_steps) + (1 if has_api_football else 0),
         "providers_completed": 0,
     }
     report(progress)
-    prepass = recover_from_retained_evidence(connection, fixtures)
-    mark = timed("retained_evidence", mark)
     completed = 0
     lock = threading.Lock()
 
@@ -1902,23 +1918,140 @@ def _refresh_scores(
 
         return run
 
-    progress["phase"] = "PROVIDERS"
-    report(progress)
-    scheduled = [(name, isolated(name, step)) for name, step in steps]
-    if any(name == "api_football" for name, _ in scheduled):
-        # Load API-Football's forecasting dependencies while the others fetch.
-        scheduled.append(("api_football_import", lambda: {"loaded": _product_sync() is not None}))
-    results: dict[str, object] = run_concurrently([s for s in scheduled if s[0] != "api_football"])
+    scheduled_wave1 = [(name, isolated(name, step)) for name, step in wave1_steps]
+    if has_api_football:
+        scheduled_wave1.append(
+            ("api_football_import", lambda: {"loaded": _product_sync() is not None})
+        )
+    results = run_concurrently(scheduled_wave1)
     results.pop("api_football_import", None)
-    results.update(run_concurrently([s for s in scheduled if s[0] == "api_football"]))
+
+    resolved_so_far = set(resolved_by_prepass)
+    for result in results.values():
+        if isinstance(result, Mapping):
+            rf = result.get("fixtures")
+            if isinstance(rf, Mapping):
+                resolved_so_far |= {f for f, o in rf.items() if o in RESOLVED}
+    remaining_af = [fid for fid in remaining_after_prepass if str(fid) not in resolved_so_far]
+    if has_api_football and remaining_af:
+        af_steps = [
+            (name, isolated(name, step))
+            for name, step in _recovery_steps(
+                args,
+                window,
+                competition_root=competition_root,
+                score_only=True,
+                fixture_ids=remaining_af,
+            )
+            if name == "api_football"
+        ]
+        results.update(run_concurrently(af_steps))
+    report({**progress, "phase": "SUMMARY", "providers_completed": completed})
+    return results
+
+
+def _refresh_scores(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Score refresh for awaiting-result fixtures of one local matchday.
+
+    Scores only: every session runs under the ``score_only`` write scope, and no
+    identity reconciliation, duplicate consolidation, kickoff relocation, fixture
+    discovery or competition alignment runs. Only the submitted Awaiting Results
+    fixture IDs (revalidated against ``is_awaiting_result``) are processed; the
+    refresh never falls back to all fixtures of the day.
+    """
+    if args.date is not None or args.fixture_id is not None:
+        raise ValueError("--matchday cannot be combined with --date or --fixture-id")
+    requested_ids = _parse_fixture_ids(getattr(args, "fixture_ids", None))
+    if not requested_ids:
+        raise ValueError("--matchday score refresh requires non-empty --fixture-ids")
+    try:
+        window = matchday_window(args.matchday, args.timezone)
+    except (ValueError, LookupError) as error:
+        raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    from football.product.score_refresh import (
+        SCORE_ONLY,
+        bind_write_scope,
+        empty_refresh_summary,
+        recover_from_retained_evidence,
+        resolve_competition_root,
+        select_eligible_awaiting_fixtures,
+    )
+
+    started = time.monotonic()
+    timings: dict[str, float] = {}
+    run_id = _sync_run_id()
+    errors: dict[str, str] = {}
+
+    def report(patch: dict[str, object]) -> None:
+        if run_id is not None:
+            merge_run_summary(args.database_url, run_id, {"progress": patch})
+
+    def timed(name: str, since: float) -> float:
+        now = time.monotonic()
+        timings[name] = round(now - since, 3)
+        return now
+
+    mark = time.monotonic()
+    bind_write_scope(connection, SCORE_ONLY)
+    competition_root = resolve_competition_root(connection, getattr(args, "competition_id", None))
+    fixtures, skipped_ids, fixture_names = select_eligible_awaiting_fixtures(
+        connection, requested_ids, window=window, competition_root=competition_root
+    )
+    mark = timed("fixture_selection", mark)
+    if not fixtures:
+        summary = empty_refresh_summary(
+            window,
+            requested_count=len(requested_ids),
+            skipped_count=len(skipped_ids),
+            competition_root=competition_root,
+        )
+        timings["total"] = round(time.monotonic() - started, 3)
+        summary["timings"] = timings
+        return summary
+
+    eligible_ids = [fid for fid, _, _ in fixtures]
+    prepass = recover_from_retained_evidence(connection, fixtures)
+    mark = timed("retained_evidence", mark)
+    resolved_by_prepass = set(prepass["remediated_fixtures"])
+    remaining_after_prepass = [fid for fid in eligible_ids if str(fid) not in resolved_by_prepass]
+
+    if remaining_after_prepass:
+        results = _run_score_refresh_providers(
+            args,
+            window,
+            competition_root,
+            remaining_after_prepass,
+            resolved_by_prepass,
+            len(fixtures),
+            errors,
+            timings,
+            report,
+        )
+    else:
+        results = {}
+        report(
+            {
+                "phase": "SUMMARY",
+                "fixtures_in_scope": len(fixtures),
+                "providers_total": 0,
+                "providers_completed": 0,
+            }
+        )
     mark = timed("providers", mark)
     consensus = _reconcile_score_consensus(connection, fixtures)
     mark = timed("consensus", mark)
     repair_plan = _classify_score_refresh_repairs(
-        connection, window, results, args, competition_root, consensus=consensus
+        connection,
+        window,
+        results,
+        args,
+        competition_root,
+        consensus=consensus,
+        fixture_ids=eligible_ids,
     )
     mark = timed("repair_classification", mark)
-    report({**progress, "phase": "SUMMARY", "providers_completed": completed})
     summary = refresh_summary(
         connection,
         window,
@@ -1928,6 +2061,10 @@ def _refresh_scores(
         competition_root=competition_root,
         consensus=consensus,
         repair_plan=repair_plan,
+        fixture_ids=eligible_ids,
+        requested_count=len(requested_ids),
+        skipped_count=len(skipped_ids),
+        fixture_names=fixture_names,
     )
     _apply_consensus_to_summary(summary, consensus)
     if repair_plan:

@@ -531,6 +531,7 @@ def recover_soccervital_results(
     limit: int,
     day: date | None = None,
     fixture_id: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
 ) -> dict[str, object]:
@@ -559,6 +560,7 @@ def recover_soccervital_results(
         limit=limit,
         day=day,
         fixture_id=fixture_id,
+        fixture_ids=fixture_ids,
         window=window,
         competition_root=competition_root,
         requestable=lambda target: _in_window(target, today),
