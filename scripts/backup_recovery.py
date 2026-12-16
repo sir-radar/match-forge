@@ -224,10 +224,11 @@ def capture_recovery(
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         connection.execute("SET LOCAL TIME ZONE 'UTC'")
         state = connection.execute(
-            "SELECT transaction_timestamp(),pg_export_snapshot(),current_database(),version()"
+            "SELECT transaction_timestamp(),pg_export_snapshot(),current_database(),version(),"
+            "pg_current_wal_lsn()::text,pg_current_snapshot()::text"
         ).fetchone()
         assert state is not None
-        captured_at, snapshot, database, version = state
+        captured_at, snapshot, database, version, snapshot_lsn, snapshot_xid = state
         report["database_identity"] = require_compose_database(connection, database)
         database_size = connection.execute("SELECT pg_database_size(current_database())").fetchone()
         assert database_size is not None
@@ -239,6 +240,8 @@ def capture_recovery(
         report.update(
             captured_at=captured_at.isoformat(),
             snapshot=snapshot,
+            snapshot_lsn=snapshot_lsn,
+            snapshot_xid=snapshot_xid,
             database=database,
             postgres_version=version,
             database_owner=database_owner[0],
@@ -268,10 +271,14 @@ def capture_recovery(
                     "--compress=0",
                     "--snapshot",
                     snapshot,
-                    forward_env=("PGAPPNAME",),
+                    forward_env=("PGAPPNAME", "PGOPTIONS"),
                 ),
                 cwd=ROOT,
-                env={**os.environ, "PGAPPNAME": dump_client},
+                env={
+                    **os.environ,
+                    "PGAPPNAME": dump_client,
+                    "PGOPTIONS": "-c lock_timeout=30000",
+                },
                 stdout=dump,
                 stderr=subprocess.DEVNULL,
             )
