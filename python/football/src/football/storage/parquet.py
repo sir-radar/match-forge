@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 
 from football.contracts.source import validate_relative_posix_path
 from football.normalization.statsbomb_events import logical_sha256
+from football.storage.hashing import sha256_file_digest
 
 EVENT_ARROW_SCHEMA = pa.schema(
     [
@@ -170,7 +171,7 @@ class ImmutableEventParquetStore:
         return PublishedParquetFile(
             relative_path=relative_path,
             absolute_path=path,
-            physical_sha256=_sha256_path(path),
+            physical_sha256=sha256_file_digest(path),
             logical_sha256=actual_logical,
             row_count=table.num_rows,
             size_bytes=path.stat().st_size,
@@ -194,14 +195,6 @@ def _read_event_table(path: Path) -> pa.Table:
     if not table.schema.equals(EVENT_ARROW_SCHEMA, check_metadata=False):
         raise ParquetPublicationError(f"published Parquet schema conflicts: {path}")
     return table
-
-
-def _sha256_path(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _assert_beneath(root: Path, path: Path) -> None:

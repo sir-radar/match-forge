@@ -18,6 +18,7 @@ from football.contracts.source import (
     validate_relative_posix_path,
 )
 from football.normalization.statsbomb_events import logical_sha256
+from football.storage.hashing import sha256_file
 from football.storage.parquet import ImmutableEventParquetStore, ParquetPublicationError
 
 IntegrityArtifactKind = Literal["RAW_RESOURCE", "DATASET", "MODEL_ARTIFACT"]
@@ -541,7 +542,7 @@ def _verify_file(
             return IntegrityFileVerification(
                 relative_path, expected_sha256, None, "MISSING", "registered bytes are missing"
             )
-        actual_sha256, actual_size = _sha256_path(path)
+        actual_sha256, actual_size = sha256_file(path)
     except OSError:
         return IntegrityFileVerification(
             relative_path, expected_sha256, None, "UNREADABLE", "registered bytes cannot be read"
@@ -573,16 +574,6 @@ def _storage_path(root: Path, relative_path: str) -> Path | None:
     except ValueError:
         return None
     return candidate
-
-
-def _sha256_path(path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
 
 
 def _json_object(path: Path) -> dict[str, object]:

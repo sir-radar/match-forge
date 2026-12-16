@@ -20,6 +20,7 @@ from football.normalization.statsbomb_events import (
     NORMALIZER_VERSION,
     logical_sha256,
 )
+from football.storage.hashing import sha256_file_digest
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.parquet import ImmutableEventParquetStore, ParquetPublicationError
 from football.validation.statsbomb import (
@@ -516,7 +517,7 @@ def _physical_integrity_evidence(
         try:
             actual = {
                 "regular_file": True,
-                "physical_sha256": _sha256_path(path),
+                "physical_sha256": sha256_file_digest(path),
                 "size_bytes": path.stat().st_size,
             }
         except OSError:
@@ -737,11 +738,3 @@ def _finding_key_payload(finding: ValidationFinding) -> dict[str, Any]:
 def _require_aware_time(value: datetime) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise DatasetValidationError("validation clock must return a timezone-aware datetime")
-
-
-def _sha256_path(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
