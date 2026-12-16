@@ -426,23 +426,18 @@ def reconcile_external_predictions(
     counts: Counter[str] = Counter()
     details: list[dict[str, str]] = []
     changed: list[str] = []
+    deferred_locks: list[UUID] = []
     associations: Counter[str] = Counter()
     cache = ContextualCatalogueCache()
     for index, (prediction_id, source_code) in enumerate(inventory, 1):
-        try:
-            if audit_only:
-                category, association = _inspect_prediction(connection, prediction_id)
-            else:
-                category, appended, association = _process_with_lock_retry(
-                    connection, prediction_id, requested_at, catalogue_cache=cache
-                )
-            associations[association] += 1
-        except Error as error:
-            if _unrecoverable_settlement_error(connection, error):
-                raise
-            LOGGER.error("External settlement failed for %s (%s)", prediction_id, error.sqlstate)
-            category = association = "FAILED"
-            associations[association] += 1
+        outcome = _reconcile_one_prediction(
+            connection, prediction_id, requested_at, cache, audit_only=audit_only
+        )
+        if outcome is None:
+            deferred_locks.append(prediction_id)
+            continue
+        category, appended, association = outcome
+        associations[association] += 1
         counts[category] += 1
         if (
             not audit_only
@@ -468,6 +463,17 @@ def reconcile_external_predictions(
                     "associations": dict(associations),
                 }
             )
+    if not audit_only:
+        _reconcile_deferred_locks(
+            connection,
+            requested_at,
+            cache,
+            deferred_locks,
+            len(inventory),
+            counts,
+            associations,
+            changed,
+        )
     result = {
         "examined": len(inventory),
         "total": len(inventory),
@@ -481,6 +487,69 @@ def reconcile_external_predictions(
     else:
         result["changed_prediction_ids"] = changed
     return result
+
+
+def _reconcile_one_prediction(
+    connection: Connection[Any],
+    prediction_id: UUID,
+    requested_at: datetime,
+    cache: ContextualCatalogueCache,
+    *,
+    audit_only: bool,
+) -> tuple[str, int, str] | None:
+    try:
+        if audit_only:
+            category, association = _inspect_prediction(connection, prediction_id)
+            return category, 0, association
+        return _process_with_lock_retry(
+            connection, prediction_id, requested_at, catalogue_cache=cache
+        )
+    except LockNotAvailable:
+        if not audit_only:
+            return None
+        LOGGER.error("External settlement failed for %s (55P03)", prediction_id)
+        return "FAILED", 0, "FAILED"
+    except Error as error:
+        if _unrecoverable_settlement_error(connection, error):
+            raise
+        LOGGER.error("External settlement failed for %s (%s)", prediction_id, error.sqlstate)
+        return "FAILED", 0, "FAILED"
+
+
+def _reconcile_deferred_locks(
+    connection: Connection[Any],
+    requested_at: datetime,
+    cache: ContextualCatalogueCache,
+    deferred_locks: list[UUID],
+    total_inventory: int,
+    counts: Counter[str],
+    associations: Counter[str],
+    changed: list[str],
+) -> None:
+    """Retry rows that collided with transient live-worker locks once the scan completes."""
+    if not deferred_locks:
+        return
+    if len(deferred_locks) == total_inventory:
+        for prediction_id in deferred_locks:
+            LOGGER.error("External settlement failed for %s (%s)", prediction_id, "55P03")
+            counts["FAILED"] += 1
+            associations["FAILED"] += 1
+        return
+    for prediction_id in deferred_locks:
+        try:
+            category, appended, association = _process_with_lock_retry(
+                connection, prediction_id, requested_at, catalogue_cache=cache
+            )
+            associations[association] += 1
+        except Error as error:
+            if _unrecoverable_settlement_error(connection, error):
+                raise
+            LOGGER.error("External settlement failed for %s (%s)", prediction_id, error.sqlstate)
+            category = association = "FAILED"
+            associations[association] += 1
+        counts[category] += 1
+        if category in {"NEWLY_SETTLED", "NEWLY_VOIDED", "CORRECTED"} and appended:
+            changed.append(str(prediction_id))
 
 
 _OPEN_CONTEXTUAL_BACKFILL = """
