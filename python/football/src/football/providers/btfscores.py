@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
+import socket
+import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from time import monotonic
 from typing import Protocol
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request
 
 from football.product.external_prediction_sources import (
     Element,
@@ -40,9 +44,100 @@ BTFSCORES_CAPABILITIES: dict[str, tuple[str, ...]] = {
 _BASE_URL = "https://www.btfscores.com"
 _USER_AGENT = "MatchForgeProviderSync"
 _TIMEOUT_SECONDS = 10.0
+_CONNECT_TIMEOUT_SECONDS = 3.0
 _LEAGUE_ROW_RE = re.compile(r"^l(\d+)$")
 _MATCH_ROW_RE = re.compile(r"^m(\d+)$")
 _MINUTE_LINE_RE = re.compile(r"^(\d{1,3})(?:\+(\d+))?['´’]\s*(.+)$")
+
+
+def _ipv4_first_addresses(host: str, port: int) -> tuple[tuple[int, str], ...]:
+    """Order IPv4 addresses before IPv6 so hosts without IPv6 routes do not stall."""
+    raw = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ipv4: list[tuple[int, str]] = []
+    ipv6: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for family, _socktype, _proto, _canon, sockaddr in raw:
+        addr = str(sockaddr[0])
+        if addr in seen:
+            continue
+        seen.add(addr)
+        if family == socket.AF_INET:
+            ipv4.append((family, addr))
+        elif family == socket.AF_INET6:
+            ipv6.append((family, addr))
+    return tuple(ipv4 + ipv6)
+
+
+def _connect_ipv4_first(host: str, port: int, timeout: float) -> socket.socket:
+    addresses = _ipv4_first_addresses(host, port)
+    if not addresses:
+        raise OSError(f"No addresses resolved for {host}:{port}")
+    failure: OSError = TimeoutError(f"Connection deadline expired for {host}:{port}")
+    deadline = monotonic() + timeout
+    for _family, addr in addresses:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        try:
+            sock = socket.create_connection((addr, port), min(_CONNECT_TIMEOUT_SECONDS, remaining))
+            sock.settimeout(timeout)
+            return sock
+        except OSError as error:
+            failure = error
+    raise failure
+
+
+class _IPv4FirstHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that prefers IPv4 addresses before IPv6."""
+
+    def connect(self) -> None:
+        assert self.host is not None
+        sock = _connect_ipv4_first(self.host, self.port, float(self.timeout or _TIMEOUT_SECONDS))
+        context = ssl.create_default_context()
+        try:
+            self.sock = context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _IPv4FirstHTTPConnection(http.client.HTTPConnection):
+    """HTTPConnection that prefers IPv4 addresses before IPv6."""
+
+    def connect(self) -> None:
+        assert self.host is not None
+        self.sock = _connect_ipv4_first(
+            self.host, self.port, float(self.timeout or _TIMEOUT_SECONDS)
+        )
+
+
+def _fetch_ipv4_first(
+    url: str, headers: dict[str, str], timeout: float
+) -> tuple[int, bytes]:
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if not host:
+        raise ValueError(f"Invalid BTFScores URL: {url}")
+    target = parsed.path or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+    if parsed.scheme == "https":
+        conn: http.client.HTTPConnection = _IPv4FirstHTTPSConnection(
+            host, parsed.port or 443, timeout=timeout
+        )
+    elif parsed.scheme == "http":
+        conn = _IPv4FirstHTTPConnection(host, parsed.port or 80, timeout=timeout)
+    else:
+        raise ValueError(f"Unsupported BTFScores URL scheme: {parsed.scheme}")
+    try:
+        conn.request("GET", target, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            raise HTTPError(url, resp.status, resp.reason, resp.headers, None)
+        return int(resp.status), raw
+    finally:
+        conn.close()
 
 
 class _RequestBudgetProtocol(Protocol):
@@ -133,9 +228,7 @@ class BTFScoresClient:
             if self._opener is not None:
                 status, raw = self._opener(req, self.timeout)
             else:
-                with urlopen(req, timeout=self.timeout) as resp:
-                    status = int(resp.status)
-                    raw = resp.read()
+                status, raw = _fetch_ipv4_first(url, headers, self.timeout)
         except HTTPError as error:
             if self._budget is not None:
                 self._budget.record_http_error(error)
@@ -144,7 +237,7 @@ class BTFScoresClient:
                     f"BTFScores refused access ({error.code}) for {url}"
                 ) from error
             raise ProviderFetchError(f"BTFScores HTTP {error.code} for {url}") from error
-        except (URLError, TimeoutError, OSError) as error:
+        except (URLError, http.client.HTTPException, TimeoutError, OSError) as error:
             raise ProviderFetchError(f"BTFScores transport failure for {url}: {error}") from error
         return BTFScoresResponse(
             url=url,

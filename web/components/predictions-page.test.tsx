@@ -835,6 +835,25 @@ describe("PredictionsPage", () => {
     });
     expect(previewUrls.some((u) => u.includes("from_date=2026-09-27") && u.includes("date=2026-09-27") && u.includes("source=tactical-quant"))).toBe(true);
   });
+
+  it("displays BTFStats label in the Source select on /predictions/btfstats", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("external-prediction-sources")
+        ? { sources: [{ ...source, code: "btfstats", name: "BTFStats" }] }
+        : { ...predictionPage([], url), checkpoint: "v1;predictions=5" };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    render(<PredictionsPage initialDate="2026-12-16" lockedSource="btfstats" pageTitle="BTFStats predictions" />);
+    const sourceSelect = screen.getByLabelText("Source") as HTMLSelectElement;
+    expect(sourceSelect).toBeDisabled();
+    expect(sourceSelect.value).toBe("btfstats");
+    expect(sourceSelect.options[0]?.textContent).toBe("BTFStats");
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

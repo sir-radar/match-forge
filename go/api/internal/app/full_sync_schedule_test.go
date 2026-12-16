@@ -207,3 +207,25 @@ func TestFullSyncStepRetryRunsOnlyThatProvidersOwnSync(t *testing.T) {
 		t.Fatalf("unknown step = %v", err)
 	}
 }
+
+func TestBTFScoresOperationalSchedulingAndArgs(t *testing.T) {
+	got := operationalProviderTypes(Config{BTFScoresEnabled: true})
+	if !slices.Equal(got, []SyncType{SyncBTFScoresLive}) {
+		t.Fatalf("operationalProviderTypes(BTFScoresEnabled=true) = %v, want [BTFSCORES_LIVE]", got)
+	}
+	if !liveSyncLane(SyncBTFScoresLive) || liveSyncLane(SyncBTFScores) {
+		t.Fatalf("unexpected liveSyncLane for BTFScores: live=%v sync=%v", liveSyncLane(SyncBTFScoresLive), liveSyncLane(SyncBTFScores))
+	}
+	req := scheduledOperationalSyncRequest(SyncBTFScoresLive, time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	if req.Type != SyncBTFScoresLive || req.Date != "" || req.FromDate != "" {
+		t.Fatalf("scheduledOperationalSyncRequest(BTFSCORES_LIVE) = %+v, want no date range", req)
+	}
+	liveArgs, err := syncCommandArgs(SyncRequest{Type: SyncBTFScoresLive})
+	if err != nil || !slices.Contains(liveArgs, "btfscores-live") || slices.Contains(liveArgs, "--date") {
+		t.Fatalf("btfscores-live args = %v, err=%v", liveArgs, err)
+	}
+	syncArgs, err := syncCommandArgs(SyncRequest{Type: SyncBTFScores, FromDate: "2026-12-15", Date: "2026-12-16"})
+	if err != nil || !slices.Contains(syncArgs, "btfscores-sync") || !slices.Contains(syncArgs, "--from-date") || !slices.Contains(syncArgs, "--date") {
+		t.Fatalf("btfscores-sync args = %v, err=%v", syncArgs, err)
+	}
+}
