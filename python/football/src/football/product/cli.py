@@ -598,6 +598,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    hp_settlement = commands.add_parser(
+        "settle-high-probability-predictions",
+        help="Settle high-probability market predictions for finished fixtures",
+    )
+    hp_settlement.add_argument("--date", type=date.fromisoformat, help="Optional matchday date")
+    hp_settlement.add_argument("--timezone", default="Africa/Lagos", help="Matchday timezone")
+    hp_settlement.add_argument("--limit", type=int, default=256, help="Maximum fixtures per batch")
+    hp_settlement.add_argument(
+        "--pending-only", action="store_true", help="Process queued automatic work"
+    )
     match_audit = commands.add_parser(
         "external-match-audit",
         help="Read-only census of external prediction associations under the contextual policy",
@@ -803,12 +813,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {
         "external-predictions",
         "settle-external-predictions",
+        "settle-high-probability-predictions",
         "external-match-audit",
         "external-contextual-backfill",
     }:
         return {
             "external-predictions": _run_external_predictions,
             "settle-external-predictions": _run_external_settlement,
+            "settle-high-probability-predictions": _run_high_probability_settlement,
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
         }[args.command](args)
@@ -3626,6 +3638,23 @@ def _run_queued_external_settlement(
         "pending_with_failures": pending[2],
         "match_recovery": recovery,
     }
+
+
+def _run_high_probability_settlement(args: argparse.Namespace) -> int:
+    from football.product.high_probability_settlement import (
+        settle_pending_high_probability_predictions,
+    )
+
+    with psycopg.connect(args.database_url) as connection:
+        summary = settle_pending_high_probability_predictions(
+            connection,
+            pending_only=args.pending_only,
+            matchday=args.date.isoformat() if args.date else None,
+            timezone_name=args.timezone,
+            limit=args.limit,
+        )
+    print(json.dumps(summary, sort_keys=True))
+    return 0
 
 
 def _run_external_match_audit(args: argparse.Namespace) -> int:

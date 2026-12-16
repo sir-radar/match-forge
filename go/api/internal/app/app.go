@@ -84,6 +84,9 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/score-refresh", application.startScoreRefresh)
 	mux.HandleFunc("GET /v1/score-refresh", application.findScoreRefresh)
 	mux.HandleFunc("GET /v1/score-refresh/{run_id}", application.scoreRefreshStatus)
+	mux.HandleFunc("POST /v1/high-probability-settlement", application.startHighProbabilitySettlement)
+	mux.HandleFunc("GET /v1/high-probability-settlement", application.findHighProbabilitySettlement)
+	mux.HandleFunc("GET /v1/high-probability-settlement/{run_id}", application.highProbabilitySettlementStatus)
 	mux.HandleFunc("GET /v1/international-break", application.internationalBreak)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/live", application.liveFixture)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/context", application.fixtureContext)
@@ -649,6 +652,13 @@ func (application *App) startReadModelSchedules(ctx context.Context) {
 		}
 		go application.runPendingSyncSchedule(ctx, SyncExternalSettlement, runner.PendingExternalSettlement, wake)
 	}
+	if runner, ok := application.syncRunner.(pendingHighProbabilitySettlementRunner); ok {
+		var wake <-chan struct{}
+		if application.events != nil {
+			wake = application.events.highProbSettlementWake
+		}
+		go application.runPendingSyncSchedule(ctx, SyncHighProbabilitySettlement, runner.PendingHighProbabilitySettlement, wake)
+	}
 }
 
 func (application *App) runPublicReportSchedule(ctx context.Context) {
@@ -682,7 +692,7 @@ func (application *App) startPendingSync(ctx context.Context, kind SyncType, che
 	if !pending {
 		return
 	}
-	request := SyncRequest{Type: kind, PendingOnly: kind == SyncExternalSettlement}
+	request := SyncRequest{Type: kind, PendingOnly: kind == SyncExternalSettlement || kind == SyncHighProbabilitySettlement}
 	if _, err = application.syncRunner.Start(ctx, request); err != nil && !errors.Is(err, errSyncAlreadyRunning) {
 		application.logger.Warn("scheduled sync failed to start", "type", kind, "error", err)
 	}

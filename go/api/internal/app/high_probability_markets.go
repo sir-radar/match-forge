@@ -33,6 +33,7 @@ type FixtureHighProbabilityOutcomeSummary struct {
 	WonCount      int    `json:"won_count"`
 	EligibleCount int    `json:"eligible_count"`
 	VoidCount     int    `json:"void_count"`
+	PendingCount  int    `json:"pending_count,omitempty"`
 }
 
 // FixtureHighProbabilitySummary is the minimal fixture-card marker payload.
@@ -886,20 +887,12 @@ func SettleHighProbabilityMarkets(
 		outcome, seen := distinctOutcomes[key]
 		if !seen {
 			outcome = settleQualifyingSelection(entry.MarketID, entry.SelectionKey, home, away)
-			if outcome == HighProbOutcomePending {
-				return entries, nil
-			}
 			distinctOutcomes[key] = outcome
 		}
 		entryOutcomes[i] = outcome
 	}
 
-	for i := range entries {
-		o := entryOutcomes[i]
-		entries[i].Outcome = &o
-	}
-
-	wonCount, eligibleCount, voidCount := 0, 0, 0
+	wonCount, eligibleCount, voidCount, pendingCount := 0, 0, 0, 0
 	for _, outcome := range distinctOutcomes {
 		switch outcome {
 		case HighProbOutcomeWon:
@@ -909,17 +902,94 @@ func SettleHighProbabilityMarkets(
 			eligibleCount++
 		case HighProbOutcomeVoid:
 			voidCount++
+		case HighProbOutcomePending:
+			pendingCount++
 		}
 	}
-	if eligibleCount == 0 {
+	if eligibleCount == 0 && voidCount == 0 {
 		return entries, nil
+	}
+	for i := range entries {
+		o := entryOutcomes[i]
+		entries[i].Outcome = &o
 	}
 	return entries, &FixtureHighProbabilityOutcomeSummary{
 		Status:        HighProbStatusSettled,
 		WonCount:      wonCount,
 		EligibleCount: eligibleCount,
 		VoidCount:     voidCount,
+		PendingCount:  pendingCount,
 	}
+}
+
+type persistedSettlementKey struct {
+	ForecastID   string
+	ModelID      string
+	ModelVersion string
+	MarketID     string
+	SelectionKey string
+}
+
+func applyPersistedHighProbabilitySettlements(
+	entries []QualifyingMarketEntry,
+	persisted map[persistedSettlementKey]string,
+) ([]QualifyingMarketEntry, *FixtureHighProbabilityOutcomeSummary, bool) {
+	if len(entries) == 0 || len(persisted) == 0 {
+		return entries, nil, false
+	}
+	type marketSelectionKey struct {
+		marketID     string
+		selectionKey string
+	}
+	distinctOutcomes := make(map[marketSelectionKey]string, len(entries))
+	matched := 0
+	for i := range entries {
+		k := persistedSettlementKey{
+			ForecastID:   entries[i].ForecastID,
+			ModelID:      entries[i].ModelID,
+			ModelVersion: entries[i].ModelVersion,
+			MarketID:     entries[i].MarketID,
+			SelectionKey: entries[i].SelectionKey,
+		}
+		outcome, ok := persisted[k]
+		if !ok {
+			continue
+		}
+		matched++
+		o := outcome
+		entries[i].Outcome = &o
+		msKey := marketSelectionKey{marketID: entries[i].MarketID, selectionKey: entries[i].SelectionKey}
+		if _, exists := distinctOutcomes[msKey]; !exists {
+			distinctOutcomes[msKey] = o
+		}
+	}
+	if matched == 0 {
+		return entries, nil, false
+	}
+	wonCount, eligibleCount, voidCount, pendingCount := 0, 0, 0, 0
+	for _, outcome := range distinctOutcomes {
+		switch outcome {
+		case HighProbOutcomeWon:
+			wonCount++
+			eligibleCount++
+		case HighProbOutcomeLost:
+			eligibleCount++
+		case HighProbOutcomeVoid:
+			voidCount++
+		default:
+			pendingCount++
+		}
+	}
+	if eligibleCount == 0 && voidCount == 0 {
+		return entries, nil, true
+	}
+	return entries, &FixtureHighProbabilityOutcomeSummary{
+		Status:        HighProbStatusSettled,
+		WonCount:      wonCount,
+		EligibleCount: eligibleCount,
+		VoidCount:     voidCount,
+		PendingCount:  pendingCount,
+	}, true
 }
 
 func boolOutcome(win bool) string {

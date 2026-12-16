@@ -92,8 +92,9 @@ const (
 	SyncForecastRefresh     SyncType = "FORECAST_REFRESH"
 	SyncContextReports      SyncType = "CONTEXT_REPORTS"
 	SyncPublicReports       SyncType = "PUBLIC_REPORTS"
-	SyncExternalPredictions SyncType = "EXTERNAL_PREDICTIONS"
-	SyncExternalSettlement  SyncType = "EXTERNAL_PREDICTION_SETTLEMENT"
+	SyncExternalPredictions      SyncType = "EXTERNAL_PREDICTIONS"
+	SyncExternalSettlement       SyncType = "EXTERNAL_PREDICTION_SETTLEMENT"
+	SyncHighProbabilitySettlement SyncType = "HIGH_PROBABILITY_SETTLEMENT"
 	SyncFotMob              SyncType = "FOTMOB_SYNC"
 	SyncPitchAPI            SyncType = "PITCHAPI_SYNC"
 	SyncAllData             SyncType = "ALL_DATA"
@@ -351,6 +352,10 @@ type pendingExternalSettlementRunner interface {
 	PendingExternalSettlement(context.Context) (bool, error)
 }
 
+type pendingHighProbabilitySettlementRunner interface {
+	PendingHighProbabilitySettlement(context.Context) (bool, error)
+}
+
 type unavailableSyncRunner struct{}
 
 func (unavailableSyncRunner) Start(context.Context, SyncRequest) (SyncRun, error) {
@@ -576,6 +581,15 @@ func (runner *CommandSyncRunner) PendingExternalSettlement(ctx context.Context) 
 	) OR EXISTS (
 		SELECT 1 FROM football.external_match_recovery
 		WHERE state IN ('PENDING','WAITING','NEEDS_REVIEW') AND next_attempt_at<=statement_timestamp()
+	)`).Scan(&pending)
+	return pending, err
+}
+
+func (runner *CommandSyncRunner) PendingHighProbabilitySettlement(ctx context.Context) (bool, error) {
+	var pending bool
+	err := runner.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM football.high_probability_settlement_work
+		WHERE generation > completed_generation AND retry_at <= statement_timestamp()
 	)`).Scan(&pending)
 	return pending, err
 }
@@ -2317,8 +2331,9 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncForecastRefresh:          "refresh-forecasts",
 		SyncContextReports:           "refresh-context-reports",
 		SyncPublicReports:            "refresh-public-reports",
-		SyncExternalPredictions:      "external-predictions",
-		SyncExternalSettlement:       "settle-external-predictions",
+		SyncExternalPredictions:       "external-predictions",
+		SyncExternalSettlement:        "settle-external-predictions",
+		SyncHighProbabilitySettlement: "settle-high-probability-predictions",
 		SyncFotMob:                   "fotmob-sync",
 		SyncPitchAPI:                 "pitchapi-sync",
 		SyncAllData:                  "sync-all",
@@ -2395,8 +2410,9 @@ var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
 	SyncSoccerVitalLive:          appendSoccerVitalArgs,
 	SyncHistoryBackfill:          appendHistorySyncArgs,
 	SyncResultRecovery:           appendResultRecoveryArgs,
-	SyncForecastRefresh:          appendPendingOnlyArgs,
-	SyncExternalSettlement:       appendPendingOnlyArgs,
+	SyncForecastRefresh:           appendPendingOnlyArgs,
+	SyncExternalSettlement:        appendPendingOnlyArgs,
+	SyncHighProbabilitySettlement: appendPendingOnlyArgs,
 	SyncProviderCoverageAudit:    appendProviderCoverageArgs,
 	SyncCoverageGapRepair:        appendProviderCoverageArgs,
 	SyncRetryRecoverableMappings: appendProviderCoverageArgs,
@@ -2516,7 +2532,7 @@ var syncDateRangeTypes = map[SyncType]bool{
 func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
-		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncOfficialSources: true,
+		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncHighProbabilitySettlement: true, SyncOfficialSources: true,
 		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
 		SyncSoccerVital: true,
 	}

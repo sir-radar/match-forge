@@ -21,6 +21,12 @@ import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateBu
 import { DuplicateResolutionButton, DuplicateResolutionStatus, type DuplicateResolutionControl, useDuplicateResolution } from "@/components/duplicate-resolution";
 import { CorrectFixtureDatesButton, CorrectFixtureDatesStatus, type FixtureDateCorrectionControl, useFixtureDateCorrection } from "@/components/fixture-date-correction";
 import { ScoreRefreshButton, ScoreRefreshStatus, type ScoreRefreshControl, useScoreRefresh } from "@/components/score-refresh-button";
+import {
+  HighProbabilitySettlementButton,
+  HighProbabilitySettlementStatus,
+  type HighProbabilitySettlementControl,
+  useHighProbabilitySettlement,
+} from "@/components/high-probability-settlement-button";
 import { formatSeasonStartYear } from "@/lib/score-refresh";
 import {
   CompetitionIntegrityButtons,
@@ -54,6 +60,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const awaitingFixtureIds = useMemo(() => selectAwaitingResultFixtureIds(fixtures.data ?? []), [fixtures.data]);
   const fixtureNames = useMemo(() => buildFixtureNameMap(fixtures.data ?? []), [fixtures.data]);
   const scoreRefresh = useScoreRefresh(date, fixtures.refresh, awaitingFixtureIds, fixtureNames);
+  const highProbSettlement = useHighProbabilitySettlement(fixtures.refresh);
   // Other affected days reload from the server when selected; this one reloads now.
   const duplicateResolution = useDuplicateResolution(date, fixtures.refresh);
   const dateCorrection = useFixtureDateCorrection(date, fixtures.refresh);
@@ -61,11 +68,12 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const allFeedbackKeys = useMemo(
     () => [
       ...(scoreRefresh.feedbackKey ? [scoreRefresh.feedbackKey] : []),
+      ...(highProbSettlement.feedbackKey ? [highProbSettlement.feedbackKey] : []),
       ...(duplicateResolution.feedbackKey ? [duplicateResolution.feedbackKey] : []),
       ...(dateCorrection.feedbackKey ? [dateCorrection.feedbackKey] : []),
       ...competitionIntegrity.feedbackKeys,
     ],
-    [scoreRefresh.feedbackKey, duplicateResolution.feedbackKey, dateCorrection.feedbackKey, competitionIntegrity.feedbackKeys],
+    [scoreRefresh.feedbackKey, highProbSettlement.feedbackKey, duplicateResolution.feedbackKey, dateCorrection.feedbackKey, competitionIntegrity.feedbackKeys],
   );
   const now = useMinuteClock();
   const groups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], filters), [fixtures.data, filters]);
@@ -84,9 +92,10 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
       <h1 className="sr-only">MatchForge fixtures</h1>
       <section className="fixture-workbench" aria-label="Football fixtures">
         <div className="environment-strip"><span>Environment: <b>Production pre-match</b></span><i /> <span>Forecasts: immutable published records</span></div>
-        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} duplicateResolution={duplicateResolution} dateCorrection={dateCorrection} />
+        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} highProbSettlement={highProbSettlement} duplicateResolution={duplicateResolution} dateCorrection={dateCorrection} />
         <DismissAllNotificationsButton keys={allFeedbackKeys} />
         <ScoreRefreshStatus control={scoreRefresh} />
+        <HighProbabilitySettlementStatus control={highProbSettlement} />
         <DuplicateResolutionStatus control={duplicateResolution} />
         <CorrectFixtureDatesStatus control={dateCorrection} />
         {dateError && <p role="alert">{dateError}</p>}
@@ -130,7 +139,7 @@ function FixtureCount({ groups, state }: { groups: FixtureGroup[]; state: Fixtur
   return <p className="fixture-count"><span role="status">{label}{state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
 }
 
-function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, duplicateResolution, dateCorrection }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; duplicateResolution: DuplicateResolutionControl; dateCorrection: FixtureDateCorrectionControl }) {
+function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, highProbSettlement, duplicateResolution, dateCorrection }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; highProbSettlement: HighProbabilitySettlementControl; duplicateResolution: DuplicateResolutionControl; dateCorrection: FixtureDateCorrectionControl }) {
   return <div className="fixture-toolbar">
     <div className="fixture-title"><Icon name="calendar" /><div><h2>Football Fixtures</h2><small>{count} matching fixtures · {dayLabel(date)}</small></div></div>
     <div className="date-bar">
@@ -138,6 +147,7 @@ function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, duplicat
       <label><span className="sr-only">Selected date</span><input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
       <button aria-label="Next day" onClick={() => moveDate(1)}><span>Next Day</span><Icon name="chevron-right" /></button>
       <ScoreRefreshButton control={scoreRefresh} />
+      <HighProbabilitySettlementButton control={highProbSettlement} />
       <DuplicateResolutionButton control={duplicateResolution} />
       <CorrectFixtureDatesButton control={dateCorrection} />
     </div>
