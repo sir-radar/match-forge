@@ -253,6 +253,7 @@ def _parse_match_element(
     return (
         replace(
             pred,
+            provider_code="statarea" if fixture_id else None,
             provider_fixture_id=fixture_id,
             fixture_reference_url=ref_url,
             kickoff_at=kickoff_at,

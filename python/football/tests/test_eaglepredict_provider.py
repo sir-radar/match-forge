@@ -134,6 +134,7 @@ def test_parse_eaglepredict_markets(
     assert row.market == expected_market
     assert row.selection == expected_selection
     assert row.original_selection == badge
+    assert row.provider_code == "eaglepredict"
     assert row.provider_fixture_id == "8641562"
     assert row.competition == "Premier League"
     assert row.kickoff_at == datetime(2026, 12, 16, 18, 30, tzinfo=UTC)
@@ -141,6 +142,17 @@ def test_parse_eaglepredict_markets(
     assert row.fixture_reference_url == (
         "https://eaglepredict.com/predictions/match/arsenal-vs-chelsea-16-12-2026/"
     )
+
+
+def test_parse_eaglepredict_clears_provider_code_without_fixture_id() -> None:
+    rows = parse_eaglepredict(
+        _page_html(fixture_id=""),
+        date(2026, 12, 16),
+        f"{EAGLEPREDICT_BASE_URL}/predictions/straight-win/",
+    )
+    assert len(rows) == 1
+    assert rows[0].provider_code is None
+    assert rows[0].provider_fixture_id is None
 
 
 def test_parse_eaglepredict_rejects_date_mismatch_and_broken_html() -> None:

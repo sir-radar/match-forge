@@ -312,6 +312,7 @@ def _parse_match_card(
     ref_url = _extract_match_url(card, source_page)
     return replace(
         pred,
+        provider_code="eaglepredict" if provider_fixture_id else None,
         provider_fixture_id=provider_fixture_id,
         fixture_reference_url=ref_url,
         kickoff_at=kickoff_at,

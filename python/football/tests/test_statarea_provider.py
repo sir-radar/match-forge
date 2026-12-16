@@ -119,6 +119,7 @@ def test_parse_statarea_tips_and_metadata(
     assert row.market == expected_market
     assert row.selection == expected_selection
     assert row.original_selection == tip
+    assert row.provider_code == "statarea"
     assert row.provider_fixture_id == "1780131"
     assert row.competition == "ENGLAND - EFL CUP"
     assert row.kickoff_at == datetime(2026, 12, 16, 21, 0, tzinfo=UTC)
@@ -126,6 +127,14 @@ def test_parse_statarea_tips_and_metadata(
     assert row.fixture_reference_url == (
         "https://www.statarea.com/match/info/Liverpool/Bournemouth/2026-12-16"
     )
+
+
+def test_parse_statarea_clears_provider_code_without_fixture_id() -> None:
+    page_url = f"{STATAREA_BASE_URL}/predictions/date/2026-12-16/competition"
+    rows = parse_statarea(_statarea_html(fixture_id=""), date(2026, 12, 16), page_url)
+    assert len(rows) == 1
+    assert rows[0].provider_code is None
+    assert rows[0].provider_fixture_id is None
 
 
 def test_parse_statarea_probabilities_and_expert_attribution() -> None:
