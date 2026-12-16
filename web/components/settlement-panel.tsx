@@ -5,9 +5,15 @@ import { parseSettlementPreview, parseSyncRun, parseSyncRuns, type SettlementPre
 import { countLabel, formatTime, SETTLEMENT_BLOCKER_LABELS } from "@/lib/sync-labels";
 
 const POLL_MS = 1000;
+const MAX_POLL_MS = 10 * 60_000;
+const MAX_POLL_ERRORS = 5;
 
 function isActiveRun(run: SyncRun | undefined): boolean {
   return Boolean(run && (run.status === "QUEUED" || run.status === "RUNNING"));
+}
+
+function isManualSettlementRun(run: SyncRun): boolean {
+  return run.sync_type === "EXTERNAL_PREDICTION_SETTLEMENT" && run.parameters.pending_only !== true;
 }
 
 function scopeQuery(scope: SettlementScope): string {
@@ -109,23 +115,64 @@ function SettlementOperation({
   useEffect(() => {
     if (!activeRunId) return;
     let cancelled = false;
+    let inFlight = false;
+    let consecutiveErrors = 0;
+    const deadline = Date.now() + MAX_POLL_MS;
+    const controller = new AbortController();
+
+    const stopWithError = (message: string) => {
+      cancelled = true;
+      window.clearInterval(timer);
+      setRun((current) => (current && isActiveRun(current) ? undefined : current));
+      setActionError(message);
+    };
+
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      if (Date.now() >= deadline) {
+        stopWithError("Settlement is still running in the background. Re-open this panel or retry status to check progress.");
+        return;
+      }
+      inFlight = true;
       try {
-        const response = await fetch(`/admin/api/sync-runs/${encodeURIComponent(activeRunId)}`);
-        if (!response.ok || cancelled) return;
+        const response = await fetch(`/admin/api/sync-runs/${encodeURIComponent(activeRunId)}`, {
+          signal: controller.signal,
+        });
+        if (cancelled) return;
+        if (!response.ok) {
+          consecutiveErrors += 1;
+          if (response.status === 403) {
+            setAccessDenied(true);
+            stopWithError("Administrative access denied while checking settlement progress.");
+            return;
+          }
+          if (consecutiveErrors >= MAX_POLL_ERRORS) {
+            stopWithError(await readErrorMessage(response, "Lost connection while checking settlement progress."));
+          }
+          return;
+        }
         const next = parseSyncRun(await response.json());
         if (cancelled) return;
+        consecutiveErrors = 0;
         setRun(next);
         if (!isActiveRun(next)) {
+          window.clearInterval(timer);
           onCompletedRef.current?.();
         }
       } catch {
-        // Keep polling on transient read failure until terminal or unmounted.
+        if (cancelled || controller.signal.aborted) return;
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= MAX_POLL_ERRORS) {
+          stopWithError("Could not reach settlement service while checking progress.");
+        }
+      } finally {
+        inFlight = false;
       }
     };
     const timer = window.setInterval(() => void poll(), POLL_MS);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearInterval(timer);
     };
   }, [activeRunId]);
@@ -143,15 +190,33 @@ function SettlementOperation({
         return;
       }
       if (response.status === 409) {
-        const body = (await response.json().catch(() => ({}))) as { active_run_id?: string; error?: string };
-        if (body.active_run_id) {
-          const existing = await fetch(`/admin/api/sync-runs/${encodeURIComponent(body.active_run_id)}`);
+        const body = (await response.json().catch(() => ({}))) as {
+          active_run?: unknown;
+          active_run_id?: string;
+          error?: string;
+        };
+        let conflictRun: SyncRun | null = null;
+        if (body.active_run && typeof body.active_run === "object") {
+          try {
+            conflictRun = parseSyncRun(body.active_run);
+          } catch {
+            conflictRun = null;
+          }
+        }
+        const conflictId = conflictRun?.run_id ?? body.active_run_id;
+        if (conflictId && (!conflictRun || isManualSettlementRun(conflictRun))) {
+          const existing = await fetch(`/admin/api/sync-runs/${encodeURIComponent(conflictId)}`);
           if (existing.ok) {
             const existingRun = parseSyncRun(await existing.json());
-            setRun(existingRun);
-            if (!isActiveRun(existingRun)) {
-              onCompletedRef.current?.();
+            if (isManualSettlementRun(existingRun)) {
+              setRun(existingRun);
+              if (!isActiveRun(existingRun)) {
+                onCompletedRef.current?.();
+              }
+              return;
             }
+          } else if (conflictRun && isManualSettlementRun(conflictRun)) {
+            setRun(conflictRun);
             return;
           }
         }
@@ -222,7 +287,7 @@ function SettlementPanel({ day, source, run, disabledReason, errorMessage, onSet
   const scope = fullHistory ? { source: selected.source } : selected;
   const invalidRange = !fullHistory && (!selected.from_date || !selected.date || selected.from_date > selected.date);
   const scopeKey = JSON.stringify(scope);
-  const previewKey = `${scopeKey}|${run?.run_id ?? ""}|${run?.status ?? ""}|${run?.finished_at ?? ""}`;
+  const previewKey = `${scopeKey}|${run?.run_id ?? ""}|${isActiveRun(run) ? "active" : (run?.status ?? "")}|${run?.finished_at ?? ""}`;
   const preview = loaded?.key === previewKey ? loaded.preview : undefined;
   const error = loaded?.key === previewKey ? loaded.error : undefined;
 

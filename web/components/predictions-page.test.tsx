@@ -658,7 +658,7 @@ describe("PredictionsPage", () => {
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/admin/api/sync/settle-external-predictions") && init?.method === "POST") {
-        return Response.json({ error: "already running", active_run_id: activeRun.run_id }, { status: 409 });
+        return Response.json({ error: "already running", active_run: activeRun }, { status: 409 });
       }
       if (url.endsWith(`/admin/api/sync-runs/${activeRun.run_id}`)) {
         pollCount += 1;
