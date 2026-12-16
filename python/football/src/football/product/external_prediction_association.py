@@ -536,6 +536,11 @@ def contextual_refresh_hold(
     if current["basis"] == "REVIEW":
         return "EXPLICIT_REVIEW"
     if (
+        current.get("reason") == "AUTO_MATCHED_SINGLE_RECOMMENDATION"
+        and current.get("policy_version") == POLICY_VERSION
+    ):
+        return "ALREADY_AUTO_MATCHED"
+    if (
         effective["finalized"]
         and current["policy_version"] != POLICY_VERSION
         and (

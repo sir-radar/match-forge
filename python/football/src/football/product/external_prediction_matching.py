@@ -32,7 +32,7 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V8"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V9"
 
 AliasScope = Literal["COMPETITION", "COUNTRY", "GLOBAL", "UNSCOPED"]
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
@@ -614,8 +614,23 @@ def _review_reason(
     weak_name = "VARIANT" in (chosen.home, chosen.away)
     if named and chosen.competition != "MATCH":
         return "COMPETITION_UNCONFIRMED"
-    if not context.known and (weak_name or chosen.date == "MIDNIGHT_ADJACENT"):
+    if not context.known and chosen.date == "MIDNIGHT_ADJACENT":
         return "WEAK_CORROBORATION"
+    if not context.known and weak_name:
+        # A single verified same-day fixture with at least one exact side and no
+        # competition/category/orientation conflict is corroborated enough to match
+        # directly; both-variant or provisional candidates still require review.
+        strong_verified_single = (
+            chosen.fixture.identity_status == "VERIFIED"
+            and not chosen.unresolved
+            and not chosen.reversed
+            and not chosen.category_unconfirmed
+            and chosen.competition != "CONFLICT"
+            and chosen.date in {"EXACT_KICKOFF", "SAME_DAY"}
+            and "EXACT" in (chosen.home, chosen.away)
+        )
+        if not strong_verified_single:
+            return "WEAK_CORROBORATION"
     return None
 
 

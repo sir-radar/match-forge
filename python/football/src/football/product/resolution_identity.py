@@ -135,10 +135,17 @@ def mapping_candidates(
            FROM football.team_provider_mappings m JOIN football.providers p ON p.id=m.provider_id
            JOIN football.product_teams t ON t.team_id=m.team_id
            LEFT JOIN football.product_team_aliases a ON a.team_id=t.team_id
+           LEFT JOIN football.canonical_team_aliases ca
+             ON ca.team_id=t.team_id AND ca.active
+            AND (ca.valid_from IS NULL OR ca.valid_from<=CURRENT_DATE)
+            AND (ca.valid_to IS NULL OR ca.valid_to>=CURRENT_DATE)
            WHERE m.valid_to IS NULL AND m.id<>%s AND (
                (p.code=%s AND m.provider_team_id=%s) OR
                (p.code=%s AND m.provider_team_id=%s) OR
-               (a.normalized_name=%s AND lower(coalesce(a.country,''))=lower(coalesce(%s,''))))
+               (a.normalized_name=%s AND lower(coalesce(a.country,''))=lower(coalesce(%s,''))) OR
+               (ca.normalized_name=%s
+                AND (ca.scope='GLOBAL'
+                     OR lower(coalesce(ca.country,''))=lower(coalesce(%s,'')))))
            ORDER BY p.code,m.provider_team_id,m.id LIMIT 50""",
         (
             row[0],
@@ -146,6 +153,8 @@ def mapping_candidates(
             target[1] if target else None,
             row[2],
             row[3],
+            name,
+            row[6],
             name,
             row[6],
         ),

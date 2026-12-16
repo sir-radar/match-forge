@@ -93,10 +93,13 @@ _FIXTURES = """
 SELECT f.fixture_id,f.kickoff_at,f.competition_id,m.season_id,
        f.status,f.identity_status,f.home_score,f.away_score,
        football.product_competition_root(f.competition_id) AS root,
+       comp.country AS competition_country,
        {home} AS home,{away} AS away,f.home_team_id,f.away_team_id,
        home.name AS home_name,away.name AS away_name
 FROM football.product_fixtures f
 JOIN football.matches m ON m.id=f.fixture_id
+JOIN football.product_competitions comp
+  ON comp.competition_id=football.product_competition_root(f.competition_id)
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
@@ -484,12 +487,19 @@ def _candidate_rows(
                 "anchor_teams": anchor_teams,
             },
         ).fetchall()
-        names = IdentityResolver(connection).team_names(
-            {row[side] for row in rows for side in ("home_team_id", "away_team_id")}
-        )
+        team_ids = {row[side] for row in rows for side in ("home_team_id", "away_team_id")}
+        resolver = IdentityResolver(connection)
+        names = resolver.team_names(team_ids)
+        resolver.canonical_team_aliases(team_ids)
     for row in rows:
-        row["home_aliases"] = names[row["home_team_id"]]
-        row["away_aliases"] = names[row["away_team_id"]]
+        for side in ("home", "away"):
+            team_id = row[f"{side}_team_id"]
+            scoped = resolver.canonical_team_aliases(
+                (team_id,),
+                country=row["competition_country"],
+                competition_id=row["root"],
+            )[team_id]
+            row[f"{side}_aliases"] = names[team_id] | scoped
     return rows
 
 
