@@ -377,3 +377,29 @@ def test_unregularized_fit_rejects_teams_that_never_meet() -> None:
         DixonColesConfig(model_version="dc-v3", effect_regularization=16.0)
     )
     assert regularized.fit(separate).converged
+
+
+def test_shared_dixon_coles_expected_goal_means_and_training_fingerprint() -> None:
+    from football.forecasting.dixon_coles import (
+        expected_goal_means,
+        training_fingerprint_sha256,
+    )
+
+    matches = _league(TEAM_A, TEAM_B, 1)
+    fit = DixonColesModel(DixonColesConfig(model_version="dc-shared")).fit(matches)
+    home_mean, away_mean = expected_goal_means(fit.parameters, TEAM_A, TEAM_B)
+    forecast = DixonColesModel(DixonColesConfig(model_version="dc-shared")).forecast(
+        fit.parameters, TEAM_A, TEAM_B
+    )
+    assert (home_mean, away_mean) == (forecast.lambda_home, forecast.lambda_away)
+
+    with pytest.raises(DixonColesContractError, match="differ"):
+        expected_goal_means(fit.parameters, TEAM_A, TEAM_A)
+    with pytest.raises(DixonColesContractError, match="not fitted"):
+        expected_goal_means(fit.parameters, TEAM_A, TEAM_C)
+    with pytest.raises(DixonColesContractError, match="not fitted"):
+        expected_goal_means(fit.parameters, TEAM_C, TEAM_A)
+
+    ordered = tuple(sorted(matches, key=lambda m: (m.kickoff_at, m.match_id)))
+    assert training_fingerprint_sha256(fit.config_sha256, ordered) == fit.training_sha256
+    assert training_fingerprint_sha256("cfg", ()) != training_fingerprint_sha256("cfg", ordered)

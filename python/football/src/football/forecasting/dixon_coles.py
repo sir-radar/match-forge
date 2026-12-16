@@ -349,7 +349,7 @@ class DixonColesModel:
             model_version=self.config.model_version,
             config=self.config,
             config_sha256=self.config.sha256,
-            training_sha256=_training_sha256(self.config.sha256, ordered),
+            training_sha256=training_fingerprint_sha256(self.config.sha256, ordered),
             training_match_count=len(ordered),
             training_cutoff=cutoff,
             parameters=parameters,
@@ -363,20 +363,7 @@ class DixonColesModel:
         home_team_id: UUID,
         away_team_id: UUID,
     ) -> GoalForecast:
-        if home_team_id == away_team_id:
-            raise DixonColesContractError("home and away teams must differ")
-        if home_team_id not in parameters.attack_strengths:
-            raise DixonColesContractError(f"team is not fitted: {home_team_id}")
-        if away_team_id not in parameters.attack_strengths:
-            raise DixonColesContractError(f"team is not fitted: {away_team_id}")
-        lambda_home = math.exp(
-            parameters.attack_strengths[home_team_id]
-            + parameters.defense_strengths[away_team_id]
-            + parameters.home_advantage
-        )
-        lambda_away = math.exp(
-            parameters.attack_strengths[away_team_id] + parameters.defense_strengths[home_team_id]
-        )
+        lambda_home, lambda_away = expected_goal_means(parameters, home_team_id, away_team_id)
         for home_goals, away_goals in ((0, 0), (0, 1), (1, 0), (1, 1)):
             if (
                 _tau(
@@ -640,7 +627,32 @@ def _poisson_log_probability(goals: int, expected_goals: float) -> float:
     return goals * math.log(expected_goals) - expected_goals - math.lgamma(goals + 1.0)
 
 
-def _training_sha256(config_sha256: str, matches: tuple[GoalMatch, ...]) -> str:
+def expected_goal_means(
+    parameters: DixonColesParameters,
+    home_team_id: UUID,
+    away_team_id: UUID,
+) -> tuple[float, float]:
+    """Return expected home and away goal means from fitted Dixon-Coles parameters."""
+    if home_team_id == away_team_id:
+        raise DixonColesContractError("home and away teams must differ")
+    if home_team_id not in parameters.attack_strengths:
+        raise DixonColesContractError(f"team is not fitted: {home_team_id}")
+    if away_team_id not in parameters.attack_strengths:
+        raise DixonColesContractError(f"team is not fitted: {away_team_id}")
+    return (
+        math.exp(
+            parameters.attack_strengths[home_team_id]
+            + parameters.defense_strengths[away_team_id]
+            + parameters.home_advantage
+        ),
+        math.exp(
+            parameters.attack_strengths[away_team_id] + parameters.defense_strengths[home_team_id]
+        ),
+    )
+
+
+def training_fingerprint_sha256(config_sha256: str, matches: Sequence[GoalMatch]) -> str:
+    """Return the canonical SHA-256 fingerprint for a Dixon-Coles config and match sequence."""
     payload = {
         "config_sha256": config_sha256,
         "matches": [

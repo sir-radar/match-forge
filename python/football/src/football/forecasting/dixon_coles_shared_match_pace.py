@@ -22,6 +22,8 @@ from football.forecasting.dixon_coles import (
     GoalMarkets,
     GoalMatch,
     ScoreMatrix,
+    expected_goal_means,
+    training_fingerprint_sha256,
 )
 
 _ALGORITHM_VERSION = "dcv3-shared-match-pace-mixture-v1"
@@ -131,7 +133,8 @@ class DixonColesSharedMatchPaceModel:
             for match in ordered
         )
         means = tuple(
-            _means(base_fit.parameters, match.home_team_id, match.away_team_id) for match in ordered
+            expected_goal_means(base_fit.parameters, match.home_team_id, match.away_team_id)
+            for match in ordered
         )
         objective = _objective(
             ordered,
@@ -145,7 +148,7 @@ class DixonColesSharedMatchPaceModel:
             base_fit=base_fit,
             kappa=kappa,
             config_sha256=self.config_sha256,
-            training_sha256=_training_sha256(self.config_sha256, ordered),
+            training_sha256=training_fingerprint_sha256(self.config_sha256, ordered),
             weighted_joint_nll=nll,
             converged=True,
         )
@@ -162,7 +165,7 @@ class DixonColesSharedMatchPaceModel:
             return DixonColesModel(self.base_config).forecast(
                 parameters, home_team_id, away_team_id
             )
-        home_mean, away_mean = _means(parameters, home_team_id, away_team_id)
+        home_mean, away_mean = expected_goal_means(parameters, home_team_id, away_team_id)
         correlation = parameters.low_score_correlation
         _validate_low_score_cells(home_mean, away_mean, kappa, correlation)
         totals = _total_support(home_mean + away_mean, kappa)
@@ -327,28 +330,6 @@ def _refine_basin(objective: Callable[[float], float], index: int) -> tuple[floa
     if not bool(result.success) or not math.isfinite(kappa) or not math.isfinite(float(result.fun)):
         raise DixonColesFitError("OPTIMIZER_FAILURE")
     return kappa, objective(kappa)
-
-
-def _means(
-    parameters: DixonColesParameters, home_team_id: UUID, away_team_id: UUID
-) -> tuple[float, float]:
-    if home_team_id == away_team_id:
-        raise DixonColesContractError("home and away teams must differ")
-    if (
-        home_team_id not in parameters.attack_strengths
-        or away_team_id not in parameters.attack_strengths
-    ):
-        raise DixonColesContractError("team is not fitted")
-    return (
-        math.exp(
-            parameters.attack_strengths[home_team_id]
-            + parameters.defense_strengths[away_team_id]
-            + parameters.home_advantage
-        ),
-        math.exp(
-            parameters.attack_strengths[away_team_id] + parameters.defense_strengths[home_team_id]
-        ),
-    )
 
 
 def _joint_probability(
@@ -565,27 +546,6 @@ def _markets(
 
 def _objective_tolerance(value: float) -> float:
     return 1e-12 * max(1.0, abs(value))
-
-
-def _training_sha256(config_sha256: str, matches: Sequence[GoalMatch]) -> str:
-    return hashlib.sha256(
-        canonical_json_bytes(
-            {
-                "config_sha256": config_sha256,
-                "matches": [
-                    {
-                        "match_id": str(match.match_id),
-                        "kickoff_at": match.kickoff_at.isoformat(),
-                        "home_team_id": str(match.home_team_id),
-                        "away_team_id": str(match.away_team_id),
-                        "home_goals": match.home_goals,
-                        "away_goals": match.away_goals,
-                    }
-                    for match in matches
-                ],
-            }
-        )
-    ).hexdigest()
 
 
 def _kappa(value: float) -> None:

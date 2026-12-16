@@ -20,6 +20,8 @@ from football.forecasting.dixon_coles import (
     GoalMarkets,
     GoalMatch,
     ScoreMatrix,
+    expected_goal_means,
+    training_fingerprint_sha256,
 )
 
 _ALGORITHM_VERSION = "dcv3-nb2-residual-dispersion-v1"
@@ -113,7 +115,8 @@ class DixonColesNB2ResidualDispersionModel:
             for match in ordered
         )
         means = tuple(
-            _means(base_fit.parameters, match.home_team_id, match.away_team_id) for match in ordered
+            expected_goal_means(base_fit.parameters, match.home_team_id, match.away_team_id)
+            for match in ordered
         )
 
         def objective(alpha: float) -> float:
@@ -160,7 +163,7 @@ class DixonColesNB2ResidualDispersionModel:
             base_fit=base_fit,
             alpha=alpha,
             config_sha256=self.config_sha256,
-            training_sha256=_training_sha256(self.config_sha256, ordered),
+            training_sha256=training_fingerprint_sha256(self.config_sha256, ordered),
             conditional_joint_nll=final_objective,
             converged=True,
         )
@@ -177,7 +180,7 @@ class DixonColesNB2ResidualDispersionModel:
             return DixonColesModel(self.base_config).forecast(
                 parameters, home_team_id, away_team_id
             )
-        home_mean, away_mean = _means(parameters, home_team_id, away_team_id)
+        home_mean, away_mean = expected_goal_means(parameters, home_team_id, away_team_id)
         correlation = parameters.low_score_correlation
         for home_goals, away_goals in ((0, 0), (0, 1), (1, 0), (1, 1)):
             _probability(
@@ -213,28 +216,6 @@ class DixonColesNB2ResidualDispersionModel:
             * _nb2_probability(1, home_mean, alpha)
             * _nb2_probability(1, away_mean, alpha),
         )
-
-
-def _means(
-    parameters: DixonColesParameters, home_team_id: UUID, away_team_id: UUID
-) -> tuple[float, float]:
-    if home_team_id == away_team_id:
-        raise DixonColesContractError("home and away teams must differ")
-    if (
-        home_team_id not in parameters.attack_strengths
-        or away_team_id not in parameters.attack_strengths
-    ):
-        raise DixonColesContractError("team is not fitted")
-    return (
-        math.exp(
-            parameters.attack_strengths[home_team_id]
-            + parameters.defense_strengths[away_team_id]
-            + parameters.home_advantage
-        ),
-        math.exp(
-            parameters.attack_strengths[away_team_id] + parameters.defense_strengths[home_team_id]
-        ),
-    )
 
 
 def _joint_probability(
@@ -395,27 +376,6 @@ def _validate_training_probabilities(
                 correlation,
             )
         )
-
-
-def _training_sha256(config_sha256: str, matches: Sequence[GoalMatch]) -> str:
-    return hashlib.sha256(
-        canonical_json_bytes(
-            {
-                "config_sha256": config_sha256,
-                "matches": [
-                    {
-                        "match_id": str(match.match_id),
-                        "kickoff_at": match.kickoff_at.isoformat(),
-                        "home_team_id": str(match.home_team_id),
-                        "away_team_id": str(match.away_team_id),
-                        "home_goals": match.home_goals,
-                        "away_goals": match.away_goals,
-                    }
-                    for match in matches
-                ],
-            }
-        )
-    ).hexdigest()
 
 
 def _alpha(value: float) -> None:
