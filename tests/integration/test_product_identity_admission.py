@@ -1609,3 +1609,185 @@ def test_correcting_the_displayed_country_keeps_origin_anchors(tmp_path: Path) -
         assert {
             d["provider_id"]: d["disposition"] for d in again if d["entity_type"] == "team"
         } == anchors
+
+
+def test_admit_provider_mappings_skips_lock_for_unchanged_and_admits_changed(
+    tmp_path: Path,
+) -> None:
+    """Unchanged mappings across providers acquire zero admission locks; changed ones re-admit."""
+    from football.product.domain import stable_id
+    from football.storage.locks import lock_wait_stats
+
+    from tests.integration.historical_source_fixture import test_snapshot
+    from tests.integration.test_team_identity_correction import isolated_database
+
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    with isolated_database() as url, psycopg.connect(url) as conn:
+        af_payload = {
+            "response": [
+                {
+                    "league": {"id": 39, "country": "England", "season": 2026},
+                    "teams": {
+                        "home": {"id": 7000 + i, "name": f"AF Home {i}"},
+                        "away": {"id": 8000 + i, "name": f"AF Away {i}"},
+                    },
+                }
+                for i in range(60)
+            ]
+        }
+        fd_payload = {
+            "matches": [
+                {
+                    "id": 9000 + i,
+                    "utcDate": now.isoformat(),
+                    "area": {"name": "England"},
+                    "competition": {"id": 2021, "code": "PL", "name": "Premier League"},
+                    "homeTeam": {"id": 10000 + i, "name": f"FD Home {i}"},
+                    "awayTeam": {"id": 11000 + i, "name": f"FD Away {i}"},
+                }
+                for i in range(10)
+            ]
+        }
+        af_store = HistoricalBackfillStore(conn, "api_football", "API-Football", "test-v1")
+        af_snap = test_snapshot(
+            af_store,
+            tmp_path,
+            source_identity="admission/af",
+            source_revision="test",
+            acquired_at=now,
+            manifest_path="raw/af_batch.json",
+            payload=json.dumps(af_payload).encode(),
+        )
+        fd_store = HistoricalBackfillStore(
+            conn, "football_data_org", "Football-Data.org", "test-v1"
+        )
+        fd_snap = test_snapshot(
+            fd_store,
+            tmp_path,
+            source_identity="admission/fd",
+            source_revision="test",
+            acquired_at=now,
+            manifest_path="raw/fd_batch.json",
+            payload=json.dumps(fd_payload).encode(),
+        )
+        providers = dict(
+            conn.execute(
+                "SELECT code, id FROM football.providers "
+                "WHERE code IN ('api_football', 'football_data_org')"
+            ).fetchall()
+        )
+        changed_mapping_id = None
+        for i in range(120):
+            ext_id = str(7000 + i if i < 60 else 8000 + (i - 60))
+            team_id = stable_id("team", "api_football", ext_id)
+            conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (team_id,))
+            conn.execute(
+                "INSERT INTO football.product_teams (team_id, name, country, updated_at) "
+                "VALUES (%s, %s, 'England', %s)",
+                (team_id, f"AF Team {i}", now),
+            )
+            mid = uuid4()
+            if i == 0:
+                changed_mapping_id = mid
+            conn.execute(
+                """INSERT INTO football.team_provider_mappings
+                   (id, team_id, provider_id, provider_team_id, mapping_method,
+                    mapping_confidence, source_snapshot_id, valid_from, first_seen_at,
+                    last_seen_at)
+                   VALUES (%s, %s, %s, %s, 'deterministic', 1.0, %s, %s, %s, %s)""",
+                (mid, team_id, providers["api_football"], ext_id, af_snap, now, now, now),
+            )
+        for i in range(10):
+            ext_id = str(10000 + i)
+            team_id = stable_id("team", "football_data_org", ext_id)
+            conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (team_id,))
+            conn.execute(
+                "INSERT INTO football.product_teams (team_id, name, country, updated_at) "
+                "VALUES (%s, %s, 'England', %s)",
+                (team_id, f"FD Team {i}", now),
+            )
+            conn.execute(
+                """INSERT INTO football.team_provider_mappings
+                   (id, team_id, provider_id, provider_team_id, mapping_method,
+                    mapping_confidence, source_snapshot_id, valid_from, first_seen_at,
+                    last_seen_at)
+                   VALUES (%s, %s, %s, %s, 'deterministic', 1.0, %s, %s, %s, %s)""",
+                (uuid4(), team_id, providers["football_data_org"], ext_id, fd_snap, now, now, now),
+            )
+        conn.commit()
+
+        # Cold admission: 120 AF mappings (50+50+20) + 10 FD mappings (1 chunk).
+        before_cold = lock_wait_stats()
+        af_first = admit_provider_mappings(
+            conn, tmp_path, "api_football", entity_types=("team",), commit_each=True
+        )
+        fd_first = admit_provider_mappings(
+            conn, tmp_path, "football_data_org", entity_types=("team",), commit_each=True
+        )
+        after_cold = lock_wait_stats()
+        assert len(af_first) == 120 and all(d["disposition"] == "ORIGIN_ANCHOR" for d in af_first)
+        assert len(fd_first) == 10 and all(d["disposition"] == "ORIGIN_ANCHOR" for d in fd_first)
+        assert int(after_cold["lock_acquisitions"]) - int(before_cold["lock_acquisitions"]) == 4
+
+        # Second run with no changes: zero lock acquisitions for both providers.
+        before_warm = lock_wait_stats()
+        af_second = admit_provider_mappings(
+            conn, tmp_path, "api_football", entity_types=("team",), commit_each=True
+        )
+        fd_second = admit_provider_mappings(
+            conn, tmp_path, "football_data_org", entity_types=("team",), commit_each=True
+        )
+        after_warm = lock_wait_stats()
+        assert int(after_warm["lock_acquisitions"]) - int(before_warm["lock_acquisitions"]) == 0
+        assert af_second == af_first
+        assert fd_second == fd_first
+
+        # Change 1 mapping: only 1 lock acquisition for the changed mapping.
+        conn.execute(
+            "UPDATE football.team_provider_mappings SET mapping_confidence = 0.5 WHERE id = %s",
+            (changed_mapping_id,),
+        )
+        conn.commit()
+        before_change = lock_wait_stats()
+        af_changed = admit_provider_mappings(
+            conn, tmp_path, "api_football", entity_types=("team",), commit_each=True
+        )
+        after_change = lock_wait_stats()
+        assert int(after_change["lock_acquisitions"]) - int(before_change["lock_acquisitions"]) == 1
+        updated = [d for d in af_changed if d["mapping_id"] == str(changed_mapping_id)][0]
+        assert updated["disposition"] == "UNRESOLVED"
+
+
+def test_concurrent_provider_admissions_do_not_conflict(tmp_path: Path) -> None:
+    """Two providers admitting concurrently on separate connections produce clean decisions."""
+    import threading
+
+    from tests.integration.test_team_identity_correction import isolated_database, seed
+
+    with isolated_database() as url, psycopg.connect(url) as conn:
+        seed(conn, tmp_path)
+        conn.execute("UPDATE football.team_provider_mappings SET mapping_confidence = 0.9")
+        conn.execute("UPDATE football.team_provider_mappings SET mapping_confidence = 1.0")
+        conn.commit()
+
+        errors: list[Exception] = []
+        results: dict[str, list[dict[str, Any]]] = {}
+
+        def run_provider(provider: str) -> None:
+            try:
+                with psycopg.connect(url) as worker:
+                    results[provider] = admit_provider_mappings(
+                        worker, tmp_path, provider, commit_each=True
+                    )
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=run_provider, args=("api_football",))
+        t2 = threading.Thread(target=run_provider, args=("football_data_org",))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        assert errors == []
+        assert len(results["api_football"]) > 0
+        assert len(results["football_data_org"]) > 0

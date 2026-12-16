@@ -36,8 +36,6 @@ class OperationalProviderSync(
         self, row: FixtureObservation, snapshot_id: UUID | None = None
     ) -> UUID | None:
         if self.provider_code in FEED_ORIGIN:
-            if snapshot_id is not None:
-                acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
             return self._resolve_republished_fixture(row, snapshot_id)
         return super()._resolve_fixture(row, snapshot_id)
 
@@ -72,6 +70,17 @@ class OperationalProviderSync(
             "SELECT id FROM football.providers WHERE code = %s", (self.provider_code,)
         ).fetchone()
         provider_id = provider[0]
+        bound = self.connection.execute(
+            """SELECT match_id FROM football.match_provider_mappings
+                WHERE provider_id = %s AND provider_match_id = %s AND valid_to IS NULL""",
+            (provider_id, row.provider_match_id),
+        ).fetchone()
+        if bound is not None and bound[0] == fixture_id:
+            return fixture_id
+        acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+        fixture_id, reason = origin_fixture(self.connection, origin, row, self.kickoff_tolerance)
+        if fixture_id is None:
+            return None
         bound = self.connection.execute(
             """SELECT match_id FROM football.match_provider_mappings
                 WHERE provider_id = %s AND provider_match_id = %s AND valid_to IS NULL""",

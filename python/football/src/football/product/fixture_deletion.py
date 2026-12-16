@@ -53,7 +53,12 @@ INCIDENT = "github:sir-radar/match-forge#883"
 # Fixtures per transaction. Each batch holds the identity fence (and per-fixture
 # locks) until it commits, so it stays small: 200 held it for 11-16 minutes on
 # 7 December 2026, with R08 and score refreshes queued behind it.
-BATCH = 50
+BATCH = 25
+DEFAULT_CYCLE_LIMIT = 500
+DEFAULT_REHEARSAL_LOCK_TIMEOUT_MS = 5_000
+DEFAULT_EXECUTION_LOCK_TIMEOUT_MS = 10_000
+DEFAULT_BATCH_STATEMENT_TIMEOUT_MS = 15_000
+MIN_BATCH_TIMEOUT_MS = 1_000
 ACTOR = "system:governed-fixture-deletion"
 ALLOWED_MANIFEST_TRANSITIONS: dict[str, frozenset[str]] = {
     "AWAITING_OWNER": frozenset({"READY", "EXECUTING", "SUPERSEDED"}),
@@ -377,22 +382,38 @@ def _batches(entries: Sequence[dict[str, Any]]) -> Iterator[Sequence[dict[str, A
 # ------------------------------------------------------------------------ backup
 
 
-def backup(connection: Connection[Any], manifest: dict[str, Any], root: Path) -> dict[str, Any]:
+def backup(
+    connection: Connection[Any],
+    manifest: dict[str, Any],
+    root: Path,
+    *,
+    deadline: float | None = None,
+) -> dict[str, Any]:
     """Every row the manifest touches, as JSON lines, with a verified read-back."""
     target = root / "backups" / "fixture-deletion" / f"{manifest['manifest_sha256']}.jsonl.gz"
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(".partial")
     counts: Counter[str] = Counter()
-    with gzip.open(partial, "wt", encoding="utf-8") as stream:
-        for batch in _batches(manifest["fixtures"]):
-            ids = [UUID(entry["fixture_id"]) for entry in batch]
-            for table, column in (*REPOINT, *DELETE):
-                for key, rows in _rows(connection, table, column, ids).items():
-                    for row in rows:
-                        stream.write(json.dumps({"table": table, "key": str(key), "row": row},
-                                                sort_keys=True, default=str) + "\n")  # fmt: skip
-                        counts[table] += 1
-    partial.replace(target)
+    try:
+        with gzip.open(partial, "wt", encoding="utf-8") as stream:
+            for batch in _batches(manifest["fixtures"]):
+                if _budget_expired(deadline):
+                    raise _BudgetExpired
+                ids = [UUID(entry["fixture_id"]) for entry in batch]
+                for table, column in (*REPOINT, *DELETE):
+                    for key, rows in _rows(connection, table, column, ids).items():
+                        for row in rows:
+                            line = json.dumps(
+                                {"table": table, "key": str(key), "row": row},
+                                sort_keys=True,
+                                default=str,
+                            )
+                            stream.write(f"{line}\n")
+                            counts[table] += 1
+        partial.replace(target)
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     # Restore check: the file reads back whole and holds exactly the planned rows.
     restored: Counter[str] = Counter()
@@ -420,6 +441,40 @@ def backup(connection: Connection[Any], manifest: dict[str, Any], root: Path) ->
 
 class _Rehearsed(Exception):
     """Raised inside a rehearsal batch to roll it back."""
+
+
+class _BudgetExpired(Exception):
+    """Raised when a configured deletion time budget expires inside prepare/rehearse."""
+
+
+class _BatchInterrupted(Exception):
+    """Raised when a rehearsal batch hits lock contention or statement timeout."""
+
+
+def _deadline(budget: timedelta | None) -> float | None:
+    if budget is None:
+        return None
+    return time.monotonic() + max(0.0, budget.total_seconds())
+
+
+def _budget_expired(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _effective_timeout_ms(default_ms: int, deadline: float | None) -> int:
+    if deadline is None:
+        return default_ms
+    remaining_ms = round((deadline - time.monotonic()) * 1000)
+    return max(MIN_BATCH_TIMEOUT_MS, min(default_ms, remaining_ms))
+
+
+def _apply_batch_timeouts(
+    connection: Connection[Any], *, lock_timeout_ms: int, statement_timeout_ms: int
+) -> None:
+    connection.execute("SELECT set_config('lock_timeout', %s, true)", (f"{lock_timeout_ms}ms",))
+    connection.execute(
+        "SELECT set_config('statement_timeout', %s, true)", (f"{statement_timeout_ms}ms",)
+    )
 
 
 def _record_cases(
@@ -613,23 +668,45 @@ def _equal_plan(
     return same, changed
 
 
-def rehearse(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str, Any]:
+def rehearse(
+    connection: Connection[Any],
+    manifest: dict[str, Any],
+    *,
+    budget: timedelta | None = None,
+    deadline: float | None = None,
+    lock_timeout_ms: int = DEFAULT_REHEARSAL_LOCK_TIMEOUT_MS,
+    statement_timeout_ms: int = DEFAULT_BATCH_STATEMENT_TIMEOUT_MS,
+) -> dict[str, Any]:
     """Execute every batch, verify it and roll it back; counts must equal the manifest."""
+    effective_deadline = deadline if deadline is not None else _deadline(budget)
     started = time.monotonic()
     counts: Counter[str] = Counter()
     timings: Counter[str] = Counter()
     longest = 0
     for batch in _batches(manifest["fixtures"]):
+        if _budget_expired(effective_deadline):
+            connection.rollback()
+            raise _BudgetExpired
         batch_started = time.monotonic()
         # Each batch is its own top-level transaction, so its rollback also undoes
         # SET CONSTRAINTS and nothing of it can reach a commit.
         connection.rollback()
         try:
             with connection.transaction():
+                _apply_batch_timeouts(
+                    connection,
+                    lock_timeout_ms=_effective_timeout_ms(lock_timeout_ms, effective_deadline),
+                    statement_timeout_ms=_effective_timeout_ms(
+                        statement_timeout_ms, effective_deadline
+                    ),
+                )
                 counts.update(_apply_batch(connection, batch, None, timings))
                 raise _Rehearsed
         except _Rehearsed:
             pass
+        except _TRANSIENT as error:
+            connection.rollback()
+            raise _BatchInterrupted(type(error).__name__) from error
         longest = max(longest, round((time.monotonic() - batch_started) * 1000))
     matched = {name: counts.get(name, 0) for name in manifest["tables"]} == manifest["tables"]
     receipt = {
@@ -648,8 +725,19 @@ def rehearse(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str,
     return receipt
 
 
-def prepare(connection: Connection[Any], root: Path, limit: int | None = None) -> dict[str, Any]:
+def prepare(
+    connection: Connection[Any],
+    root: Path,
+    limit: int | None = None,
+    *,
+    budget: timedelta | None = None,
+    deadline: float | None = None,
+) -> dict[str, Any]:
     """Build, back up and rehearse a manifest, then store it for the owner's confirmation."""
+    effective_deadline = deadline if deadline is not None else _deadline(budget)
+    if _budget_expired(effective_deadline):
+        connection.rollback()
+        return {"status": "BUDGET_SPENT"}
     manifest = build_manifest(connection, limit)
     summary = {
         "fixtures": len(manifest["fixtures"]),
@@ -684,9 +772,22 @@ def prepare(connection: Connection[Any], root: Path, limit: int | None = None) -
         # READY, AWAITING_OWNER, EXECUTING or EXECUTED as recorded; FAILED stays
         # escalated to the owner and is never retried as it is.
         return {"status": existing[0], "manifest_sha256": manifest["manifest_sha256"], **summary}
-    saved = backup(connection, manifest, root)
-    connection.commit()
-    rehearsal = rehearse(connection, manifest)
+    if _budget_expired(effective_deadline):
+        connection.rollback()
+        return {"status": "BUDGET_SPENT", **summary}
+    try:
+        saved = backup(connection, manifest, root, deadline=effective_deadline)
+        connection.commit()
+        if _budget_expired(effective_deadline):
+            connection.rollback()
+            return {"status": "BUDGET_SPENT", **summary}
+        rehearsal = rehearse(connection, manifest, deadline=effective_deadline)
+    except _BudgetExpired:
+        connection.rollback()
+        return {"status": "BUDGET_SPENT", **summary}
+    except _BatchInterrupted as error:
+        connection.rollback()
+        return {"status": "INTERRUPTED", "error": str(error), **summary}
     rehearsal["backup_id"] = saved["backup_id"]
     status = "READY" if standing_authorization(connection) else "AWAITING_OWNER"
     with connection.transaction():
@@ -746,10 +847,19 @@ _TRANSIENT = (
 )
 
 
-def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]:
+def execute(
+    connection: Connection[Any],
+    manifest_sha256: str,
+    *,
+    budget: timedelta | None = None,
+    deadline: float | None = None,
+    lock_timeout_ms: int = DEFAULT_EXECUTION_LOCK_TIMEOUT_MS,
+    statement_timeout_ms: int = DEFAULT_BATCH_STATEMENT_TIMEOUT_MS,
+) -> dict[str, Any]:
     """Run an authorized manifest batch by batch; resumable, never beyond the rehearsed
     plan. A revocation stops it before the next batch; a failed check marks it FAILED
     for the owner (the only escalation)."""
+    effective_deadline = deadline if deadline is not None else _deadline(budget)
     row = connection.execute(
         """SELECT manifest,backup_id,rehearsal_receipt_sha256,status
            FROM football.fixture_deletion_manifests WHERE manifest_sha256=%s""",
@@ -764,6 +874,9 @@ def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]
     if authorization is None:
         connection.rollback()
         return {"status": "AWAITING_OWNER", "manifest_sha256": manifest_sha256}
+    if _budget_expired(effective_deadline):
+        connection.rollback()
+        return {"status": "BUDGET_SPENT", "manifest_sha256": manifest_sha256, "deleted": 0}
     connection.execute(
         "UPDATE football.fixture_deletion_manifests SET status='EXECUTING' "
         "WHERE manifest_sha256=%s",
@@ -785,6 +898,19 @@ def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]
     changed: list[str] = []
     timings: Counter[str] = Counter()
     for batch in _batches(manifest["fixtures"]):
+        if _budget_expired(effective_deadline):
+            connection.rollback()
+            return {
+                "status": "BUDGET_SPENT",
+                "manifest_sha256": manifest_sha256,
+                "deleted": done,
+                "deleted_before_resume": earlier,
+                "kept_changed_since_rehearsal": kept,
+                "duration_ms": round((time.monotonic() - started) * 1000),
+                "batch_size": BATCH,
+                "longest_batch_ms": longest,
+                "timings_ms": dict(sorted(timings.items())),
+            }
         pending = connection.execute(
             "SELECT fixture_id FROM football.deleted_fixtures WHERE fixture_id=ANY(%s::uuid[])",
             ([UUID(entry["fixture_id"]) for entry in batch],),
@@ -795,7 +921,15 @@ def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]
         if not batch:
             continue
         batch_started = time.monotonic()
-        outcome = _guarded_batch(connection, manifest_sha256, batch, deletion, timings)
+        outcome = _guarded_batch(
+            connection,
+            manifest_sha256,
+            batch,
+            deletion,
+            timings,
+            lock_timeout_ms=_effective_timeout_ms(lock_timeout_ms, effective_deadline),
+            statement_timeout_ms=_effective_timeout_ms(statement_timeout_ms, effective_deadline),
+        )
         longest = max(longest, round((time.monotonic() - batch_started) * 1000))
         if isinstance(outcome, dict):
             return {**outcome, "deleted": done + outcome.get("deleted", 0)}
@@ -833,12 +967,19 @@ def _guarded_batch(
     batch: Sequence[dict[str, Any]],
     deletion: dict[str, Any],
     timings: Counter[str] | None = None,
+    *,
+    lock_timeout_ms: int = DEFAULT_EXECUTION_LOCK_TIMEOUT_MS,
+    statement_timeout_ms: int = DEFAULT_BATCH_STATEMENT_TIMEOUT_MS,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, int]] | dict[str, Any]:
     """One batch in one transaction: what it deleted, or why the manifest stops."""
     try:
         with connection.transaction():
             # Contention fails the batch fast instead of queueing behind other writers.
-            connection.execute("SET LOCAL lock_timeout = '10s'")
+            _apply_batch_timeouts(
+                connection,
+                lock_timeout_ms=lock_timeout_ms,
+                statement_timeout_ms=statement_timeout_ms,
+            )
             same, differ = _equal_plan(connection, batch)
             applied = _apply_batch(connection, same, deletion, timings) if same else {}
     except _TRANSIENT as error:
@@ -921,27 +1062,36 @@ def _cycle(
     the last round is deleted; the last assessment's retention reasons are reported.
     """
     report: dict[str, Any] = {"rounds": [], "deleted": 0}
+    deadline = _deadline(budget)
+    round_limit = (
+        limit if limit is not None else (DEFAULT_CYCLE_LIMIT if budget is not None else None)
+    )
     interrupted = connection.execute(
         """SELECT manifest_sha256 FROM football.fixture_deletion_manifests
            WHERE status='EXECUTING' ORDER BY prepared_at"""
     ).fetchall()
     connection.commit()
     for (sha,) in interrupted:
-        result = execute(connection, sha)
+        if _budget_expired(deadline):
+            report["status"] = "BUDGET_SPENT"
+            return report
+        result = execute(connection, sha, deadline=deadline)
         report["rounds"].append({"resumed": result})
         report["deleted"] += result.get("deleted", 0)
         if result["status"] != "EXECUTED":
             report["status"] = result["status"]
             return report
-    started = time.monotonic()
     for _ in range(rounds):
-        if budget is not None and time.monotonic() - started >= budget.total_seconds():
+        if _budget_expired(deadline):
             report["status"] = "BUDGET_SPENT"
             return report
         # Complementary data first: the copies' statistics are decided on survivors
         # that are qualified history; the rest follow through the tombstones.
         report.setdefault("statistics", []).append(_consolidate_statistics(connection))
-        prepared = prepare(connection, root, limit)
+        if _budget_expired(deadline):
+            report["status"] = "BUDGET_SPENT"
+            return report
+        prepared = prepare(connection, root, round_limit, deadline=deadline)
         connection.commit()
         entry: dict[str, Any] = {
             "prepared": {k: v for k, v in prepared.items() if k != "rehearsal"}
@@ -951,7 +1101,10 @@ def _cycle(
         if prepared["status"] != "READY":
             report["status"] = prepared["status"]
             return report
-        result = execute(connection, prepared["manifest_sha256"])
+        if _budget_expired(deadline):
+            report["status"] = "BUDGET_SPENT"
+            return report
+        result = execute(connection, prepared["manifest_sha256"], deadline=deadline)
         entry["executed"] = result
         report["deleted"] += result.get("deleted", 0)
         if result["status"] != "EXECUTED" or not result.get("deleted"):

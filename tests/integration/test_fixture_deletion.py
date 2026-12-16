@@ -412,3 +412,215 @@ def test_a_hidden_copy_with_only_a_match_row_is_deleted_by_the_worker_role(
     ):
         assert receipt["batch_size"] == deletion.BATCH and receipt["longest_batch_ms"] >= 0
         assert "delete:matches" in receipt["timings_ms"], receipt
+
+
+def test_prepare_enforces_budget_and_cleans_partial_backup(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expired budget in prepare()/rehearse() returns BUDGET_SPENT without partial files."""
+    c = connection
+    final, copy = _pair(c, 101, SPURS_A, IPSWICH_A)
+    c.commit()
+    assert _submit(c, [final, copy])["result"]["status"] == "CONSOLIDATED"
+    c.commit()
+
+    # Expire right after backup() finishes, before rehearse() starts.
+    original_backup = deletion.backup
+
+    def backup_then_expire(
+        conn: Connection[Any],
+        manifest: dict[str, Any],
+        root: Path,
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        res = original_backup(conn, manifest, root, deadline=deadline)
+        monkeypatch.setattr(deletion, "_budget_expired", lambda _d: True)
+        return res
+
+    monkeypatch.setattr(deletion, "backup", backup_then_expire)
+    prepared = deletion.prepare(c, tmp_path, budget=timedelta(seconds=30))
+    assert prepared["status"] == "BUDGET_SPENT"
+    assert c.execute("SELECT count(*) FROM football.fixture_deletion_manifests").fetchone() == (0,)
+    assert list((tmp_path / "backups" / "fixture-deletion").glob("*.partial")) == []
+
+
+def test_execute_enforces_budget_and_resumes_safely(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Budget expiry inside execute() leaves manifest EXECUTING for clean resume."""
+    c = connection
+    p1 = _pair(c, 111, SPURS_A, IPSWICH_A)
+    p2 = _pair(c, 113, BODO, LUDOGORETS)
+    c.commit()
+    for pair in (p1, p2):
+        assert _submit(c, list(pair))["result"]["status"] == "CONSOLIDATED"
+        c.commit()
+
+    monkeypatch.setattr(deletion, "BATCH", 1)
+    prepared = deletion.prepare(c, tmp_path)
+    assert prepared["status"] == "READY"
+    sha = prepared["manifest_sha256"]
+
+    applied = deletion._apply_batch
+    calls = 0
+
+    def apply_one_then_expire(*args: Any) -> dict[str, int]:
+        nonlocal calls
+        calls += 1
+        res = applied(*args)
+        if calls == 1:
+            monkeypatch.setattr(deletion, "_budget_expired", lambda _d: True)
+        return res
+
+    monkeypatch.setattr(deletion, "_apply_batch", apply_one_then_expire)
+    partial = deletion.execute(c, sha, budget=timedelta(seconds=30))
+    assert partial["status"] == "BUDGET_SPENT" and partial["deleted"] == 1
+    assert c.execute(
+        "SELECT status FROM football.fixture_deletion_manifests WHERE manifest_sha256=%s",
+        (sha,),
+    ).fetchone() == ("EXECUTING",)
+
+    monkeypatch.undo()
+    resumed = deletion.run_cycle(c, tmp_path)
+    assert resumed["deleted"] == 1 and resumed["status"] == "NOTHING_TO_DELETE"
+    assert [_matches(c, p1[1]), _matches(c, p2[1])] == [0, 0]
+
+
+def test_lock_contention_interrupts_cleanly_and_resumes(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """Lock contention during rehearse/execute rolls back cleanly without corrupting data."""
+    from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+
+    c = connection
+    final, copy = _pair(c, 121, SPURS_A, IPSWICH_A)
+    c.commit()
+    assert _submit(c, [final, copy])["result"]["status"] == "CONSOLIDATED"
+    c.commit()
+
+    manifest = deletion.build_manifest(c)
+    c.commit()
+    with psycopg.connect(c.info.dsn, password=c.info.password) as blocker:
+        with blocker.transaction():
+            acquire_locks(blocker, (IDENTITY_ADMISSION_LOCK,))
+            with pytest.raises(deletion._BatchInterrupted, match="LockNotAvailable"):
+                deletion.rehearse(c, manifest, lock_timeout_ms=100)
+        blocker.commit()
+
+    prepared = deletion.prepare(c, tmp_path)
+    assert prepared["status"] == "READY"
+    sha = prepared["manifest_sha256"]
+    with psycopg.connect(c.info.dsn, password=c.info.password) as blocker:
+        with blocker.transaction():
+            acquire_locks(blocker, (IDENTITY_ADMISSION_LOCK,))
+            interrupted = deletion.execute(c, sha, lock_timeout_ms=100)
+            assert interrupted["status"] == "INTERRUPTED"
+            assert interrupted["error"] == "LockNotAvailable"
+        blocker.commit()
+
+    resumed = deletion.run_cycle(c, tmp_path)
+    assert resumed["deleted"] == 1 and _matches(c, copy) == 0
+
+
+def test_deletion_and_identity_admission_make_concurrent_progress(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Governed deletion and provider identity admission make concurrent progress on PostgreSQL."""
+    import json
+    import threading
+    from datetime import UTC, datetime
+
+    from football.product.domain import stable_id
+    from football.product.historical_backfill import HistoricalBackfillStore
+    from football.product.identity_admission import admit_provider_mappings
+
+    from tests.integration.historical_source_fixture import test_snapshot
+
+    c = connection
+    seeded_copies: list[UUID] = []
+    for i in range(4):
+        pair = _pair(c, 131 + i * 2, SPURS_A, IPSWICH_A)
+        seeded_copies.append(pair[1])
+        c.commit()
+        assert _submit(c, list(pair))["result"]["status"] == "CONSOLIDATED"
+        c.commit()
+
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    payload = {
+        "response": [
+            {
+                "league": {"id": 39, "country": "England", "season": 2026},
+                "teams": {
+                    "home": {"id": 50000 + i, "name": f"ConcH {i}"},
+                    "away": {"id": 51000 + i, "name": f"ConcA {i}"},
+                },
+            }
+            for i in range(25)
+        ]
+    }
+    store = HistoricalBackfillStore(c, "api_football", "API-Football", "test-v1")
+    snap = test_snapshot(
+        store,
+        tmp_path,
+        source_identity="concurrent/af",
+        source_revision="test",
+        acquired_at=now,
+        manifest_path="raw/af_conc.json",
+        payload=json.dumps(payload).encode(),
+    )
+    provider_id = c.execute(
+        "SELECT id FROM football.providers WHERE code = 'api_football'"
+    ).fetchone()[0]
+    for i in range(50):
+        ext_id = str(50000 + i if i < 25 else 51000 + (i - 25))
+        team_id = stable_id("team", "api_football", ext_id)
+        c.execute("INSERT INTO football.teams (id) VALUES (%s)", (team_id,))
+        c.execute(
+            "INSERT INTO football.product_teams (team_id, name, country, updated_at) "
+            "VALUES (%s, %s, 'England', %s)",
+            (team_id, f"Conc Team {i}", now),
+        )
+        c.execute(
+            """INSERT INTO football.team_provider_mappings
+               (id, team_id, provider_id, provider_team_id, mapping_method,
+                mapping_confidence, source_snapshot_id, valid_from, first_seen_at,
+                last_seen_at)
+               VALUES (%s, %s, %s, %s, 'deterministic', 1.0, %s, %s, %s, %s)""",
+            (uuid4(), team_id, provider_id, ext_id, snap, now, now, now),
+        )
+    c.commit()
+    monkeypatch.setattr(deletion, "BATCH", 1)
+
+    del_out: dict[str, Any] = {}
+    adm_out: list[dict[str, Any]] = []
+    errors: list[Exception] = []
+
+    def run_del() -> None:
+        try:
+            with psycopg.connect(c.info.dsn, password=c.info.password) as conn_del:
+                del_out.update(deletion.run_cycle(conn_del, tmp_path, budget=timedelta(seconds=30)))
+        except Exception as exc:
+            errors.append(exc)
+
+    def run_adm() -> None:
+        try:
+            with psycopg.connect(c.info.dsn, password=c.info.password) as conn_adm:
+                adm_out.extend(
+                    admit_provider_mappings(
+                        conn_adm, tmp_path, "api_football", entity_types=("team",), commit_each=True
+                    )
+                )
+        except Exception as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run_del)
+    t2 = threading.Thread(target=run_adm)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert errors == []
+    assert int(del_out.get("deleted", 0)) >= 4
+    assert all(_matches(c, copy) == 0 for copy in seeded_copies)
+    assert len(adm_out) >= 50
