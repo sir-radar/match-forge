@@ -192,10 +192,16 @@ class RecoveryRequest:
     # and keeps post-processing scoped to the fixtures it resolved.
     window: tuple[datetime, datetime] | None = None
     competition_root: UUID | None = None
+    fixture_ids: tuple[UUID, ...] | None = None
 
     @property
     def manual(self) -> bool:
-        return self.day is not None or self.fixture_id is not None or self.window is not None
+        return (
+            self.day is not None
+            or self.fixture_id is not None
+            or self.window is not None
+            or bool(self.fixture_ids)
+        )
 
     @property
     def window_params(self) -> dict[str, object]:
@@ -261,8 +267,26 @@ def due_fixtures(
     """
     origin_provider = FEED_ORIGIN.get(provider)
     provider_codes = (provider, origin_provider) if origin_provider else (provider,)
-    rows = connection.execute(
-        f"""WITH target AS (
+    if request.fixture_ids is not None:
+        if not request.fixture_ids:
+            return []
+        target_cte = """
+            SELECT f.fixture_id, 'RECOVERY'::text AS purpose
+            FROM football.product_fixtures f
+            WHERE f.fixture_id = ANY(%(fixture_ids)s::uuid[])
+              AND f.kickoff_at <= statement_timestamp()
+              AND f.status NOT IN ('POSTPONED', 'CANCELLED', 'ABANDONED')
+              AND NOT (f.status IN ('FINISHED', 'AWARDED')
+                       AND f.home_score IS NOT NULL AND f.away_score IS NOT NULL)
+              AND NOT (f.status IN ('LIVE', 'HALF_TIME')
+                       AND f.kickoff_at >= statement_timestamp() - interval '4 hours')
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.fixture_identity_resolutions r
+                  WHERE r.member_fixture_id = f.fixture_id AND r.active
+                    AND (r.resolution_status NOT IN ('UNIQUE', 'DUPLICATE_RESOLVED')
+                         OR r.representative_fixture_id <> f.fixture_id))"""
+    else:
+        target_cte = """
             SELECT c.fixture_id,'RECOVERY'::text AS purpose
             FROM football.product_result_recovery_candidates c
             WHERE (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
@@ -292,7 +316,9 @@ def due_fixtures(
                   SELECT 1 FROM football.fixture_identity_resolutions r
                   WHERE r.member_fixture_id=f.fixture_id AND r.active
                     AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
-                         OR r.representative_fixture_id<>f.fixture_id))
+                         OR r.representative_fixture_id<>f.fixture_id))"""
+    rows = connection.execute(
+        f"""WITH target AS ({target_cte}
         ),
         selected AS (
             SELECT DISTINCT ON (f.fixture_id)
@@ -327,6 +353,7 @@ def due_fixtures(
             "provider": provider,
             "providers": list(provider_codes),
             "fixture": request.fixture_id,
+            "fixture_ids": list(request.fixture_ids) if request.fixture_ids is not None else None,
             "day": request.day,
             "manual": request.manual,
             "competition_root": request.competition_root,
@@ -401,6 +428,7 @@ def discover_unmapped_fixtures(
             SELECT c.fixture_id FROM football.product_result_recovery_candidates c
             WHERE c.identity_status='VERIFIED'
               AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
+              AND (%(fixture_ids)s::uuid[] IS NULL OR c.fixture_id=ANY(%(fixture_ids)s::uuid[]))
               AND (%(day)s::date IS NULL OR (c.kickoff_at AT TIME ZONE 'UTC')::date=%(day)s)
               AND (%(window_start)s::timestamptz IS NULL OR (
                   c.kickoff_at>=%(window_start)s AND c.kickoff_at<%(window_end)s
@@ -444,6 +472,7 @@ def discover_unmapped_fixtures(
             "provider": provider,
             "tolerance": tolerance,
             "fixture": request.fixture_id,
+            "fixture_ids": list(request.fixture_ids) if request.fixture_ids is not None else None,
             "day": request.day,
             "competition_root": request.competition_root,
             "manual": request.manual,
@@ -882,7 +911,12 @@ def _process_date(
     connection = route.connection
     claimed = _claim_date(connection, route.provider, day)
     before = _canonical(connection, fixtures)
-    fixtures = [fixture for fixture in fixtures if fixture.fixture_id in before]
+    fixtures = [
+        fixture
+        for fixture in fixtures
+        if fixture.fixture_id in before
+        and not (fixture.purpose == "RECOVERY" and before[fixture.fixture_id].final)
+    ]
     if claimed is None:
         # Another worker holds this date; its request covers these fixtures.
         report.coordinated += len(fixtures)
@@ -1188,6 +1222,7 @@ def trusted_cross_provider_targets(
                    ORDER BY m.effective_team_id = f.away_team_id DESC LIMIT 1
               ) am ON true
              WHERE f.identity_status = 'VERIFIED'
+               AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
                AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
                AND c.kickoff_at >= %(window_start)s
                AND c.kickoff_at < %(window_end)s
@@ -1207,6 +1242,7 @@ def trusted_cross_provider_targets(
         {
             "provider": provider,
             "competition_root": request.competition_root,
+            "fixture_ids": list(request.fixture_ids) if request.fixture_ids is not None else None,
             **request.window_params,
         },
     ).fetchall()
@@ -1291,10 +1327,12 @@ def recover_provider_results(
     fixture_id: UUID | None = None,
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
     requestable: Callable[[date], bool] | None = None,
 ) -> dict[str, object]:
     """Recover FotMob, PitchAPI or SoccerVital results for due exact mappings."""
-    request = RecoveryRequest(limit, day, fixture_id, window, competition_root)
+    scoped_ids = tuple(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
+    request = RecoveryRequest(limit, day, fixture_id, window, competition_root, scoped_ids)
     cross_targets = (
         trusted_cross_provider_targets(sync.connection, sync.provider_code, request)
         if getattr(sync, "score_only", False)
@@ -1582,11 +1620,13 @@ def recover_api_football_results(
     reserve: int | None = None,
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
     score_only: bool = False,
 ) -> dict[str, object]:
+    scoped_ids = tuple(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
     return run_recovery(
         api_football_route(sync, refresh, window_days, reserve, score_only=score_only),
-        RecoveryRequest(limit, day, fixture_id, window, competition_root),
+        RecoveryRequest(limit, day, fixture_id, window, competition_root, scoped_ids),
     )
 
 

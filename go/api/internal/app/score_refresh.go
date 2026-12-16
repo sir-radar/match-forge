@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,9 +36,10 @@ var errScoreRefreshBusy = errors.New("another matchday's score refresh is runnin
 var scoreRefreshCooldown = 5 * time.Second
 
 type scoreRefreshInput struct {
-	Date          string `json:"date"`
-	Timezone      string `json:"timezone"`
-	CompetitionID string `json:"competition_id,omitempty"`
+	Date          string   `json:"date"`
+	Timezone      string   `json:"timezone"`
+	CompetitionID string   `json:"competition_id,omitempty"`
+	FixtureIDs    []string `json:"fixture_ids,omitempty"`
 }
 
 var integrityCompetitionUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -108,10 +110,18 @@ func (application *App) resolveIntegrityCompetition(ctx context.Context, competi
 
 type scoreRefreshFixtureOutcome struct {
 	Disposition      string `json:"disposition"`
+	FixtureName      string `json:"fixture_name,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 	ConsensusApplied bool   `json:"consensus_applied,omitempty"`
 	RepairWorker     string `json:"repair_worker,omitempty"`
 	RepairStatus     string `json:"repair_status,omitempty"`
+}
+
+type scoreRefreshProblemFixture struct {
+	FixtureID   string `json:"fixture_id"`
+	FixtureName string `json:"fixture_name"`
+	Disposition string `json:"disposition"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 type scoreRefreshStatus struct {
@@ -129,6 +139,7 @@ type scoreRefreshStatus struct {
 	States          map[string]int                        `json:"states,omitempty"`
 	FixtureStates   map[string]string                     `json:"fixture_states,omitempty"`
 	FixtureOutcomes map[string]scoreRefreshFixtureOutcome `json:"fixture_outcomes,omitempty"`
+	ProblemFixtures []scoreRefreshProblemFixture          `json:"problem_fixtures,omitempty"`
 	Progress        map[string]any                        `json:"progress,omitempty"`
 	Result          map[string]any                        `json:"result,omitempty"`
 	Repairs         []scoreRefreshRepairView              `json:"repairs,omitempty"`
@@ -141,9 +152,9 @@ var (
 	scoreRefreshExecutionStatuses = map[string]bool{"SUCCEEDED": true, "PARTIAL": true, "FAILED": true}
 	scoreRefreshCoverageStatuses  = map[string]bool{"COMPLETE": true, "INCOMPLETE": true, "BLOCKED": true}
 	scoreRefreshProgressInts      = []string{"fixtures_in_scope", "providers_total", "providers_completed"}
-	scoreRefreshResultInts        = []string{"refreshed", "no_new_score", "unresolved", "unresolved_associations",
-		"consensus_applied", "waiting_for_verification", "waiting_for_repair",
-		"skipped", "temporarily_unavailable", "providers_total", "providers_failed"}
+	scoreRefreshResultInts        = []string{"selected", "resolved", "refreshed", "no_new_score", "unresolved",
+		"failed", "unresolved_associations", "consensus_applied", "waiting_for_verification",
+		"waiting_for_repair", "skipped", "temporarily_unavailable", "providers_total", "providers_failed"}
 )
 
 func safeSummaryBlock(raw interface{}, enumKey string, allowed map[string]bool, ints []string) map[string]any {
@@ -199,7 +210,7 @@ func (runner *CommandSyncRunner) RecentScopedScoreRefresh(ctx context.Context, d
 
 func readScoreRefreshInput(request *http.Request, now time.Time) (scoreRefreshInput, error) {
 	var input scoreRefreshInput
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, 4*1024))
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, 128*1024))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
 		return input, errors.New("invalid JSON request")
@@ -224,7 +235,102 @@ func readScoreRefreshInput(request *http.Request, now time.Time) (scoreRefreshIn
 	if day.After(now) {
 		return input, errors.New("this matchday has not started; there are no scores to refresh")
 	}
+	if len(input.FixtureIDs) == 0 {
+		return input, errors.New("fixture_ids must be a non-empty list of fixture UUIDs")
+	}
+	seen := make(map[string]struct{}, len(input.FixtureIDs))
+	normalized := make([]string, 0, len(input.FixtureIDs))
+	for _, rawID := range input.FixtureIDs {
+		trimmed := strings.ToLower(strings.TrimSpace(rawID))
+		if !integrityCompetitionUUID.MatchString(trimmed) {
+			return input, errors.New("fixture_ids must contain valid UUIDs")
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		normalized = append(normalized, trimmed)
+	}
+	slices.Sort(normalized)
+	input.FixtureIDs = normalized
 	return input, nil
+}
+
+type scoreRefreshFixtureValidator interface {
+	ValidateScoreRefreshFixtures(ctx context.Context, day, timezone, competitionID string, fixtureIDs []string) ([]string, int, error)
+}
+
+func isAwaitingResultFixture(status string, kickoff, now time.Time, scoreMissing bool) bool {
+	if kickoff.After(now) {
+		return false
+	}
+	switch status {
+	case "FINISHED", "AWARDED":
+		return scoreMissing
+	case "POSTPONED", "CANCELLED", "ABANDONED":
+		return false
+	case "LIVE", "HALF_TIME":
+		return !withinPlayWindow(kickoff, now)
+	default:
+		return true
+	}
+}
+
+func (runner *CommandSyncRunner) ValidateScoreRefreshFixtures(
+	ctx context.Context, day, timezone, competitionID string, fixtureIDs []string,
+) ([]string, int, error) {
+	if len(fixtureIDs) == 0 {
+		return nil, 0, nil
+	}
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return nil, 0, err
+	}
+	parsedDay, err := time.ParseInLocation("2006-01-02", day, location)
+	if err != nil {
+		return nil, 0, err
+	}
+	windowStart := parsedDay.UTC()
+	windowEnd := parsedDay.AddDate(0, 0, 1).UTC()
+	var compParam *string
+	if competitionID != "" {
+		compParam = &competitionID
+	}
+	rows, err := runner.pool.Query(ctx, `
+		SELECT f.fixture_id::text, f.status, f.kickoff_at, f.home_score IS NULL OR f.away_score IS NULL
+		FROM football.product_fixtures f
+		WHERE f.fixture_id = ANY($1::uuid[])
+		  AND f.kickoff_at >= $2 AND f.kickoff_at < $3
+		  AND ($4::uuid IS NULL OR football.product_competition_root(f.competition_id) = $4::uuid)
+		  AND NOT EXISTS (
+			  SELECT 1 FROM football.fixture_identity_resolutions r
+			  WHERE r.member_fixture_id = f.fixture_id AND r.active
+			    AND (r.resolution_status NOT IN ('UNIQUE', 'DUPLICATE_RESOLVED')
+			         OR r.representative_fixture_id <> f.fixture_id)
+		  )`, fixtureIDs, windowStart, windowEnd, compParam)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	now := time.Now().UTC()
+	eligible := make([]string, 0, len(fixtureIDs))
+	for rows.Next() {
+		var fid, status string
+		var kickoff time.Time
+		var scoreMissing bool
+		if scanErr := rows.Scan(&fid, &status, &kickoff, &scoreMissing); scanErr != nil {
+			return nil, 0, scanErr
+		}
+		if isAwaitingResultFixture(status, kickoff, now, scoreMissing) {
+			eligible = append(eligible, fid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	slices.Sort(eligible)
+	return eligible, len(fixtureIDs) - len(eligible), nil
 }
 
 func (application *App) validateScoreRefreshHeaders(response http.ResponseWriter, request *http.Request) bool {
@@ -279,6 +385,44 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 		return
 	}
 	input.CompetitionID = resolvedComp
+	if validator, ok := application.syncRunner.(scoreRefreshFixtureValidator); ok {
+		eligible, skipped, err := validator.ValidateScoreRefreshFixtures(
+			request.Context(), input.Date, input.Timezone, input.CompetitionID, input.FixtureIDs,
+		)
+		if err != nil {
+			application.writeSyncError(response, err)
+			return
+		}
+		if len(eligible) == 0 {
+			zero := 0
+			now := time.Now().UTC()
+			application.writeJSON(response, http.StatusOK, scoreRefreshStatus{
+				RunID:           "noop",
+				Status:          "SUCCEEDED",
+				Date:            input.Date,
+				Timezone:        input.Timezone,
+				CompetitionID:   input.CompetitionID,
+				RequestedAt:     now,
+				FinishedAt:      &now,
+				Recovered:       &zero,
+				ExecutionStatus: "SUCCEEDED",
+				CoverageStatus:  "COMPLETE",
+				Result: map[string]any{
+					"outcome":          "COMPLETE",
+					"execution_status": "SUCCEEDED",
+					"coverage_status":  "COMPLETE",
+					"selected":         0,
+					"resolved":         0,
+					"refreshed":        0,
+					"unresolved":       0,
+					"failed":           0,
+					"skipped":          skipped,
+				},
+			})
+			return
+		}
+		input.FixtureIDs = eligible
+	}
 	if view, status, found, err := application.findExistingScoreRefresh(request.Context(), input); err != nil {
 		application.writeSyncError(response, err)
 		return
@@ -295,6 +439,7 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncResultRecovery, Initiator: scoreRefreshInitiator,
 		ScoreRefreshMatchday: input.Date, ScoreRefreshTimezone: input.Timezone,
+		ScoreRefreshFixtureIDs: strings.Join(input.FixtureIDs, ","),
 		IntegrityCompetitionID: input.CompetitionID,
 	})
 	var conflict syncConflictError
@@ -431,10 +576,28 @@ func (application *App) findScoreRefresh(response http.ResponseWriter, request *
 }
 
 func isScoreRefreshOf(run SyncRun, input scoreRefreshInput) bool {
-	return run.Type == SyncResultRecovery &&
-		parameterString(run.Parameters, "score_refresh_matchday") == input.Date &&
-		parameterString(run.Parameters, "score_refresh_timezone") == input.Timezone &&
-		parameterString(run.Parameters, "competition_id") == input.CompetitionID
+	if run.Type != SyncResultRecovery ||
+		parameterString(run.Parameters, "score_refresh_matchday") != input.Date ||
+		parameterString(run.Parameters, "score_refresh_timezone") != input.Timezone ||
+		parameterString(run.Parameters, "competition_id") != input.CompetitionID {
+		return false
+	}
+	rawIDs := parameterString(run.Parameters, "score_refresh_fixture_ids")
+	if rawIDs == "" || len(input.FixtureIDs) == 0 {
+		return true
+	}
+	activeSet := make(map[string]struct{})
+	for _, id := range strings.Split(rawIDs, ",") {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			activeSet[trimmed] = struct{}{}
+		}
+	}
+	for _, id := range input.FixtureIDs {
+		if _, ok := activeSet[id]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func parameterString(parameters map[string]interface{}, key string) string {
@@ -512,17 +675,39 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 			if disp == "" {
 				continue
 			}
+			fname, _ := item["fixture_name"].(string)
 			reason, _ := item["reason"].(string)
 			consensusApplied, _ := item["consensus_applied"].(bool)
 			repairWorker, _ := item["repair_worker"].(string)
 			repairStatus, _ := item["repair_status"].(string)
 			view.FixtureOutcomes[fixture] = scoreRefreshFixtureOutcome{
 				Disposition:      disp,
+				FixtureName:      fname,
 				Reason:           reason,
 				ConsensusApplied: consensusApplied,
 				RepairWorker:     repairWorker,
 				RepairStatus:     repairStatus,
 			}
+		}
+	}
+	if problems, ok := run.Summary["problem_fixtures"].([]interface{}); ok {
+		for _, raw := range problems {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			fid, _ := item["fixture_id"].(string)
+			fname, _ := item["fixture_name"].(string)
+			disp, _ := item["disposition"].(string)
+			if fid == "" && fname == "" {
+				continue
+			}
+			view.ProblemFixtures = append(view.ProblemFixtures, scoreRefreshProblemFixture{
+				FixtureID:   fid,
+				FixtureName: valueOrDefault(fname, fid),
+				Disposition: disp,
+				Reason:      stringValue(item["reason"]),
+			})
 		}
 	}
 	if repairs, ok := run.Summary["repair_dispatches"].([]interface{}); ok {

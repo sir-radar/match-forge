@@ -74,6 +74,9 @@ function Verification({ detail }: { detail: BackupDetail }) {
   const facts = detail.verification;
   if (!facts) return null;
   const size = (key: string) => formatBytes(typeof facts[key] === "number" ? facts[key] as number : null);
+  const stageTimings = typeof facts.stage_timings === "object" && facts.stage_timings !== null && !Array.isArray(facts.stage_timings)
+    ? Object.entries(facts.stage_timings as Record<string, unknown>).filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    : [];
   return <section aria-labelledby="backup-verification" className={section}>
     <h3 id="backup-verification" className={heading}>Verification</h3>
     <ul className="grid gap-1 text-sm">
@@ -92,9 +95,9 @@ function Verification({ detail }: { detail: BackupDetail }) {
       {typeof facts.snapshot_lsn === "string" && <Fact label="Snapshot WAL LSN"><code className="text-xs">{facts.snapshot_lsn}</code></Fact>}
       {typeof facts.manifest_sha256 === "string" && <Fact label="Manifest SHA-256"><code className="text-xs">{facts.manifest_sha256}</code></Fact>}
     </dl>
-    {facts.stage_timings && typeof facts.stage_timings === "object" && <div className="text-xs">
+    {stageTimings.length > 0 && <div className="text-xs">
       <p className="mf-muted font-semibold">Stage timings</p>
-      <p className="mt-1">{Object.entries(facts.stage_timings as Record<string, number>).map(([k, v]) => `${k}: ${formatDuration(v)}`).join(" · ")}</p>
+      <p className="mt-1">{stageTimings.map(([k, v]) => `${k}: ${formatDuration(v)}`).join(" · ")}</p>
     </div>}
   </section>;
 }

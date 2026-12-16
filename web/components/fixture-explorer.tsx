@@ -12,7 +12,7 @@ import { DISPLAY_TIME_ZONE, dayLabel, isDateOnlyKickoff, validDay } from "@/lib/
 import { useFixtureDay } from "@/hooks/use-fixture-day";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { Icon } from "@/components/icon";
-import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesStatus, pendingResultLabel } from "@/lib/fixture-filters";
+import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, buildFixtureNameMap, filterFixtureGroups, matchesStatus, pendingResultLabel, selectAwaitingResultFixtureIds } from "@/lib/fixture-filters";
 import { FixtureFilters } from "@/components/fixture-filters";
 import { formatCompetitionDisplayName } from "@/lib/competition-display";
 import { RivalryBadge } from "@/components/rivalry-badge";
@@ -57,12 +57,14 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
     setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation", "high_probability_markets"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
-  const scoreRefresh = useScoreRefresh(date, fixtures.refresh);
+  const awaitingFixtureIds = useMemo(() => selectAwaitingResultFixtureIds(fixtures.data ?? []), [fixtures.data]);
+  const fixtureNames = useMemo(() => buildFixtureNameMap(fixtures.data ?? []), [fixtures.data]);
+  const scoreRefresh = useScoreRefresh(date, fixtures.refresh, awaitingFixtureIds, fixtureNames);
   const highProbSettlement = useHighProbabilitySettlement(fixtures.refresh);
   // Other affected days reload from the server when selected; this one reloads now.
   const duplicateResolution = useDuplicateResolution(date, fixtures.refresh);
   const dateCorrection = useFixtureDateCorrection(date, fixtures.refresh);
-  const competitionIntegrity = useCompetitionIntegrity(date, fixtures.refresh);
+  const competitionIntegrity = useCompetitionIntegrity(date, fixtures.refresh, fixtures.data ?? undefined);
   const allFeedbackKeys = useMemo(
     () => [
       ...(scoreRefresh.feedbackKey ? [scoreRefresh.feedbackKey] : []),

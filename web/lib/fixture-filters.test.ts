@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseFixtureGroups, type Fixture } from "@/lib/contracts";
-import { DEFAULT_FIXTURE_FILTERS, filterFixtureGroups } from "@/lib/fixture-filters";
+import { DEFAULT_FIXTURE_FILTERS, filterFixtureGroups, selectAwaitingResultFixtureIds } from "@/lib/fixture-filters";
 
 const competition = { id: "league", name: "League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: false, team_stats: false }, availability_status: "FORECAST_AVAILABLE", sources: {} };
 const raw = { id: "home", kickoff_at: "2026-09-29T15:00:00Z", status: "FINISHED", result_score_basis: "REGULATION_90", home: { id: "h", name: "Arsenal", crest_url: null }, away: { id: "a", name: "Chelsea", crest_url: null }, home_score: 2, away_score: 0, venue: null, round: null, forecast_availability: "FORECAST_AVAILABLE", forecast: { id: "f", expected_home_goals: 1.5, expected_away_goals: 1, probabilities: { home: .55, draw: .35, away: .1 } } };
@@ -80,5 +80,30 @@ describe("fixture filters", () => {
     const groups = [{ competition: { ...competition, type: "LEAGUE" as const }, fixtures: [fixture] }];
     expect(filterFixtureGroups(groups, { ...DEFAULT_FIXTURE_FILTERS, team: "missing" })).toEqual([]);
     expect(groups[0].fixtures).toEqual([fixture]);
+  });
+  it("selects only deduplicated Awaiting Results fixture IDs", () => {
+    const comp2 = { ...competition, id: "comp-2", name: "La Liga" };
+    const groups = [
+      {
+        competition: { ...competition, type: "LEAGUE" as const },
+        fixtures: [
+          { ...fixture, id: "await-1", lifecycle_state: "AWAITING_RESULT" as const },
+          { ...fixture, id: "await-2", lifecycle_state: "RECOVERY_IN_PROGRESS" as const },
+          { ...fixture, id: "settled", lifecycle_state: "FINISHED" as const, status: "FINISHED" as const, home_score: 2, away_score: 1 },
+          { ...fixture, id: "live", lifecycle_state: "LIVE" as const, status: "LIVE" as const },
+          { ...fixture, id: "upcoming", lifecycle_state: "UPCOMING" as const },
+          { ...fixture, id: "not-played", lifecycle_state: "NOT_PLAYED" as const, status: "POSTPONED" as const },
+        ],
+      },
+      {
+        competition: { ...comp2, type: "LEAGUE" as const },
+        fixtures: [
+          { ...fixture, id: "await-3", lifecycle_state: "RECOVERY_BLOCKED" as const },
+          { ...fixture, id: "await-1", lifecycle_state: "AWAITING_RESULT" as const },
+        ],
+      },
+    ];
+    expect(selectAwaitingResultFixtureIds(groups)).toEqual(["await-1", "await-2", "await-3"]);
+    expect(selectAwaitingResultFixtureIds(groups, "comp-2")).toEqual(["await-3", "await-1"]);
   });
 });

@@ -45,18 +45,18 @@ describe("score refresh", () => {
     const fetchMock = routedFetch({ start: () => json(run("RUNNING"), 202), poll: () => polls.shift()! });
     vi.stubGlobal("fetch", fetchMock);
     const onFinished = vi.fn();
-    const { result } = renderHook(() => useScoreRefresh("2026-11-29", onFinished));
+    const { result } = renderHook(() => useScoreRefresh("2026-11-29", onFinished, ["f1", "f2"]));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { result.current.start(); });
     expect(result.current.running).toBe(true);
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!;
-    expect(JSON.parse(String(post[1]!.body))).toEqual({ date: "2026-11-29", timezone: expect.any(String) });
+    expect(JSON.parse(String(post[1]!.body))).toEqual({ date: "2026-11-29", timezone: expect.any(String), fixture_ids: ["f1", "f2"] });
     expect(window.localStorage.getItem("mf-score-refresh-v2")).toContain("run-1");
     await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
-    expect(result.current.message).toBe("Refreshing scores · all competitions, 29 Nov 2026 · checking score providers · 31 fixtures in scope · 2 of 4 providers done");
+    expect(result.current.message).toBe("Refreshing awaiting-result scores · all competitions, 29 Nov 2026 · checking score providers · 31 awaiting-result fixtures · 2 of 4 providers done");
     await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
     expect(result.current.running).toBe(false);
-    expect(result.current.message).toBe("3 scores recovered · 17 with no new score · 1 still missing");
+    expect(result.current.message).toBe("3 scores updated · 17 with no new score · 1 still unresolved");
     expect(onFinished).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem("mf-score-refresh-v2")).not.toContain("run-1");
   });
@@ -68,7 +68,7 @@ describe("score refresh", () => {
     const { result } = renderHook(() => useScoreRefresh("2026-11-29", vi.fn()));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(result.current.running).toBe(true);
-    expect(result.current.message).toMatch(/applying stored scores · 12 fixtures in scope/);
+    expect(result.current.message).toMatch(/applying stored scores · 12 awaiting-result fixtures/);
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 
@@ -120,7 +120,7 @@ describe("score refresh", () => {
 
   it("reports a partial refresh and an unreachable-provider refresh without diagnostics", () => {
     const partial = parseScoreRefresh(run("SUCCEEDED", { recovered: 2, provider_errors: { soccerway: "HTTP 503" }, result: { outcome: "PARTIAL", refreshed: 2, unresolved_associations: 1, providers_failed: 1, providers_total: 3 } }));
-    expect(scoreRefreshMessage(partial)).toBe("2 scores recovered · 1 provider result not matched to a fixture · 1 provider unavailable — partial refresh");
+    expect(scoreRefreshMessage(partial)).toBe("2 scores updated · 1 provider result not matched to a fixture · 1 provider unavailable — partial refresh");
     expect(JSON.stringify(partial)).not.toMatch(/503/);
     expect(scoreRefreshMessage(parseScoreRefresh(run("SUCCEEDED", { result: { outcome: "FAILED", providers_failed: 3 } })))).toMatch(/No score provider could be reached/);
     expect(parseScoreRefresh(run("SUCCEEDED", { result: { outcome: "BOGUS" } })).result).toBeUndefined();
@@ -128,7 +128,7 @@ describe("score refresh", () => {
 
   it("parses only well-formed refresh responses", () => {
     expect(() => parseScoreRefresh({ run_id: 1 })).toThrow();
-    expect(scoreRefreshMessage(parseScoreRefresh(run("SUCCEEDED", { recovered: 1 })))).toBe("1 score recovered");
+    expect(scoreRefreshMessage(parseScoreRefresh(run("SUCCEEDED", { recovered: 1 })))).toBe("1 score updated");
     expect(scoreRefreshMessage(parseScoreRefresh(run("FAILED")))).toMatch(/could not finish/);
   });
 
@@ -180,7 +180,37 @@ describe("score refresh", () => {
     expect(parsed.coverage_status).toBe("INCOMPLETE");
     expect(scoreRefreshHasWarnings(parsed)).toBe(true);
     expect(scoreRefreshMessage(parsed)).toBe(
-      "2 scores recovered · 1 consensus score awaiting verification · 1 background repair queued · 1 background repair active"
+      "2 scores updated · 1 consensus score awaiting verification · 1 background repair queued · 1 background repair active"
     );
+  });
+
+  it("shows a clear no-op message without calling the API when 0 fixtures are awaiting results", async () => {
+    const fetchMock = routedFetch({ start: () => json(run("RUNNING"), 202) });
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useScoreRefresh("2026-11-29", vi.fn(), []));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { result.current.start(); });
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    expect(result.current.running).toBe(false);
+    expect(result.current.tone).toBe("info");
+    expect(result.current.message).toBe("No fixtures are currently awaiting results for this day.");
+  });
+
+  it("displays representative fixture names for problem fixtures and caps long lists", () => {
+    const parsed = parseScoreRefresh(run("SUCCEEDED", {
+      recovered: 76,
+      result: { outcome: "PARTIAL", selected: 80, resolved: 76, refreshed: 76, unresolved: 4, failed: 4, providers_total: 4, providers_failed: 1 },
+      problem_fixtures: [
+        { fixture_id: "f1", fixture_name: "Arsenal vs Chelsea", disposition: "PROVIDER_UNAVAILABLE" },
+        { fixture_id: "f2", fixture_name: "Roma vs Lazio", disposition: "PROVIDER_UNAVAILABLE" },
+        { fixture_id: "f3", fixture_name: "Porto vs Braga", disposition: "NO_PROVIDER_RECORD" },
+        { fixture_id: "f4", fixture_name: "Lyon vs Nice", disposition: "NO_PROVIDER_RECORD" },
+      ],
+    }));
+    const msg = scoreRefreshMessage(parsed);
+    expect(msg).toContain("80 awaiting-result fixtures checked");
+    expect(msg).toContain("76 scores updated");
+    expect(msg).toContain("4 failed");
+    expect(msg).toContain("Affected: Arsenal vs Chelsea, Roma vs Lazio, Porto vs Braga (+1 more)");
   });
 });

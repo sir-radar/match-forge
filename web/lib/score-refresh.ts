@@ -28,10 +28,18 @@ export type ScoreRefreshRepair = {
 
 export type ScoreRefreshFixtureOutcome = {
   disposition: string;
+  fixture_name?: string;
   reason?: string;
   consensus_applied?: boolean;
   repair_worker?: string;
   repair_status?: string;
+};
+
+export type ScoreRefreshProblemFixture = {
+  fixture_id: string;
+  fixture_name: string;
+  disposition: string;
+  reason?: string;
 };
 
 export type ScoreRefreshProgress = {
@@ -45,9 +53,12 @@ export type ScoreRefreshResult = {
   outcome?: "COMPLETE" | "PARTIAL" | "FAILED";
   execution_status?: ScoreRefreshExecutionStatus;
   coverage_status?: ScoreRefreshCoverageStatus;
+  selected?: number;
+  resolved?: number;
   refreshed?: number;
   no_new_score?: number;
   unresolved?: number;
+  failed?: number;
   unresolved_associations?: number;
   consensus_applied?: number;
   waiting_for_verification?: number;
@@ -73,9 +84,14 @@ export type ScoreRefresh = {
   result?: ScoreRefreshResult;
   repairs?: ScoreRefreshRepair[];
   fixture_outcomes?: Record<string, ScoreRefreshFixtureOutcome>;
+  problem_fixtures?: ScoreRefreshProblemFixture[];
 };
 
-export const SCORE_REFRESH_DESCRIPTION = "Refreshes scores for existing fixtures using available score providers. Does not acquire new fixtures or competitions.";
+export const SCORE_REFRESH_DESCRIPTION = "Refreshes scores for Awaiting Results fixtures using available score providers. Does not acquire new fixtures or competitions.";
+export const NO_AWAITING_RESULTS_MESSAGE = "No fixtures are currently awaiting results for this day.";
+export function noAwaitingResultsMessage(competitionName?: string): string {
+  return competitionName ? `No fixtures are currently awaiting results for ${competitionName}.` : NO_AWAITING_RESULTS_MESSAGE;
+}
 
 const STATUSES = new Set(["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]);
 const PHASES = new Set(["EVIDENCE", "PROVIDERS", "SUMMARY"]);
@@ -101,7 +117,7 @@ export function parseScoreRefresh(value: unknown): ScoreRefresh {
   const {
     run_id: runId, status, date, timezone, competition_id: competitionId,
     reused, recovered, states, progress, result, execution_status: execStatus,
-    coverage_status: covStatus, repairs, fixture_outcomes: fixtureOutcomes,
+    coverage_status: covStatus, repairs, fixture_outcomes: fixtureOutcomes, problem_fixtures: problemFixtures,
   } = record;
   if (typeof runId !== "string" || typeof status !== "string" || !STATUSES.has(status) || typeof date !== "string" || typeof timezone !== "string") throw new Error("invalid score refresh");
   const stateCounts: Partial<Record<ScoreRefreshState, number>> = {};
@@ -125,6 +141,12 @@ export function parseScoreRefresh(value: unknown): ScoreRefresh {
           ) as [string, ScoreRefreshFixtureOutcome][]
         )
       : undefined;
+  const parsedProblems: ScoreRefreshProblemFixture[] | undefined = Array.isArray(problemFixtures)
+    ? problemFixtures.filter(
+        (p): p is ScoreRefreshProblemFixture =>
+          typeof p === "object" && p !== null && typeof (p as ScoreRefreshProblemFixture).fixture_name === "string"
+      )
+    : undefined;
   return {
     run_id: runId, status: status as ScoreRefresh["status"], date, timezone,
     ...(typeof competitionId === "string" && competitionId ? { competition_id: competitionId } : {}),
@@ -135,6 +157,7 @@ export function parseScoreRefresh(value: unknown): ScoreRefresh {
     ...(parsedResult ? { result: parsedResult } : {}),
     ...(parsedRepairs && parsedRepairs.length > 0 ? { repairs: parsedRepairs } : {}),
     ...(parsedOutcomes && Object.keys(parsedOutcomes).length > 0 ? { fixture_outcomes: parsedOutcomes } : {}),
+    ...(parsedProblems && parsedProblems.length > 0 ? { problem_fixtures: parsedProblems } : {}),
   };
 }
 
@@ -160,35 +183,53 @@ const PHASE_LABEL: Record<NonNullable<ScoreRefreshProgress["phase"]>, string> = 
   SUMMARY: "finishing",
 };
 
-/** Running message: scope, current step, fixtures checked, providers completed. */
+/** Running message: scope, current step, awaiting-result fixtures checked, providers completed. */
 export function scoreRefreshProgressMessage(refresh: ScoreRefresh | null, scope?: ScoreRefreshScope, dateLabel: (date: string) => string = (d) => d): string {
   const where = scopeLabel(scope, dateLabel);
-  const head = `Refreshing scores${where ? ` · ${where}` : ""}`;
+  const head = `Refreshing awaiting-result scores${where ? ` · ${where}` : ""}`;
   const progress = refresh?.progress;
   if (!refresh || !progress?.phase) {
     return refresh?.reused ? `${head} · joined the refresh already running` : `${head} · queued`;
   }
   const parts = [head, PHASE_LABEL[progress.phase]];
-  if (progress.fixtures_in_scope !== undefined) parts.push(plural(progress.fixtures_in_scope, "fixture") + " in scope");
+  if (progress.fixtures_in_scope !== undefined) parts.push(plural(progress.fixtures_in_scope, "awaiting-result fixture"));
   if (progress.providers_total) parts.push(`${progress.providers_completed ?? 0} of ${plural(progress.providers_total, "provider")} done`);
   return parts.join(" · ");
 }
 
-export function scoreRefreshMessage(refresh: ScoreRefresh): string {
-  if (!scoreRefreshFinished(refresh)) return refresh.reused ? "Score refresh already running for this day…" : "Refreshing scores…";
+const RESOLVED_DISPOSITIONS = new Set(["SCORE_UPDATED", "ALREADY_CORRECT", "CONSENSUS_APPLIED", "NOT_YET_PLAYED", "NOT_APPLICABLE"]);
+
+function representativeProblemNames(refresh: ScoreRefresh, fixtureNames?: Record<string, string>): string[] {
+  if (refresh.problem_fixtures && refresh.problem_fixtures.length > 0) {
+    return refresh.problem_fixtures.map((p) => p.fixture_name || fixtureNames?.[p.fixture_id] || p.fixture_id);
+  }
+  if (!refresh.fixture_outcomes) return [];
+  const names: string[] = [];
+  for (const [fid, outcome] of Object.entries(refresh.fixture_outcomes)) {
+    if (RESOLVED_DISPOSITIONS.has(outcome.disposition)) continue;
+    names.push(outcome.fixture_name || fixtureNames?.[fid] || fid);
+  }
+  return names;
+}
+
+export function scoreRefreshMessage(refresh: ScoreRefresh, fixtureNames?: Record<string, string>): string {
+  if (!scoreRefreshFinished(refresh)) return refresh.reused ? "Score refresh already running for this day…" : "Refreshing awaiting-result scores…";
   if (refresh.status !== "SUCCEEDED") return "Score refresh could not finish. Scores will keep updating automatically.";
   const result = refresh.result;
   if (result?.outcome === "FAILED") return "No score provider could be reached. Scores will keep updating automatically.";
   const states = refresh.states ?? {};
-  const parts = [`${refresh.recovered ?? 0} ${refresh.recovered === 1 ? "score" : "scores"} recovered`];
+  const parts: string[] = [];
+  if (result?.selected !== undefined) parts.push(`${plural(result.selected, "awaiting-result fixture")} checked`);
+  parts.push(`${refresh.recovered ?? 0} ${refresh.recovered === 1 ? "score" : "scores"} updated`);
   const add = (count: number | undefined, label: string) => { if (count) parts.push(`${count} ${label}`); };
   if (result) {
     add(result.no_new_score, "with no new score");
     add(result.consensus_applied, result.consensus_applied === 1 ? "consensus score awaiting verification" : "consensus scores awaiting verification");
-    add(result.unresolved, "still missing");
+    add(result.failed, "failed");
+    add(result.unresolved, "still unresolved");
     add(result.unresolved_associations, result.unresolved_associations === 1 ? "provider result not matched to a fixture" : "provider results not matched to a fixture");
     add(result.temporarily_unavailable, "temporarily unavailable");
-    add(result.skipped, "skipped (not started, in play or not played)");
+    add(result.skipped, "skipped (already settled or ineligible)");
     if (result.outcome === "PARTIAL" && result.providers_failed) parts.push(`${plural(result.providers_failed, "provider")} unavailable — partial refresh`);
     const repairs = refresh.repairs ?? [];
     const queued = repairs.filter((r) => r.status === "DISPATCHED").length;
@@ -197,6 +238,12 @@ export function scoreRefreshMessage(refresh: ScoreRefresh): string {
     add(queued, queued === 1 ? "background repair queued" : "background repairs queued");
     add(active, active === 1 ? "background repair active" : "background repairs active");
     add(failed, failed === 1 ? "repair dispatch failed" : "repair dispatches failed");
+    const problemNames = representativeProblemNames(refresh, fixtureNames);
+    if (problemNames.length > 0) {
+      const shown = problemNames.slice(0, 3).join(", ");
+      const extra = problemNames.length > 3 ? ` (+${problemNames.length - 3} more)` : "";
+      parts.push(`Affected: ${shown}${extra}`);
+    }
     return parts.join(" · ");
   }
   add(states.UNRESOLVED, "still missing");

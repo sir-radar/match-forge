@@ -31,7 +31,7 @@ import { parseScoreRefresh } from "@/lib/score-refresh";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
-type RequestOptions = { method?: "GET" | "POST"; body?: Record<string, string | number | boolean>; signal?: AbortSignal; origin?: string; timeoutMs?: number };
+type RequestOptions = { method?: "GET" | "POST"; body?: Record<string, unknown>; signal?: AbortSignal; origin?: string; timeoutMs?: number };
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -128,7 +128,7 @@ export const api = {
   soccervitalPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/soccervital?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   predictzPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/predictz?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   sources: (query = new URLSearchParams(), signal?: AbortSignal) => request(`/v1/external-prediction-sources?${query}`, parseSources, { signal }),
-  startScoreRefresh: (date: string, signal?: AbortSignal, competitionId?: string) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) }, signal }),
+  startScoreRefresh: (date: string, signal?: AbortSignal, competitionId?: string, fixtureIds?: string[]) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}), ...(fixtureIds ? { fixture_ids: fixtureIds } : {}) }, signal }),
   activeScoreRefresh: async (date: string, signal?: AbortSignal, competitionId?: string) => {
     // The running refresh covering this scope, or null: lets a reopened page rejoin it.
     const query = new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) });
