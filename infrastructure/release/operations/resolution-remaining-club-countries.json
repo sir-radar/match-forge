@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-resolution-remaining-club-countries",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that remaining single-domestic-country product_teams have their country populated.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261216115243"],
+      "depends_on": []
+    },
+    {
+      "id": "retry-resolution-mappings-after-countries",
+      "handler": "retry-recoverable-mappings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Reconsider recoverable provider mappings and external predictions after club countries are populated.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["verify-resolution-remaining-club-countries"]
+    },
+    {
+      "id": "settle-resolution-external-after-countries",
+      "handler": "settle-external-predictions@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Settle newly matched external predictions after recoverable mapping refresh completes.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["retry-resolution-mappings-after-countries"]
+    }
+  ]
+}

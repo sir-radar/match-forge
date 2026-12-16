@@ -85,6 +85,36 @@ WHERE o.fixture_id=%(original)s
 
 _SKIP_SCOPED_INSERT = object()
 
+_NON_DOMESTIC_TEAM_SCOPES = frozenset(
+    {
+        "International",
+        "World",
+        "Europe",
+        "Asia",
+        "Africa",
+        "South America",
+        "North America",
+        "Central America",
+        "North & Central America",
+        "Oceania",
+        "UEFA",
+        "CONMEBOL",
+        "CONCACAF",
+        "AFC",
+        "CAF",
+        "OFC",
+        "Unknown",
+    }
+)
+
+
+def _domestic_team_country(geographic_scope: str | None) -> str | None:
+    """Return a canonical domestic country for team admission, or None for international scopes."""
+    scoped = db_geographic_scope(geographic_scope)
+    if scoped is None or scoped in _NON_DOMESTIC_TEAM_SCOPES:
+        return None
+    return scoped
+
 
 class OperationalIdentityMixin(OperationalSeasonMixin):
     """Resolve provider fixtures to canonical fixtures and teams."""
@@ -1616,6 +1646,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                    VALUES (%s, %s) ON CONFLICT DO NOTHING""",
                 (season_id, competition_id),
             )
+            team_country = _domestic_team_country(geographic_scope)
             for team_id, name in ((home_id, row.home_team_name), (away_id, row.away_team_name)):
                 cursor.execute(
                     """INSERT INTO football.teams (id, entity_kind)
@@ -1623,12 +1654,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                     (team_id,),
                 )
                 cursor.execute(
-                    """INSERT INTO football.product_teams (team_id, name, updated_at)
-                       VALUES (%s, %s, %s) ON CONFLICT (team_id) DO UPDATE SET
+                    """INSERT INTO football.product_teams (team_id, name, country, updated_at)
+                       VALUES (%s, %s, %s, %s) ON CONFLICT (team_id) DO UPDATE SET
+                           country = COALESCE(
+                               NULLIF(football.product_teams.country, ''),
+                               EXCLUDED.country
+                           ),
                            updated_at = GREATEST(
                                football.product_teams.updated_at, EXCLUDED.updated_at
                            )""",
-                    (team_id, name, row.observed_at),
+                    (team_id, name, team_country, row.observed_at),
                 )
             cursor.execute(
                 """INSERT INTO football.matches (id, competition_id, season_id)
