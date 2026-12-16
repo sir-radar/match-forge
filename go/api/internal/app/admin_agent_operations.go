@@ -25,6 +25,7 @@ var agentOperationRoutes = []string{
 	"/v1/admin/sync/result-recovery",
 	"/v1/admin/sync/forecast-refresh",
 	"/v1/admin/sync/settle-external-predictions",
+	"/v1/admin/sync/recover-external-fixture-reviews",
 	"/v1/admin/sync/retry-recoverable-mappings",
 	"/v1/admin/sync/coverage-audit",
 	"/v1/admin/sync/rivalry-maintenance",

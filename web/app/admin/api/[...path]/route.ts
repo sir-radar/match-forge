@@ -24,6 +24,7 @@ const POSTS = new Map<string, string>([
   ["resolution/apply", "/v1/admin/resolution/apply"],
   ["resolution/batch-apply", "/v1/admin/resolution/batch-apply"],
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
+  ["sync/recover-external-fixture-reviews", "/v1/admin/sync/recover-external-fixture-reviews"],
   ["sync/coverage-audit", "/v1/admin/sync/coverage-audit"],
   ["sync/repair-coverage-gaps", "/v1/admin/sync/repair-coverage-gaps"],
   ["sync/retry-recoverable-mappings", "/v1/admin/sync/retry-recoverable-mappings"],

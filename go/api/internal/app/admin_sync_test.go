@@ -981,3 +981,35 @@ func TestSoccerwayFixturesIncrementalArgs(t *testing.T) {
 		t.Fatalf("expected no --incremental when date is set, got %v", scopedArgs)
 	}
 }
+
+
+func TestExternalMatchRecoveryEndpointAndArgs(t *testing.T) {
+	runner := &syncRunnerStub{}
+	handler := newAdminTestApp(runner).Handler()
+	path := "/v1/admin/sync/recover-external-fixture-reviews"
+	for _, input := range []struct {
+		body   string
+		status int
+	}{
+		{`{"from_date":"2026-10-02","date":"2026-10-01"}`, http.StatusBadRequest},
+		{`{"source":"Bad Source"}`, http.StatusBadRequest},
+		{`{}`, http.StatusAccepted},
+		{`{"from_date":"2026-09-28","date":"2026-09-30","source":"predictz"}`, http.StatusAccepted},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, localAdminTestRequest(http.MethodPost, path, strings.NewReader(input.body)))
+		if response.Code != input.status {
+			t.Fatalf("%s returned %d: %s", input.body, response.Code, response.Body)
+		}
+	}
+	if len(runner.started) != 2 || runner.started[0].Type != SyncExternalMatchRecovery {
+		t.Fatalf("unexpected recovery jobs: %+v", runner.started)
+	}
+	base := ".tools/bin/uv run python -m football.product.cli recover-awaiting-fixture-reviews"
+	for index, want := range []string{base, base + " --date 2026-09-30 --from-date 2026-09-28 --source predictz"} {
+		args, err := syncCommandArgs(runner.started[index])
+		if err != nil || strings.Join(args, " ") != want {
+			t.Fatalf("recovery args = %v, %v; want %s", args, err, want)
+		}
+	}
+}

@@ -22,6 +22,7 @@ import type {
   ExternalPredictionChunk,
 } from "@/lib/contracts";
 import { AssociationSummary } from "@/components/external-association";
+import { ResolveAwaitingReviewsControl } from "@/components/external-fixture-recovery";
 
 
 
@@ -135,6 +136,7 @@ export function PredictionsPage({
           lockedSource={lockedSource}
           title={pageTitle}
           subtitle={pageSubtitle}
+          onRecoveryCompleted={refresh}
           onImported={lockedSource === "predictz" ? (importedDate) => {
             setDay(importedDate);
             refresh();
@@ -239,11 +241,13 @@ function Intro({
   lockedSource,
   title,
   subtitle,
+  onRecoveryCompleted,
   onImported,
 }: {
   lockedSource?: "soccervital" | "predictz";
   title?: string;
   subtitle?: string;
+  onRecoveryCompleted: () => void;
   onImported?: (importedDate: string) => void;
 }) {
   const tabs: Array<{ href: string; label: string; active: boolean }> = [
@@ -274,7 +278,10 @@ function Intro({
                 </Link>
               ))}
             </nav>
-            {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
+            <div className="flex flex-wrap items-center gap-2">
+              <ResolveAwaitingReviewsControl source={lockedSource} onCompleted={onRecoveryCompleted} />
+              {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
+            </div>
           </div>
         </div>
 
