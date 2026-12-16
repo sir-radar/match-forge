@@ -359,6 +359,22 @@ def test_outage_keeps_task_pending_without_side_effects_then_recovers(
     assert "pending" not in worker.state()
 
 
+def test_agent_start_prints_shared_workflow_reminders(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = agent(world, 0)
+    monkeypatch.setattr(at, "provision", lambda _: "\nmf-dev: database mf_dev_task")
+    message = at.run(
+        worker,
+        argparse.Namespace(action="start", task="docs", integration=False, scope=at.SINGLE),
+    )
+    assert "AGENTS.md" in message and "docs/agents/README.md" in message
+    assert str(worker.cwd) in message
+    assert "make local-ci" in message and "TEST_DATABASE_URL" in message
+    assert "mf-dev PostgreSQL and Redis" in message
+    assert "infrastructure/release/operations/<id>.json" in message
+
+
 def test_lost_create_response_is_found_again_not_duplicated(world: dict[str, Any]) -> None:
     flaky = Flaky(world["github"])
     flaky.lose_create = True

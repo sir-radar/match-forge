@@ -26,6 +26,7 @@ ROOT_DOCUMENTS = frozenset(
     {
         "AGENTS.md",
         "CLAUDE.md",
+        "GEMINI.md",
         "PLAN.md",
         "README.md",
         # Path and SHA-256 are cited by the unified-redesign evidence register.
@@ -49,6 +50,7 @@ SCRATCH_PREFIXES = ("current_task", "tasks_to_continue", "agent-output", "agent_
 DOCS_JSON_DIRECTORIES = ("docs/evidence/", "docs/evaluation/", "docs/architecture/")
 DOCS_JSON_FILES = frozenset({"docs/project-status.json"})
 INDEX = "docs/README.md"
+REQUIRED_AGENT_INSTRUCTIONS = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
 
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -64,6 +66,15 @@ def tracked_files() -> list[str]:
 
 def is_historical(path: str) -> bool:
     return path.startswith(HISTORICAL_PREFIXES) or path in LEGACY_DATED_REPORTS
+
+
+def missing_agent_instructions(files: Iterable[str]) -> list[str]:
+    present = set(files)
+    return [
+        f"{path}: required root agent instructions are missing"
+        for path in REQUIRED_AGENT_INSTRUCTIONS
+        if path not in present
+    ]
 
 
 def is_document(path: str) -> bool:
@@ -232,7 +243,12 @@ def index_findings(files: list[str], read: dict[str, str]) -> list[str]:
 def main() -> int:
     files = tracked_files()
     read = {path: Path(path).read_text(encoding="utf-8") for path in files if is_document(path)}
-    findings = placement_findings(files) + link_findings(files, read) + index_findings(files, read)
+    findings = (
+        missing_agent_instructions(files)
+        + placement_findings(files)
+        + link_findings(files, read)
+        + index_findings(files, read)
+    )
     for finding in findings:
         print(finding, file=sys.stderr)
     if findings:

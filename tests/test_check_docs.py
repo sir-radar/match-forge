@@ -1,6 +1,15 @@
 from scripts import check_docs
 
 
+def test_root_agent_instruction_files_are_required_and_allowed() -> None:
+    files = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]
+    assert check_docs.missing_agent_instructions(files) == []
+    assert check_docs.missing_agent_instructions(files[:-1]) == [
+        "GEMINI.md: required root agent instructions are missing"
+    ]
+    assert check_docs.placement_findings(files) == []
+
+
 def test_placement_rejects_root_scratch_report_and_stray_json() -> None:
     findings = check_docs.placement_findings(
         [

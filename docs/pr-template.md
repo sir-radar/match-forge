@@ -175,9 +175,13 @@ Do not add transient evidence documents merely to fill this section.
 
 ## Post-Deployment Operations
 
-Link the new [operation declaration](operations/rollback-policy.md#post-deployment-operations).
-For `REQUIRED`, explain each handler, expected verification, separate owner
-authorization, prerequisites, recovery point and compatibility with later
+Every ordinary PR adds one uniquely named declaration at
+`infrastructure/release/operations/<id>.json`; mother and sync PRs include one
+per merged change. Link the declaration(s) and the
+[post-deployment operation procedure](operations/rollback-policy.md#post-deployment-operations).
+Use `NONE` when no follow-up operation is needed. For `REQUIRED`, explain each
+handler, expected verification, separate owner authorization, prerequisites,
+recovery point and compatibility with later
 releases. Record `NONE` for a rollout that needs only service deployment.
 A change that lets existing data be repaired, recovered, settled, re-qualified
 or rebuilt declares that work with a registered handler (for example
