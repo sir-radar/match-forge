@@ -198,6 +198,14 @@ UNRELEASED_SQL_CORRECTIONS: dict[int, tuple[str, str]] = {
         "c6318caecddab24f82681e5af29018e2c651753a",
         "b40919b8f0d66c0b765da4ce1fa08dbb0b7be5ac",
     ),
+    # PR #1403 (f064683c) failed migration rehearsal at 20261216174604 because
+    # football.providers source_type CHECK constraint rejects 'http_html'. The
+    # migration never ran on the operating database. Replacement uses 'http_api'
+    # matching soccervital and statsultra.
+    20261216174604: (
+        "9955b2a02f8feed52e87091473e4bf58b3347b38",
+        "6aaff7bc998bab1afa23db8be5f2c7fd344b156d",
+    ),
 }
 
 
