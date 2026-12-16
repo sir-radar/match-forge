@@ -271,6 +271,15 @@ CURATED_COMPETITION_ALIASES: tuple[CuratedCompetition, ...] = (
         {"ABBREVIATION": ("MLS",), "PROVIDER_LABEL": ("Major League Soccer",)},
         _WIKI + "Major_League_Soccer",
     ),
+    CuratedCompetition(
+        "England",
+        ("League Cup", "EFL Cup"),
+        {
+            "PROVIDER_LABEL": ("EFL Cup",),
+            "SPONSOR_NAME": ("Carabao Cup",),
+        },
+        _WIKI + "EFL_Cup",
+    ),
 )
 
 

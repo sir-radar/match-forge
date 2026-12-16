@@ -1323,3 +1323,86 @@ def test_an_opponent_is_not_read_when_any_fact_is_missing(case: str) -> None:
         target = replace(target, identity_status="PROVISIONAL")
     decision = decide(printed, [target], COUNTRIES, known_teams=known)
     assert decision.classification != "CONTEXTUAL_MATCH"
+
+
+def test_unique_strong_verified_beats_weak_rescheduled_or_adjacent_rival() -> None:
+    verified = fixture(key="verified-same-day")
+    rescheduled_provisional = fixture(
+        key="provisional-rescheduled",
+        identity="PROVISIONAL",
+        kickoff=datetime(2026, 10, 3, 14, tzinfo=UTC),
+        earlier=(datetime(2026, 10, 17, 14, tzinfo=UTC),),
+    )
+    decision = decide(source(), [verified, rescheduled_provisional], COUNTRIES)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.fixture_id == verified.fixture_id
+
+    adjacent_weak = fixture(
+        key="adjacent-weak",
+        identity="PROVISIONAL",
+        kickoff=datetime(2026, 10, 16, 14, tzinfo=UTC),
+    )
+    blank_comp = source(competition="")
+    decision_blank = decide(blank_comp, [verified, adjacent_weak], COUNTRIES)
+    assert (decision_blank.classification, decision_blank.reason) == (
+        "CONTEXTUAL_MATCH",
+        "UNIQUE_SAME_DAY",
+    )
+    assert decision_blank.fixture_id == verified.fixture_id
+
+
+def test_verified_twin_resolves_with_blank_competition_or_international_regions() -> None:
+    verified = fixture(key="verified-blank")
+    provisional = fixture(key="provisional-blank", identity="PROVISIONAL")
+    blank = decide(source(competition="N/A"), [provisional, verified], COUNTRIES)
+    assert (blank.classification, blank.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_VERIFIED_TWIN")
+    assert blank.fixture_id == verified.fixture_id
+
+    countries = COUNTRIES | {"international", "asia"}
+    asean_verified = fixture(
+        "Ho Chi Minh",
+        "Kuching FA",
+        competition="ASEAN Club Championship",
+        country="International",
+        kind="CUP",
+        key="asean-verified",
+    )
+    asean_prov = fixture(
+        "Ho Chi Minh",
+        "Kuching FA",
+        competition="ASEAN Club Championship",
+        country="Asia",
+        kind="CUP",
+        identity="PROVISIONAL",
+        key="asean-prov",
+    )
+    asean_pick = source("Ho Chi Minh", "Kuching FA", competition="ASEAN Club Championship")
+    asean = decide(asean_pick, [asean_prov, asean_verified], countries)
+    assert (asean.classification, asean.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_VERIFIED_TWIN")
+    assert asean.fixture_id == asean_verified.fixture_id
+
+
+def test_singleton_and_twin_guardrails_reject_age_gender_and_competition_conflicts() -> None:
+    verified = fixture(key="verified-senior")
+    provisional = fixture(key="provisional-senior", identity="PROVISIONAL")
+    # Two verified candidates never auto-resolve.
+    second_verified = fixture(key="second-verified", identity="VERIFIED")
+    assert (
+        decide(source(), [verified, second_verified], COUNTRIES).classification == "NEEDS_REVIEW"
+    )
+    # Age-group and women's picks never match senior men's fixtures.
+    assert (
+        decide(source(home="Everton U21"), [provisional, verified], COUNTRIES).classification
+        != "CONTEXTUAL_MATCH"
+    )
+    assert (
+        decide(source(home="Everton Women"), [provisional, verified], COUNTRIES).classification
+        != "CONTEXTUAL_MATCH"
+    )
+    # Competition conflict never resolves even with a verified twin.
+    assert (
+        decide(
+            source(competition="Spain La Liga"), [provisional, verified], COUNTRIES
+        ).classification
+        != "CONTEXTUAL_MATCH"
+    )

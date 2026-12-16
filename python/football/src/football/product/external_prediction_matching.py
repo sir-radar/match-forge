@@ -32,7 +32,7 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V8"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V9"
 
 AliasScope = Literal["COMPETITION", "COUNTRY", "GLOBAL", "UNSCOPED"]
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
@@ -538,7 +538,22 @@ def _single_fixture(paired: tuple[Assessment, ...]) -> tuple[Assessment | None, 
         if any(item.unresolved for item in paired):
             return None, "CANONICAL_IDENTITY_UNRESOLVED"
         return strong[0], "UNIQUE_" + str(strong[0].date)
-    twin = _verified_twin(paired)
+    has_verified_reversed = any(
+        item.reversed and item.fixture.identity_status == "VERIFIED" for item in paired
+    )
+    if (
+        len({item.fixture.effective_fixture_id for item in strong}) == 1
+        and strong[0].fixture.identity_status == "VERIFIED"
+        and not any(item.unresolved for item in strong)
+        and not has_verified_reversed
+        and all(
+            item.fixture.effective_fixture_id == strong[0].fixture.effective_fixture_id
+            or not item.strong
+            for item in paired
+        )
+    ):
+        return strong[0], "UNIQUE_" + str(strong[0].date)
+    twin = None if has_verified_reversed else _verified_twin(tuple(strong))
     return (twin, "UNIQUE_VERIFIED_TWIN") if twin else (None, "MULTIPLE_CANDIDATES")
 
 
@@ -558,7 +573,11 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     ]
     targets = {item.fixture.effective_fixture_id for item in verified}
     rivals = [item for item in paired if item.fixture.effective_fixture_id not in targets]
-    if len(targets) != 1 or any(item.fixture.identity_status != "PROVISIONAL" for item in rivals):
+    if (
+        len(targets) != 1
+        or not rivals
+        or any(item.fixture.identity_status != "PROVISIONAL" for item in rivals)
+    ):
         return None
     keys = {
         (fixture.competition_id, fixture.season_id, fixture.home_team_id, fixture.away_team_id)
@@ -570,8 +589,14 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     countries = {country_key(item.fixture.competition_country) for item in paired}
     if (
         exact_straight
-        and len(countries) == 1
-        and verified[0].competition in {"MATCH", "COMPATIBLE"}
+        and (
+            len(countries) == 1
+            or (
+                countries <= _NO_COUNTRY
+                and len({_competition_key(item.fixture.competition_name) for item in paired}) == 1
+            )
+        )
+        and verified[0].competition != "CONFLICT"
     ):
         return verified[0]
     return None
