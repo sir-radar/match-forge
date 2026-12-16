@@ -288,3 +288,87 @@ def test_deployed_pick_adapters_preserve_review_and_publish_exactly_once(
            WHERE prediction.source_code=%s GROUP BY 1,2,3,4""",
         (code,),
     ).fetchall() == [("DOUBLE_CHANCE", "HOME_OR_DRAW", "Home Win or Draw", "VERIFIED", 2)]
+
+
+def test_eaglepredict_and_statarea_persist_through_retain_predictions(source_database_url):
+    import html as html_lib
+    from datetime import UTC, datetime
+
+    from football.product.external_prediction_eaglepredict import parse_eaglepredict
+    from football.product.external_prediction_statarea import parse_statarea
+    from football.product.external_predictions import retain_predictions
+
+    target_day = date(2026, 12, 16)
+    observed_at = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    snapshot = html_lib.escape(
+        json.dumps({"data": {"selectedDate": "2026-12-16", "timezone": "Africa/Lagos"}}),
+        quote=True,
+    )
+    eagle_html = f"""<!doctype html><html><body>
+      <div wire:snapshot="{snapshot}">
+        <div><a href="https://eaglepredict.com/predictions/league/england-premier-league/">Premier League</a></div>
+        <div class="card">
+          <a href="https://eaglepredict.com/predictions/match/arsenal-vs-chelsea-16-12-2026/">
+            <div class="grid" data-f-id="8641562">
+              <div class="flex items-center"><div><p>19:30</p></div><div class="ml-auto text-right">Arsenal</div></div>
+              <div><span>-</span></div>
+              <div class="flex items-center"><img alt="Chelsea" /><div>Chelsea</div></div>
+            </div>
+          </a>
+          <span class="btn-prediction-calendar">Arsenal Win</span>
+        </div>
+      </div></body></html>"""
+    statarea_html = """<!doctype html><html>
+      <head><meta name="pubdate" content="2026-12-16"></head>
+      <body><div class="competition">
+        <div class="header"><div class="name">ENGLAND - PREMIER LEAGUE</div></div>
+        <div class="body"><div class="match" id="1780131">
+          <div class="matchrow">
+            <div class="tip"><div class="value"><div class="type1">1</div></div></div>
+            <div class="teams">
+              <div class="ownheader">2026-12-16 20:00</div>
+              <div class="hostteam"><div class="name"><a href="#">Liverpool</a></div></div>
+              <div class="guestteam"><div class="name"><a href="#">Bournemouth</a></div></div>
+            </div>
+          </div>
+        </div></div>
+      </div></body></html>"""
+
+    cases = [
+        (
+            "eaglepredict",
+            "8641562",
+            parse_eaglepredict(
+                eagle_html, target_day, "https://eaglepredict.com/predictions/straight-win/"
+            ),
+        ),
+        (
+            "statarea",
+            "1780131",
+            parse_statarea(
+                statarea_html,
+                target_day,
+                "https://www.statarea.com/predictions/date/2026-12-16/competition",
+            ),
+        ),
+    ]
+    with psycopg.connect(source_database_url) as conn:
+        for code, expected_fixture_id, rows in cases:
+            assert len(rows) == 1
+            pub = retain_predictions(
+                conn, rows, source_code=code, collected_at=observed_at, commit=True, date_validated=True
+            )
+            assert pub.inserted == 1
+            assert pub.persistence_failures == 0
+            assert conn.execute(
+                """SELECT provider_code, provider_fixture_id
+                   FROM football.external_predictions WHERE source_code=%s""",
+                (code,),
+            ).fetchall() == [(code, expected_fixture_id)]
+            assert conn.execute(
+                """SELECT e.provider_code, e.provider_fixture_id
+                   FROM football.external_prediction_fixture_evidence e
+                   JOIN football.external_predictions p USING (prediction_id)
+                   WHERE p.source_code=%s""",
+                (code,),
+            ).fetchall() == [(code, expected_fixture_id)]
