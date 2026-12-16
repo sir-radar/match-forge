@@ -127,6 +127,7 @@ export const api = {
   overviewPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/overview?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   soccervitalPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/soccervital?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   predictzPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/predictz?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
+  statareaPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/statarea?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   sources: (query = new URLSearchParams(), signal?: AbortSignal) => request(`/v1/external-prediction-sources?${query}`, parseSources, { signal }),
   startScoreRefresh: (date: string, signal?: AbortSignal, competitionId?: string, fixtureIds?: string[]) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}), ...(fixtureIds ? { fixture_ids: fixtureIds } : {}) }, signal }),
   activeScoreRefresh: async (date: string, signal?: AbortSignal, competitionId?: string) => {
