@@ -2486,3 +2486,69 @@ def test_a_refused_pair_is_retried_once_each_time_its_provider_regains_access(
     sweep()
     assert resolved == [date(2026, 12, 6)] * 2
     assert "2026-12-06" not in _register(worker)
+
+
+def test_resolution_recovery_operation_handlers_and_dependency_sequence() -> None:
+    from scripts.release_operations import (
+        HANDLERS,
+        RETRY_RECOVERABLE_MAPPINGS_HANDLER,
+        SETTLE_EXTERNAL_PREDICTIONS_HANDLER,
+        check_handler_contract,
+        parse_manifest,
+        validate_graph,
+    )
+
+    check_handler_contract(HANDLERS)
+    assert RETRY_RECOVERABLE_MAPPINGS_HANDLER in HANDLERS
+    assert SETTLE_EXTERNAL_PREDICTIONS_HANDLER in HANDLERS
+
+    manifest = json.dumps(
+        {
+            "version": 1,
+            "classification": "REQUIRED",
+            "operations": [
+                {
+                    "id": "verify-resolution-missing-club-countries-and-divisions",
+                    "handler": "verify-migration-ledger@1",
+                    "classification": "AUTOMATIC",
+                    "purpose": "Verify migration.",
+                    "environment": "operating",
+                    "database": "football",
+                    "migrations": ["20261216070735"],
+                    "depends_on": [],
+                },
+                {
+                    "id": "retry-resolution-recoverable-mappings",
+                    "handler": RETRY_RECOVERABLE_MAPPINGS_HANDLER,
+                    "classification": "AUTOMATIC",
+                    "purpose": "Refresh aliases and retry recoverable mappings.",
+                    "environment": "operating",
+                    "database": "football",
+                    "migrations": [],
+                    "depends_on": ["verify-resolution-missing-club-countries-and-divisions"],
+                },
+                {
+                    "id": "settle-resolution-external-predictions",
+                    "handler": SETTLE_EXTERNAL_PREDICTIONS_HANDLER,
+                    "classification": "AUTOMATIC",
+                    "purpose": "Settle newly matched external predictions.",
+                    "environment": "operating",
+                    "database": "football",
+                    "migrations": [],
+                    "depends_on": ["retry-resolution-recoverable-mappings"],
+                },
+            ],
+        }
+    )
+    parsed = parse_manifest(manifest, {"20261216070735"})
+    assert [op["id"] for op in parsed] == [
+        "verify-resolution-missing-club-countries-and-divisions",
+        "retry-resolution-recoverable-mappings",
+        "settle-resolution-external-predictions",
+    ]
+    validate_graph(parsed)
+
+    # Cyclic or unknown dependency is rejected.
+    parsed[0]["depends_on"] = ["settle-resolution-external-predictions"]
+    with pytest.raises(ValueError, match="Cyclic"):
+        validate_graph(parsed)

@@ -1524,6 +1524,8 @@ class Worker:
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
             operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
             operations.API_FOOTBALL_VERIFY_HANDLER: self.verify_api_football_deployment,
+            operations.RETRY_RECOVERABLE_MAPPINGS_HANDLER: self.retry_recoverable_mappings,
+            operations.SETTLE_EXTERNAL_PREDICTIONS_HANDLER: self.settle_external_predictions,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1574,6 +1576,110 @@ class Worker:
             self.save(key, progress)
             raise Block(f"API-Football post-deployment verification failed: {', '.join(failed)}")
         return True
+
+    def retry_recoverable_mappings(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product import external_match_recovery
+        from football.product.competition_identity_aliases import refresh_identity_aliases
+        from football.product.mapping_convergence import converge_all_providers
+        from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
+
+        key = operation["id"]
+        data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
+        if not data_root.is_absolute():
+            data_root = self.agent.config.workspace / data_root
+        try:
+            with self.connect() as db:
+                aliases = refresh_identity_aliases(db)
+                coverage_repair = repair_provider_coverage_gaps(
+                    db,
+                    data_root,
+                    retry_only=True,
+                    limit=200,
+                    budget_seconds=90,
+                )
+                convergence = converge_all_providers(db, data_root, limit=200)
+                external_recovery = external_match_recovery.recover(
+                    db,
+                    data_root,
+                    limit=200,
+                    budget=timedelta(minutes=5),
+                )
+                db.commit()
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(f"Recoverable mapping retry failed: {progress['error']}") from error
+
+        report = {
+            "serving_sha": running.get("sha"),
+            "aliases": aliases,
+            "coverage_repair": coverage_repair,
+            "convergence": convergence,
+            "external_recovery": external_recovery,
+        }
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", report)
+        progress["report"] = report
+        progress["serving_sha"] = running.get("sha")
+        return self.complete(
+            key,
+            progress,
+            running,
+            "Refreshed curated aliases, retried recoverable mappings, and re-evaluated"
+            " external prediction associations.",
+        )
+
+    def settle_external_predictions(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product.external_prediction_recovery import (
+            SettlementScope,
+            reconcile_external_predictions,
+        )
+
+        key = operation["id"]
+        try:
+            with self.connect() as db:
+                result = reconcile_external_predictions(
+                    db,
+                    self.now(),
+                    scope=SettlementScope(),
+                )
+                db.commit()
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(f"External prediction settlement failed: {progress['error']}") from error
+
+        result.pop("changed_prediction_ids", None)
+        report = {
+            "serving_sha": running.get("sha"),
+            "settlement": result,
+        }
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", report)
+        progress["report"] = report
+        progress["serving_sha"] = running.get("sha")
+        failed = int((result.get("counts") or {}).get("FAILED", 0))
+        if failed:
+            self.save(key, progress)
+            raise Block(f"External prediction settlement recorded {failed} FAILED item(s).")
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Settled external predictions after mapping recovery: {result.get('counts', {})}.",
+        )
 
     def reconcile_global_fixtures(
         self,
