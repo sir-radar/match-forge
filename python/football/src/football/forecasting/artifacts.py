@@ -4,7 +4,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID
@@ -44,6 +44,7 @@ from football.forecasting.elo import EloConfig, EloRun, RatedEloMatch
 from football.ingestion.dependencies import PostgresDependencyStoreV1
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.raw import ImmutableFileStore
+from football.temporal.timestamps import format_utc_z, is_aware_datetime
 
 ArtifactPublicationStatus = Literal["published", "verified_existing"]
 
@@ -971,10 +972,10 @@ def _portable_json(value: object, path: str) -> object:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ArtifactPublicationError(f"{field_name} must include a timezone")
 
 
 def _utc(value: datetime) -> str:
     _aware(value, "timestamp")
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return format_utc_z(value)

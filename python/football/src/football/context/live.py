@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from uuid import UUID
 
+from football.temporal.timestamps import is_aware_datetime
+
 AVAILABILITY_FRESHNESS = timedelta(hours=4)
 COACH_PREFERENCE_WINDOW = 10
 
@@ -557,5 +559,5 @@ def _days(value: timedelta) -> float:
 
 
 def _require_aware(value: datetime, name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ValueError(f"{name} must include a timezone")

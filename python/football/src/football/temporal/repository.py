@@ -10,6 +10,8 @@ from typing import Any
 from psycopg import Connection
 from psycopg.rows import class_row
 
+from football.temporal.timestamps import is_aware_datetime
+
 
 @dataclass(frozen=True, slots=True)
 class PlayerObservation:
@@ -115,5 +117,5 @@ class PointInTimeRepository:
 
 
 def _require_aware(value: datetime, field: str = "knowledge_cutoff") -> None:
-    if value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ValueError(f"{field} must include a timezone")

@@ -22,6 +22,7 @@ from football.forecasting.kickoff import (
 )
 from football.forecasting.lifecycle import LIFECYCLE_CLAIM_VERSION
 from football.storage.raw import ImmutableFileStore
+from football.temporal.timestamps import format_utc_z, is_aware_datetime
 
 RETROSPECTIVE_OUTCOME_AVAILABILITY_LAG = timedelta(hours=2)
 
@@ -881,9 +882,9 @@ def _require_distinct_batch_teams(group: list[ForecastMatchContextV1]) -> None:
 
 
 def _aware(value: datetime, field_name: str) -> None:
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware_datetime(value):
         raise ForecastingDatasetError(f"{field_name} must include a timezone")
 
 
 def _utc(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return format_utc_z(value)

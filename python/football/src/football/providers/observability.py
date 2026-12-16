@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Literal
 
 from football.contracts.source import PROVIDER_PATTERN, canonical_json_bytes
+from football.temporal.timestamps import format_optional_iso
 
 FreshnessStatusV1 = Literal["FRESH", "STALE", "NEVER_SUCCEEDED"]
 CircuitStateV1 = Literal["CLOSED", "OPEN", "HALF_OPEN"]
@@ -238,4 +239,4 @@ def _failure_alerts(snapshot: ProviderObservabilitySnapshotV1) -> list[str]:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
+    return format_optional_iso(value)

@@ -12,6 +12,7 @@ from football.contracts.source import (
     canonical_json_bytes,
     validate_relative_posix_path,
 )
+from football.temporal.timestamps import format_optional_iso
 
 
 class DatasetBuildSpecError(ValueError):
@@ -110,7 +111,7 @@ def _validate_cutoffs(spec: DatasetBuildSpecV1) -> None:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
+    return format_optional_iso(value)
 
 
 @dataclass(frozen=True, slots=True)
