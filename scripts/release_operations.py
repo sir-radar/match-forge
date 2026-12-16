@@ -55,6 +55,8 @@ PROVIDER_ADMISSION_HANDLER = "provider-assessed-admission@1"
 API_FOOTBALL_VERIFY_HANDLER = "verify-api-football-deployment@1"
 RETRY_RECOVERABLE_MAPPINGS_HANDLER = "retry-recoverable-mappings@1"
 SETTLE_EXTERNAL_PREDICTIONS_HANDLER = "settle-external-predictions@1"
+REQUALIFY_PROVISIONAL_FIXTURES_HANDLER = "requalify-provisional-fixtures@1"
+GOVERNED_DUPLICATE_DELETION_HANDLER = "governed-duplicate-deletion@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -445,6 +447,34 @@ HANDLERS = {
         " zero FAILED settlement items and evidence report saved.",
         "Inspect the recorded settlement report and failed prediction IDs, resolve"
         " the underlying cause, then retry the operation from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    REQUALIFY_PROVISIONAL_FIXTURES_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        ("python/football/src/football/product/fixture_requalification.py",),
+        1,
+        "All eligible provisional fixtures promoted to VERIFIED in bounded batches"
+        " and evidence report saved.",
+        "Inspect the recorded requalification report and database state, then retry"
+        " the operation from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    GOVERNED_DUPLICATE_DELETION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        ("python/football/src/football/product/fixture_deletion.py",),
+        1,
+        "Eligible DUPLICATE_RESOLVED copies physically deleted with backups,"
+        " tombstones, and PROVIDER_INTEGRITY_DELETION_V1 receipts; report saved.",
+        "Inspect the recorded deletion manifest and retention reasons, then retry"
+        " the operation from Admin.",
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",

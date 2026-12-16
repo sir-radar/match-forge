@@ -2552,3 +2552,51 @@ def test_resolution_recovery_operation_handlers_and_dependency_sequence() -> Non
     parsed[0]["depends_on"] = ["settle-resolution-external-predictions"]
     with pytest.raises(ValueError, match="Cyclic"):
         validate_graph(parsed)
+
+
+def test_requalify_provisional_fixtures_worker_completes_when_drained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from football.product import fixture_requalification
+
+    operation = ledger_operation(
+        id="requalify-fixtures",
+        handler=operations.REQUALIFY_PROVISIONAL_FIXTURES_HANDLER,
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    calls = iter([[uuid4(), uuid4()], []])
+    monkeypatch.setattr(
+        fixture_requalification,
+        "requalify_provisional_unlocked",
+        lambda *_args, **_kwargs: next(calls),
+    )
+    progress: dict[str, Any] = {}
+    assert worker.requalify_provisional_fixtures(operation, progress, state["running"]) is True
+    assert progress["status"] == "COMPLETED"
+    assert progress["promoted"] == 2
+    assert progress["batches"] == 2
+
+
+def test_governed_duplicate_deletion_worker_completes_and_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from football.product import fixture_deletion
+
+    operation = ledger_operation(
+        id="delete-duplicates",
+        handler=operations.GOVERNED_DUPLICATE_DELETION_HANDLER,
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(
+        fixture_deletion,
+        "run_cycle",
+        lambda *_args, **_kwargs: {"status": "COMPLETED", "deleted": 15, "rounds": [1]},
+    )
+    progress: dict[str, Any] = {}
+    assert worker.governed_duplicate_deletion(operation, progress, state["running"]) is True
+    assert progress["status"] == "COMPLETED"
+    assert progress["deleted"] == 15

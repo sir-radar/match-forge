@@ -1526,6 +1526,8 @@ class Worker:
             operations.API_FOOTBALL_VERIFY_HANDLER: self.verify_api_football_deployment,
             operations.RETRY_RECOVERABLE_MAPPINGS_HANDLER: self.retry_recoverable_mappings,
             operations.SETTLE_EXTERNAL_PREDICTIONS_HANDLER: self.settle_external_predictions,
+            operations.REQUALIFY_PROVISIONAL_FIXTURES_HANDLER: self.requalify_provisional_fixtures,
+            operations.GOVERNED_DUPLICATE_DELETION_HANDLER: self.governed_duplicate_deletion,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1679,6 +1681,111 @@ class Worker:
             progress,
             running,
             f"Settled external predictions after mapping recovery: {result.get('counts', {})}.",
+        )
+
+    def requalify_provisional_fixtures(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product.fixture_requalification import requalify_provisional_unlocked
+
+        key = operation["id"]
+        total_promoted = int(progress.get("promoted", 0))
+        batches = int(progress.get("batches", 0))
+        try:
+            with self.connect() as db:
+                while True:
+                    remaining = self.timeout - (time.monotonic() - self.started)
+                    if batches > 0 and remaining < 60:
+                        progress["promoted"] = total_promoted
+                        progress["batches"] = batches
+                        self.save(key, progress)
+                        return False
+                    promoted_ids = requalify_provisional_unlocked(db, limit=500, batch_size=50)
+                    db.commit()
+                    batches += 1
+                    total_promoted += len(promoted_ids)
+                    if not promoted_ids:
+                        break
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(
+                f"Provisional fixture requalification failed: {progress['error']}"
+            ) from error
+
+        report = {
+            "serving_sha": running.get("sha"),
+            "promoted": total_promoted,
+            "batches": batches,
+        }
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", report)
+        progress["report"] = report
+        progress["promoted"] = total_promoted
+        progress["batches"] = batches
+        progress["serving_sha"] = running.get("sha")
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Requalified {total_promoted} provisional fixtures in {batches} batches.",
+        )
+
+    def governed_duplicate_deletion(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product.fixture_deletion import run_cycle
+
+        key = operation["id"]
+        backup_root = self.directory / "deletion-backups" / key
+        backup_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        remaining = max(60, int(self.timeout - (time.monotonic() - self.started) - 120))
+        try:
+            with self.connect() as db:
+                result = run_cycle(
+                    db,
+                    backup_root,
+                    limit=500,
+                    rounds=5,
+                    budget=timedelta(seconds=remaining),
+                )
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(f"Governed duplicate deletion failed: {progress['error']}") from error
+
+        total_deleted = int(progress.get("deleted", 0)) + int(result.get("deleted", 0))
+        progress["deleted"] = total_deleted
+        report = {
+            "serving_sha": running.get("sha"),
+            "cycle": result,
+            "total_deleted": total_deleted,
+        }
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", report)
+        progress["report"] = report
+        progress["serving_sha"] = running.get("sha")
+        if result.get("status") == "FAILED":
+            self.save(key, progress)
+            raise Block("Governed duplicate deletion manifest FAILED; inspect deletion report.")
+        if result.get("status") == "ALREADY_RUNNING" or (
+            result.get("deleted", 0) > 0 and len(result.get("rounds") or []) >= 5
+        ):
+            self.save(key, progress)
+            return False
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Governed duplicate deletion completed: {total_deleted} duplicate fixtures deleted.",
         )
 
     def reconcile_global_fixtures(
