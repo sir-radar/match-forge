@@ -43,7 +43,7 @@ SELECT (SELECT count(*) FROM scoped)::int,
        (SELECT count(*) FROM scoped WHERE settlement_state IN ('WON','LOST'))::int,
        (SELECT count(*) FROM scoped WHERE settlement_state = 'VOID')::int,
        (SELECT count(*) FROM pending WHERE COALESCE(queued,false)
-           OR (fixture_finished AND blocker IN ('MATCH_NOT_FINISHED','NOT_EVALUATED')))::int,
+           OR (fixture_finished AND blocker IN ('MATCH_NOT_FINISHED','NOT_EVALUATED','NO_FIXTURE_MATCH','AWAITING_FIXTURE_REVIEW','RESULT_NOT_AVAILABLE','UNSUPPORTED_MARKET')))::int,
        (SELECT count(*) FROM pending)::int,
        COALESCE((SELECT jsonb_object_agg(blocker, n) FROM
            (SELECT blocker, count(*)::int AS n FROM pending GROUP BY blocker) counts), '{}'::jsonb)`

@@ -76,7 +76,8 @@ describe("PredictionsPage", () => {
         started = true;
         return Response.json({ ...run, status: "QUEUED", summary: {} }, { status: 202 });
       }
-      if (url.includes("/admin/sync-runs")) return Response.json({ runs: started ? [run] : [], coverage: null,
+      if (url.includes("/sync-runs/")) return Response.json(run);
+      if (url.includes("/sync-runs")) return Response.json({ runs: started ? [run] : [], coverage: null,
         provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" } });
       if (url.includes("/external-settlement/preview")) return Response.json({ total: 5, settled: 2, voided: 0, pending: 3, eligible: 1, blocked: {} });
       if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
@@ -98,10 +99,10 @@ describe("PredictionsPage", () => {
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
     fireEvent.click(submit);
-    expect(await panel.findByText(/1 newly settled · 1 unchanged · 1 corrected · 1 unresolved · 1 failed/)).toBeInTheDocument();
+    expect(await panel.findByText(/1 newly settled · 1 unchanged · 1 corrected · 1 unresolved · 1 failed/, {}, { timeout: 3000 })).toBeInTheDocument();
     const posts = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "POST");
     expect(posts).toHaveLength(1);
-    expect(String(posts[0][0])).toContain("/v1/admin/sync/settle-external-predictions");
+    expect(String(posts[0][0])).toBe("/admin/api/sync/settle-external-predictions");
     expect(posts[0][1]?.body).toBe(JSON.stringify({ source: "r2bet" }));
   });
 
@@ -621,11 +622,75 @@ describe("PredictionsPage", () => {
 
     render(<PredictionsPage initialDate="2026-09-28" />);
     const button = await screen.findByRole("button", { name: "Resolve Awaiting Fixture Reviews" });
+    expect(button.textContent).toBe("");
+    expect(button).toHaveAttribute("data-tooltip", "Resolve Awaiting Fixture Reviews");
+    expect(button).toHaveAttribute("title", "Resolve Awaiting Fixture Reviews");
     fireEvent.click(button);
 
     expect(
       await screen.findByText(/23 reviewed · 14 automatically matched · 4 duplicate groups resolved · 2 fixtures recovered · 3 still require review/),
     ).toBeInTheDocument();
+  });
+
+  it("attaches to an active settlement run on 409 conflict, polls until completion, and refreshes predictions", async () => {
+    let settled = false;
+    let pollCount = 0;
+    const activeRun = {
+      run_id: "00000000-0000-0000-0000-000000000099",
+      sync_type: "EXTERNAL_PREDICTION_SETTLEMENT",
+      status: "RUNNING",
+      requested_at: "2026-09-28T12:00:00Z",
+      started_at: "2026-09-28T12:00:01Z",
+      finished_at: null,
+      requested_date: null,
+      error_message: null,
+      log_path: null,
+      parameters: {},
+      summary: { current_phase: "Evaluating predictions" },
+    };
+    const finishedRun = {
+      ...activeRun,
+      status: "SUCCEEDED",
+      finished_at: "2026-09-28T12:00:05Z",
+      summary: { settlement: { examined: 2, total: 2, counts: { NEWLY_SETTLED: 2 } } },
+    };
+
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/admin/api/sync/settle-external-predictions") && init?.method === "POST") {
+        return Response.json({ error: "already running", active_run_id: activeRun.run_id }, { status: 409 });
+      }
+      if (url.endsWith(`/admin/api/sync-runs/${activeRun.run_id}`)) {
+        pollCount += 1;
+        if (pollCount >= 2) {
+          settled = true;
+          return Response.json(finishedRun);
+        }
+        return Response.json(activeRun);
+      }
+      if (url.includes("/admin/api/sync-runs")) {
+        return Response.json({ runs: [], coverage: null, provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" } });
+      }
+      if (url.includes("/admin/api/external-settlement/preview")) {
+        return Response.json({ total: 2, settled: settled ? 2 : 0, voided: 0, pending: settled ? 0 : 2, eligible: settled ? 0 : 2, blocked: {} });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([{ ...prediction, settlement_state: settled ? "WON" : "PENDING" }], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByRole("cell", { name: /PENDING/i })).toBeInTheDocument();
+
+    const disclosure = screen.getByText("Settle predictions").closest("details")!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+    const panel = within(await screen.findByRole("region", { name: "External prediction settlement" }));
+    const submit = panel.getByRole("button", { name: "Settle Predictions" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+
+    expect(await panel.findByText(/2 newly settled/, {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(await screen.findByRole("cell", { name: /WON/i })).toBeInTheDocument();
   });
 });
 
