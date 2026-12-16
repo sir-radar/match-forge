@@ -106,6 +106,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/external-predictions/overview", application.externalPredictionOverview)
 	mux.HandleFunc("GET /v1/external-predictions/soccervital", application.externalPredictionProvider("soccervital"))
 	mux.HandleFunc("GET /v1/external-predictions/predictz", application.externalPredictionProvider("predictz"))
+	mux.HandleFunc("GET /v1/external-predictions/statarea", application.externalPredictionProvider("statarea"))
 	mux.HandleFunc("GET /v1/external-predictions/eaglepredict", application.externalPredictionProvider("eaglepredict"))
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/external-predictions", application.fixtureExternalPredictions)
 	mux.HandleFunc("GET /v1/external-prediction-sources", application.externalPredictionSources)
