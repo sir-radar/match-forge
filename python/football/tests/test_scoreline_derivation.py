@@ -159,7 +159,7 @@ def test_derive_1_0_and_0_0_and_high_scoring_edge_cases() -> None:
     assert p10[("RESULT_1X2", "")] == "HOME_WIN"
     assert p10[("BTTS", "")] == "BTTS_NO"
     assert ("TOTAL_GOALS", "0_5") not in p10
-    for line in (l for l in TOTAL_LINES if l >= 1.5):
+    for line in (val for val in TOTAL_LINES if val >= 1.5):
         key = str(line).replace(".", "_")
         assert p10[("TOTAL_GOALS", key)] == f"TOTAL_UNDER_{key}"
     assert p10[("CLEAN_SHEET", "HOME")] == "HOME_YES"
