@@ -36,7 +36,16 @@
     "can_resume": false,
     "can_cancel": true,
     "can_retry": false,
-    "pause_effect": "Uploaded data is kept. Up to about 80 MB that was in transit is sent again when you resume."
+    "pause_effect": "Uploaded data is kept. Up to about 80 MB that was in transit is sent again when you resume.",
+    "destination": {
+      "kind": "DRIVE",
+      "repository_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "volume_uuid": "enrolled-volume-uuid",
+      "volume_name": "MatchForge Backup",
+      "mount_path": "/Volumes/MatchForge Backup",
+      "repository_path": "/Volumes/MatchForge Backup/MatchForgeBackup",
+      "storage": "EXTERNAL"
+    }
   },
   "latest": {
     "id": "10000000-0000-4000-8000-000000000001",
@@ -56,7 +65,16 @@
     "verified_at": "2026-12-10T01:52:00Z",
     "original_bytes": 71200000000,
     "added_bytes": 4100000000,
-    "can_retry": false
+    "can_retry": false,
+    "destination": {
+      "kind": "DRIVE",
+      "repository_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "volume_uuid": "enrolled-volume-uuid",
+      "volume_name": "MatchForge Backup",
+      "mount_path": "/Volumes/MatchForge Backup",
+      "repository_path": "/Volumes/MatchForge Backup/MatchForgeBackup",
+      "storage": "EXTERNAL"
+    }
   },
   "last_finished": {
     "id": "10000000-0000-4000-8000-000000000001",
@@ -76,7 +94,16 @@
     "verified_at": "2026-12-10T01:52:00Z",
     "original_bytes": 71200000000,
     "added_bytes": 4100000000,
-    "can_retry": false
+    "can_retry": false,
+    "destination": {
+      "kind": "DRIVE",
+      "repository_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "volume_uuid": "enrolled-volume-uuid",
+      "volume_name": "MatchForge Backup",
+      "mount_path": "/Volumes/MatchForge Backup",
+      "repository_path": "/Volumes/MatchForge Backup/MatchForgeBackup",
+      "storage": "EXTERNAL"
+    }
   },
   "stored": {
     "backups": 7,
@@ -141,7 +168,11 @@
     "configured": {
       "kind": "DRIVE",
       "repository_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "volume_uuid": "enrolled-volume-uuid"
+      "volume_uuid": "enrolled-volume-uuid",
+      "volume_name": "MatchForge Backup",
+      "mount_path": "/Volumes/MatchForge Backup",
+      "repository_path": "/Volumes/MatchForge Backup/MatchForgeBackup",
+      "storage": "EXTERNAL"
     },
     "check": {
       "state": "READY",

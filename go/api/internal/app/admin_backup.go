@@ -24,28 +24,37 @@ var backupRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-
 var backupSnapshotID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type BackupDrive struct {
-	VolumeUUID    string `json:"volume_uuid"`
-	Filesystem    string `json:"filesystem"`
-	Encrypted     bool   `json:"filesystem_encrypted"`
-	FreeBytes     int64  `json:"free_bytes"`
-	CapacityBytes int64  `json:"capacity_bytes"`
+	VolumeName     string `json:"volume_name,omitempty"`
+	MountPoint     string `json:"mount_point,omitempty"`
+	RepositoryPath string `json:"repository_path,omitempty"`
+	VolumeUUID     string `json:"volume_uuid"`
+	Filesystem     string `json:"filesystem"`
+	Encrypted      bool   `json:"filesystem_encrypted"`
+	Writable       bool   `json:"writable,omitempty"`
+	FreeBytes      int64  `json:"free_bytes"`
+	CapacityBytes  int64  `json:"capacity_bytes"`
+	Bus            string `json:"bus,omitempty"`
+	Storage        string `json:"storage,omitempty"`
+	Enrolled       bool   `json:"enrolled,omitempty"`
 }
 
 // BackupPreflight says whether a backup can start now and what it would contain. The
 // scope and digests are confirmed by the administrator and checked again by the worker.
 type BackupPreflight struct {
-	Scope                string       `json:"scope,omitempty"`
-	KnownUnavailable     *int         `json:"known_unavailable_dependencies"`
-	UnavailableSHA256    *string      `json:"unavailable_sha256"`
-	GovernedSHA256       *string      `json:"governed_sha256"`
-	ExcludedDependencies *int         `json:"excluded_dependencies"`
-	State                string       `json:"state"`
-	Message              string       `json:"message"`
-	Drive                *BackupDrive `json:"drive,omitempty"`
-	ReferencedFiles      int64        `json:"referenced_files"`
-	ReferencedBytes      int64        `json:"referenced_bytes"`
-	CaptureBytes         int64        `json:"capture_bytes"`
-	WorkingBytes         int64        `json:"working_bytes"`
+	Scope                string         `json:"scope,omitempty"`
+	KnownUnavailable     *int           `json:"known_unavailable_dependencies"`
+	UnavailableSHA256    *string        `json:"unavailable_sha256"`
+	GovernedSHA256       *string        `json:"governed_sha256"`
+	ExcludedDependencies *int           `json:"excluded_dependencies"`
+	State                string         `json:"state"`
+	Message              string         `json:"message"`
+	Destination          map[string]any `json:"destination,omitempty"`
+	Drive                *BackupDrive   `json:"drive,omitempty"`
+	DetectedDrives       []BackupDrive  `json:"detected_drives,omitempty"`
+	ReferencedFiles      int64          `json:"referenced_files"`
+	ReferencedBytes      int64          `json:"referenced_bytes"`
+	CaptureBytes         int64          `json:"capture_bytes"`
+	WorkingBytes         int64          `json:"working_bytes"`
 }
 
 func (preflight BackupPreflight) request(id string) backupRequest {

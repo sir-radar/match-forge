@@ -112,3 +112,48 @@ def test_application_cannot_claim_the_relocated_evidence_path(tmp_path: Path) ->
         archive.addfile(member, io.BytesIO(b"x"))
     with pytest.raises(ValueError, match="relocated evidence"):
         restore_application(tmp_path, tmp_path / "repository")
+
+
+def test_verify_capture_rejects_corrupted_dump_missing_file_and_incomplete_status(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from scripts.backup_recovery import verify_capture
+
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    for name, content in (
+        ("database.dump", b"pgdump"),
+        ("globals.sql", b"globals"),
+        ("application.tar", b"app"),
+        (
+            "recovery-files.json",
+            json.dumps({"status": "COMPLETE", "files": [], "failures": []}).encode(),
+        ),
+    ):
+        (capture / name).write_bytes(content)
+
+    checksums = {
+        name: hashlib.sha256((capture / name).read_bytes()).hexdigest()
+        for name in ("database.dump", "globals.sql", "application.tar", "recovery-files.json")
+    }
+    manifest = {"version": 1, "status": "CAPTURED", "checksums": checksums}
+    (capture / "recovery.json").write_text(json.dumps(manifest))
+    assert verify_capture(capture)["status"] == "CAPTURED"
+
+    # Tampered database.dump must fail checksum verification.
+    (capture / "database.dump").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="checksum verification failed"):
+        verify_capture(capture)
+
+    # Incomplete status must be rejected.
+    (capture / "recovery.json").write_text(json.dumps({**manifest, "status": "INCOMPLETE"}))
+    with pytest.raises(ValueError, match="incomplete or unsupported"):
+        verify_capture(capture)
+
+    # Missing required artifact must fail.
+    (capture / "recovery.json").write_text(json.dumps(manifest))
+    (capture / "database.dump").unlink()
+    with pytest.raises(FileNotFoundError):
+        verify_capture(capture)

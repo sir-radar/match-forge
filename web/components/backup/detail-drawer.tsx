@@ -7,7 +7,7 @@ import { RetryButton } from "@/components/backup/live-panel";
 import { Fact, Modal, Problem } from "@/components/backup/modal";
 import { ownerError } from "@/components/backup/settings-dialog";
 import { useRequest } from "@/components/backup/use-request";
-import { backupApi, backupScopeLabel, destinationLabel, eventLabel, formatBytes, formatDate, formatDuration, nextAction, retentionReasonLabel, stageLabel, type BackupAttempt, type BackupDetail } from "@/lib/backup";
+import { backupApi, backupScopeLabel, destinationLabel, destinationPath, eventLabel, formatBytes, formatDate, formatDuration, nextAction, retentionReasonLabel, stageLabel, type BackupAttempt, type BackupDetail } from "@/lib/backup";
 
 const heading = "font-semibold";
 const section = "grid gap-3 border-t border-mf-highest pt-4";
@@ -38,7 +38,9 @@ function Detail({ detail, onChange }: { detail: BackupDetail; onChange: (detail:
       <Fact label="Started">{formatDate(detail.started_at)}</Fact>
       <Fact label="Finished">{detail.finished_at ? formatDate(detail.finished_at) : "Not finished"}</Fact>
       <Fact label="Covers">{backupScopeLabel(detail.scope)}</Fact>
-      <Fact label="Destination">{destinationLabel(detail.destination)}</Fact>
+      <Fact label="Destination">{destinationLabel(detail.destination)}
+        {destinationPath(detail.destination) && <code className="mf-muted mt-0.5 block text-xs break-all">{destinationPath(detail.destination)}</code>}
+      </Fact>
       <Fact label="Backup ID"><code className="text-xs">{detail.id}</code></Fact>
       {detail.snapshot_id && <Fact label="Snapshot"><code className="text-xs">{detail.snapshot_id}</code></Fact>}
     </dl>
@@ -87,8 +89,13 @@ function Verification({ detail }: { detail: BackupDetail }) {
       <Fact label="Database part">{size("database_dump_bytes")}</Fact>
       <Fact label="Compression">Restic (Zstandard), deduplicated</Fact>
       <Fact label="PostgreSQL">{typeof facts.postgres_version === "string" ? facts.postgres_version.replace(/^PostgreSQL | \(.*| on .*/g, "") : "Not recorded"}</Fact>
+      {typeof facts.snapshot_lsn === "string" && <Fact label="Snapshot WAL LSN"><code className="text-xs">{facts.snapshot_lsn}</code></Fact>}
       {typeof facts.manifest_sha256 === "string" && <Fact label="Manifest SHA-256"><code className="text-xs">{facts.manifest_sha256}</code></Fact>}
     </dl>
+    {facts.stage_timings && typeof facts.stage_timings === "object" && <div className="text-xs">
+      <p className="mf-muted font-semibold">Stage timings</p>
+      <p className="mt-1">{Object.entries(facts.stage_timings as Record<string, number>).map(([k, v]) => `${k}: ${formatDuration(v)}`).join(" · ")}</p>
+    </div>}
   </section>;
 }
 

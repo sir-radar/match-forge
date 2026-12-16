@@ -14,7 +14,7 @@ from tests.integration.test_migration_20261205071015 import _fixture_observation
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261215213132"
+PREVIOUS = "20261215221421"
 VERSION = "20261216010403"
 
 

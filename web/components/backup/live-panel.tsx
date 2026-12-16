@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Fact, Modal, Problem } from "@/components/backup/modal";
 import { useRequest } from "@/components/backup/use-request";
 import type { StreamState } from "@/hooks/use-backup-stream";
-import { backupApi, formatBytes, formatDate, formatDuration, jobStatusLabel, nextAction, stageLabel, type BackupJob, type BackupRecord, type BackupView } from "@/lib/backup";
+import { backupApi, destinationLabel, destinationPath, formatBytes, formatDate, formatDuration, jobStatusLabel, nextAction, STAGES, stageLabel, type BackupJob, type BackupRecord, type BackupView } from "@/lib/backup";
 
 const panel = "grid gap-5 rounded-sm border border-mf-highest bg-mf-lowest p-6";
 
@@ -53,6 +53,7 @@ function ActiveBackup({ job, stream, generatedAt, onOpen }: { job: BackupJob; st
         className="mt-2 h-2.5 overflow-hidden rounded-sm border border-transparent bg-mf-highest">
         <div className={`h-full transition-[width] duration-700 motion-reduce:transition-none ${job.state === "PAUSED" ? "bg-mf-outline" : "bg-mf-primary"}`} style={{ width: `${value}%` }} />
       </div>
+      <StageStepper current={job.stage} />
     </div>
     <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">
       <Fact label="Processed in this step">{job.bytes_total === null ? "Not measured" : `${formatBytes(job.bytes_processed ?? 0)} of ${formatBytes(job.bytes_total)}`}</Fact>
@@ -63,8 +64,24 @@ function ActiveBackup({ job, stream, generatedAt, onOpen }: { job: BackupJob; st
       <Fact label="Elapsed">{formatDuration(((job.paused_at ? Date.parse(job.paused_at) : now) - Date.parse(started)) / 1000)}</Fact>
       <Fact label="Last update">{lastUpdate(job, now)}</Fact>
       <Fact label="Attempt">{job.attempts || "Not started"} · <button type="button" className="underline" onClick={() => onOpen(job.id)}>Activity and log</button></Fact>
+      {job.destination && <Fact label="Destination">{destinationLabel(job.destination)}
+        {destinationPath(job.destination) && <code className="mf-muted mt-0.5 block text-xs break-all">{destinationPath(job.destination)}</code>}
+      </Fact>}
     </dl>
   </section>;
+}
+
+function StageStepper({ current }: { current: BackupJob["stage"] }) {
+  const activeIndex = STAGES.indexOf(current);
+  return <ol aria-label="Backup stages" className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
+    {STAGES.map((stage, index) => {
+      const done = index < activeIndex;
+      const active = index === activeIndex;
+      return <li key={stage} className={`rounded-sm border px-2 py-1 ${active ? "border-mf-primary font-semibold" : done ? "border-mf-highest mf-muted" : "border-mf-highest/50 mf-muted"}`}>
+        {done ? "✓ " : active ? "● " : ""}{stageLabel(stage)}
+      </li>;
+    })}
+  </ol>;
 }
 
 function lastUpdate(job: BackupJob, now: number): string {
@@ -120,6 +137,12 @@ function IdlePanel({ view, onOpen }: { view: BackupView; onOpen: (id: string) =>
       <div className="max-w-2xl">
         <h2 id="live-backup" className="text-xl font-semibold"><span role="status">{title}</span></h2>
         <p className="mf-muted mt-1 text-sm">{last ? lastOutcome(last) : "Progress appears here while a backup runs."}</p>
+        {last?.state === "COMPLETED" && (last.destination ?? view.destination.configured) && (
+          <p className="mf-muted mt-1 text-xs">
+            Stored on {destinationLabel(last.destination ?? view.destination.configured)}
+            {destinationPath(last.destination ?? view.destination.configured) && <> at <code className="break-all">{destinationPath(last.destination ?? view.destination.configured)}</code></>}
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
         {last && <button type="button" className="mf-button" onClick={() => onOpen(last.id)}>View details</button>}
