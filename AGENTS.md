@@ -25,6 +25,16 @@ Do not invent requirements, assumptions, provider behavior, schemas, thresholds,
 
 Never claim work is complete without evidence from the final repository state.
 
+## Agent startup, testing and release handoff
+
+Before implementation, run `make agent-status`, create a task worktree detached from the correct base, create its task branch, then run `make agent-start TASK="<task>" SCOPE=single|multi` inside that worktree. Follow its printed mode. Never edit the primary checkout. See [the agent workflow index](docs/agents/README.md) and [Git delivery](docs/git-delivery.md).
+
+Use `make local-ci` with no arguments as the default change-aware PR verification. Read [the testing guide](docs/testing.md) and [CI selection](docs/ci.md) first; do not replace an applicable focused Make workflow with an improvised test command. Use `make local-ci-targeted` and `make agent-merge-targeted PR=<n>` only when the classifier says the change is eligible.
+
+A linked task worktree uses the existing shared `mf-dev` PostgreSQL and Redis services, with a separate database and Redis namespace for that worktree. `make agent-start` provisions them through `make up`; check `make dev-services-status` before troubleshooting. `TEST_DATABASE_URL` is supplied inside the integration harness, so its absence from the interactive shell does not mean PostgreSQL is unavailable. Do not start a second development database or container.
+
+Every normal PR adds one uniquely named declaration at `infrastructure/release/operations/<id>.json`, including documentation-only PRs. A mother PR or sync carries one declaration for each merged change. Use the existing `NONE` classification when no post-deployment operation is needed. Validate each declaration with the existing schema and release checks; do not invent a generic `operation.json` or a no-op mechanism.
+
 ---
 
 ## 1. Sources of Truth

@@ -81,7 +81,7 @@ Current facts live in [`docs/project-status.json`](docs/project-status.json) (ch
 7. Evaluation is chronological. Simple baselines stay the benchmark, and complexity must earn its place.
 8. Phase gates are real gates. Research acceptance, promotion and production enablement are separate approvals.
 
-The full rule set is in [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md).
+The shared agent instructions are in [AGENTS.md](AGENTS.md), with an [agent workflow index](docs/agents/README.md). See [docs/architecture.md](docs/architecture.md) for the system boundaries.
 
 ## Architecture
 

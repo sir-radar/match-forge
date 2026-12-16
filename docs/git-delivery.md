@@ -220,10 +220,19 @@ chore/<short-name>
 
 ## Release declaration
 
-Add a unique [post-deployment operation declaration](operations/rollback-policy.md#post-deployment-operations)
-for each PR. Add a `NONE` declaration when there is no follow-up operation.
-Keep merged declarations immutable and put an operation's stable ID in its first
-declaration.
+Every ordinary PR adds one unique file at `infrastructure/release/operations/<id>.json`,
+even when no post-deployment work is needed. Mother PRs and syncs carry one
+declaration per merged change. Use the schema at
+[`infrastructure/release/post-deployment-manifest.schema.json`](../infrastructure/release/post-deployment-manifest.schema.json).
+For no follow-up, the declaration is `{"version":1,"classification":"NONE","operations":[]}`.
+For required work, use a registered handler and the contract in
+[post-deployment operations](operations/rollback-policy.md#post-deployment-operations).
+The filename is the stable operation ID; there is no fixed `operation.json` file or generator. Create the declaration from the schema; use the exact `NONE` object above when no follow-up is needed.
+
+Validate the exact committed base and head with
+`python3 -m scripts.release_operations <base> <head>`. `make local-ci` runs the
+release declaration checks for the PR delta, and CI and the release agent block a
+missing, invalid or changed declaration. Keep merged declarations immutable.
 
 ## Before every commit
 

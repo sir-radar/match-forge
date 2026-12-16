@@ -6,6 +6,29 @@ Tests must prove required behavior, failure handling, invariants, and compatibil
 
 Tests do not create requirements for otherwise unnecessary production code.
 
+## Preferred agent verification commands
+
+Before testing, inspect this guide and the [CI change selector](ci.md). Run commands from the task worktree. For a pull request, `make local-ci` with no arguments is the default: it integrates the current `origin/main`, selects affected jobs and tests, and records signed evidence for the exact change.
+
+| Work type | Preferred command | What it verifies |
+| --- | --- | --- |
+| Python changes | `make local-ci`; `make test-coverage` for the full Python unit suite | The selector runs the affected Python tests and required downstream checks. The full target runs all non-integration Python tests and coverage. |
+| Go API changes | `make local-ci`; `make test-go` for the full Go suite | The selector runs affected Go packages and PostgreSQL-backed checks where required. The full target runs `go test ./...`. |
+| Web changes | `make local-ci`; use `make web-test`, `make web-lint`, or `make web-build` while iterating | The selector runs the affected frontend, browser, and downstream checks. The direct targets run the named web test, lint/type, or build command. |
+| Rust changes | `make local-ci`; `make test-rust` for the full Rust suite | The selector runs applicable Rust checks; the full target runs all workspace tests. |
+| Database or migration changes | `make local-ci` and `make migration-safety-check` before opening the PR | The selector runs affected PostgreSQL integration shards and migration checks. The migration safety target checks the exact SQL release risk. |
+| Cross-subsystem changes | `make local-ci` | The selector unions affected subsystems and includes applicable integration tests. |
+| Targeted merge pathway | `make local-ci-targeted`, then `make agent-merge-targeted PR=<n>` only when eligible | The first command records targeted evidence. The second checks that exact signed evidence and the release handoff; it does not run tests. Ineligible changes must use `make local-ci`. |
+| Full CI | `make local-ci-full` | Runs the complete CI plan without change-based exclusions or cross-run reuse. |
+
+`make integration` runs the integration harness across all integration tests when the checkout has its required local environment configuration. For a fresh task worktree and PR evidence, use `make local-ci`; it creates an isolated verification environment and selects affected PostgreSQL shards without relying on an interactive-shell `TEST_DATABASE_URL`. Use `make local-ci-full` for the complete regression path. `make check` runs its declared local build, lint, unit, and web quality checks; PR verification still uses signed `make local-ci` evidence.
+
+### PostgreSQL integration environment
+
+`make agent-start` provisions each linked task worktree on the existing shared `mf-dev` PostgreSQL and Redis services. Each worktree gets its own development database and Redis namespace. Check them with `make dev-services-status`; run `make up` if task startup reported a provisioning failure. The generated connection settings stay in the worktree's Git directory and are loaded by the repository scripts.
+
+PR verification runs in its own isolated CI checkout and creates run-owned disposable test databases. The harness sets `TEST_DATABASE_URL` inside the integration process, verifies database identity, and cleans up its databases. The variable is not expected to exist in an agent's interactive shell. Use `make local-ci` for a fresh task worktree; `make integration` is the full harness for a checkout with its required local environment configuration. Do not run an integration file directly with a guessed URL, create another PostgreSQL container, or use a worktree development database as a test target.
+
 ## TDD
 
 Use red-green-refactor for changed behavior where practical.
@@ -159,10 +182,14 @@ Use for:
 
 #### Database isolation
 
-Integration tests run only through `make integration` (`scripts/storage-integration.sh`
-and `scripts/integration.sh`). Between 29 August and 5 September 2026 test runs
-committed 158 synthetic registrations into the operating database: nothing stopped a
-run whose `TEST_DATABASE_URL` or `DATABASE_URL` named it. See
+PR-focused PostgreSQL checks run through `make local-ci`, which invokes
+`make integration-check` with the selected shard and test list in an isolated CI
+checkout. `make integration` is the direct full-suite wrapper and builds its
+prerequisites first. Both use `scripts/storage-integration.sh` and
+`scripts/integration.sh`; do not call those scripts or database tests directly.
+Between 29 August and 5 September 2026 test runs committed 158 synthetic
+registrations into the operating database: nothing stopped a run whose
+`TEST_DATABASE_URL` or `DATABASE_URL` named it. See
 [recovery-scope dispositions](recovery.md#recovery-scope-dispositions).
 
 `tests/integration/database_isolation.py` now enforces isolation by identity, not name:
