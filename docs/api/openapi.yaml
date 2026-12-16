@@ -2465,6 +2465,14 @@ components:
       type: object
       required: [competitions]
       properties: { competitions: { type: array, items: { $ref: '#/components/schemas/Competition' } } }
+    TeamStanding:
+      type: object
+      required: [position, label, scope]
+      properties:
+        position: { type: integer, minimum: 1 }
+        label: { type: string }
+        scope: { type: string, enum: [LEAGUE, LEAGUE_PHASE, GROUP] }
+        group: { type: string }
     Team:
       type: object
       required: [id, name, crest_url]
@@ -2472,6 +2480,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         crest_url: { type: [string, 'null'], format: uri }
+        standing: { $ref: '#/components/schemas/TeamStanding' }
     ForecastSummary:
       type: object
       required: [id, expected_home_goals, expected_away_goals, probabilities]

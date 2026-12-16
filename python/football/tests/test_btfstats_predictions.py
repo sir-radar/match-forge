@@ -436,7 +436,6 @@ def test_parse_btfstats_missing_and_malformed_scenario_fields() -> None:
 
 def test_parse_btfstats_tips_and_scenario_avoid_cs_conflict() -> None:
     day = date(2026, 12, 16)
-    url = btfstats_page_url(day, day)
     payload = _scenario_payload(
         fixtures=[
             {
@@ -499,9 +498,7 @@ def test_btfstats_error_states_and_historical_date() -> None:
     def _timeout(_url: str) -> str:
         raise TimeoutError("timed out")
 
-    (timeout_col,) = collect_sources(
-        day, requested_source="btfstats", today=day, fetcher=_timeout
-    )
+    (timeout_col,) = collect_sources(day, requested_source="btfstats", today=day, fetcher=_timeout)
     assert timeout_col.status == "TRANSPORT_FAILED"
     assert timeout_col.operational_error is True
 

@@ -21,10 +21,18 @@ export type Competition = {
   sources: Record<string, string[]>;
 };
 
-type Team = {
+export type TeamStanding = {
+  position: number;
+  label: string;
+  scope: "LEAGUE" | "LEAGUE_PHASE" | "GROUP";
+  group?: string;
+};
+
+export type Team = {
   id: string;
   name: string;
   crest_url: string | null;
+  standing?: TeamStanding | null;
 };
 
 type ForecastSummary = {
@@ -2443,9 +2451,32 @@ function parseLiveSource(value: unknown): LiveSource {
   return { source_updated_at: item.source_updated_at === undefined ? null : nullableTimestamp(item.source_updated_at, "source_updated_at"), ordering_basis: ordering, freshness: parseFreshness(item.freshness), provider: text(item.provider, "provider"), provider_match_id: text(item.provider_match_id, "provider_match_id"), observed_at: timestamp(item.observed_at, "observed_at"), last_fetched_at: timestamp(item.last_fetched_at, "last_fetched_at"), stale: boolean(item.stale, "stale") };
 }
 
+const standingScopes = ["LEAGUE", "LEAGUE_PHASE", "GROUP"] as const;
+
+function parseTeamStanding(value: unknown): TeamStanding {
+  const item = object(value, "standing");
+  const position = numeric(item.position, "position");
+  if (!Number.isInteger(position) || position <= 0) {
+    throw new Error("standing position must be a positive integer");
+  }
+  const standing: TeamStanding = {
+    position,
+    label: text(item.label, "label"),
+    scope: oneOf(item.scope, "scope", standingScopes),
+  };
+  if (item.group !== undefined && item.group !== null && item.group !== "") {
+    standing.group = text(item.group, "group");
+  }
+  return standing;
+}
+
 function parseTeam(value: unknown): Team {
   const item = object(value, "team");
-  return { id: text(item.id, "id"), name: text(item.name, "name"), crest_url: nullableText(item.crest_url, "crest_url") };
+  const team: Team = { id: text(item.id, "id"), name: text(item.name, "name"), crest_url: nullableText(item.crest_url, "crest_url") };
+  if (item.standing !== undefined && item.standing !== null) {
+    team.standing = parseTeamStanding(item.standing);
+  }
+  return team;
 }
 
 function parseForecastSummary(value: unknown): ForecastSummary {

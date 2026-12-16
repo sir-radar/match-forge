@@ -184,4 +184,27 @@ describe("API contract boundary", () => {
     expect(parsePredictionPage({ predictions: [], pagination, consensus: [{ ...consensus, count: 2, total: 3, conflicting_sources: 2 }] }).consensus[0].conflicting_sources).toBe(2);
   });
 
+  it("parses optional team standing metadata and rejects invalid positions or scopes", () => {
+    const valid = {
+      ...fixture,
+      home: { id: "h", name: "Arsenal", crest_url: null, standing: { position: 2, label: "2nd in league standings", scope: "LEAGUE" } },
+      away: { id: "a", name: "Inter", crest_url: null, standing: { position: 1, label: "1st in Group A standings", scope: "GROUP", group: "Group A" } },
+    };
+    const parsed = parseFixtureGroups({ groups: [{ competition, fixtures: [valid] }] })[0].fixtures[0];
+    expect(parsed.home.standing).toEqual({ position: 2, label: "2nd in league standings", scope: "LEAGUE" });
+    expect(parsed.away.standing).toEqual({ position: 1, label: "1st in Group A standings", scope: "GROUP", group: "Group A" });
+
+    expect(() =>
+      parseFixtureGroups({
+        groups: [{ competition, fixtures: [{ ...fixture, home: { id: "h", name: "A", crest_url: null, standing: { position: 0, label: "0th", scope: "LEAGUE" } } }] }],
+      }),
+    ).toThrow(/position/);
+
+    expect(() =>
+      parseFixtureGroups({
+        groups: [{ competition, fixtures: [{ ...fixture, home: { id: "h", name: "A", crest_url: null, standing: { position: 1, label: "1st", scope: "KNOCKOUT" } } }] }],
+      }),
+    ).toThrow(/scope/);
+  });
+
 });

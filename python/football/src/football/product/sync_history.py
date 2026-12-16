@@ -188,6 +188,7 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                     competition_id,
                     snapshot,
                     fallback_standings.fetched_at,
+                    season_label=str(season),
                 )
             else:
                 standings = self._calculate_standings(competition_id, season, history_observed_at)

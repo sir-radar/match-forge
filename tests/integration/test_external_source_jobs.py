@@ -592,11 +592,10 @@ def test_btfstats_scenario_persistence_survives_incomplete_fetch_and_merge(
     from datetime import UTC, datetime
     from uuid import uuid4
 
-    from psycopg.types.json import Jsonb
-
     from football.product.external_prediction_providers import btfstats_page_url, parse_btfstats
     from football.product.external_prediction_recovery import refresh_prediction_binding
     from football.product.external_predictions import retain_predictions
+    from psycopg.types.json import Jsonb
 
     target_day = date(2026, 12, 16)
     observed_at = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
@@ -683,7 +682,7 @@ def test_btfstats_scenario_persistence_survives_incomplete_fetch_and_merge(
         assert match_status == "UNMATCHED"
         assert metadata["avg_goals"]["home_last5"] == 2.2
 
-        # Verified mapping + DUPLICATE_RESOLVED fixture merge keeps prediction bound to representative.
+        # Verified mapping + DUPLICATE_RESOLVED merge keeps prediction bound to representative.
         comp_id = conn.execute(
             "INSERT INTO football.competitions DEFAULT VALUES RETURNING id"
         ).fetchone()[0]
@@ -724,7 +723,8 @@ def test_btfstats_scenario_persistence_survives_incomplete_fetch_and_merge(
             """INSERT INTO football.product_fixtures
                (fixture_id, competition_id, home_team_id, away_team_id,
                 kickoff_at, status, forecast_availability, identity_status, updated_at)
-               VALUES (%s, %s, %s, %s, %s, 'SCHEDULED', 'FORECAST_AVAILABLE', 'VERIFIED', clock_timestamp())""",
+               VALUES (%s, %s, %s, %s, %s, 'SCHEDULED', 'FORECAST_AVAILABLE',
+                       'VERIFIED', clock_timestamp())""",
             (member_fixture, comp_id, home_id, away_id, kickoff),
         )
         rep_fixture = conn.execute(
@@ -735,7 +735,8 @@ def test_btfstats_scenario_persistence_survives_incomplete_fetch_and_merge(
             """INSERT INTO football.product_fixtures
                (fixture_id, competition_id, home_team_id, away_team_id,
                 kickoff_at, status, forecast_availability, identity_status, updated_at)
-               VALUES (%s, %s, %s, %s, %s, 'SCHEDULED', 'FORECAST_AVAILABLE', 'VERIFIED', clock_timestamp())""",
+               VALUES (%s, %s, %s, %s, %s, 'SCHEDULED', 'FORECAST_AVAILABLE',
+                       'VERIFIED', clock_timestamp())""",
             (rep_fixture, comp_id, home_id, away_id, kickoff),
         )
         provider_id = conn.execute(

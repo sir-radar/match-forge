@@ -268,9 +268,12 @@ class HistorySyncWorker(ProductSync):
         competition_id: UUID,
         snapshot_id: UUID,
         observed_at: datetime,
+        season_label: str = "",
     ) -> int:
         with self._database_step():
-            return super()._store_fallback_standings(rows, competition_id, snapshot_id, observed_at)
+            return super()._store_fallback_standings(
+                rows, competition_id, snapshot_id, observed_at, season_label=season_label
+            )
 
     def _calculate_standings(self, competition_id: UUID, season: int, observed_at: datetime) -> int:
         with self._database_step():

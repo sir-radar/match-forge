@@ -52,7 +52,7 @@ export function CaseReview({ caseKey, detail, go, recorded, onApplied }: {
       <button type="button" className="mf-button" disabled={pending} onClick={() => start(() => router.refresh())}>{pending ? "Rechecking…" : "Recheck evidence"}</button>
       <button type="button" className="mf-button" onClick={() => go({ tab: "history", key: caseKey, q: "", status: "", provider: "", kind: "", page: 1, open: "" })}>Show history for this case</button>
     </div>
-    <details><summary>Technical details</summary><pre className="resolution-json">{JSON.stringify(detail.data, null, 2)}</pre></details>
+    <details><summary className="mf-muted text-sm">Technical details &amp; raw evidence</summary><pre className="resolution-json">{JSON.stringify(detail.data, null, 2)}</pre></details>
   </article>;
 }
 

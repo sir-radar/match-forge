@@ -51,7 +51,20 @@ class FootballDataOrgClient:
         tables: list[Mapping[str, Any]] = []
         for standing in response.rows:
             if standing.get("type") == "TOTAL":
-                tables.extend(cast(list[Mapping[str, Any]], standing.get("table", [])))
+                stage = standing.get("stage")
+                group = standing.get("group")
+                has_stage = isinstance(stage, str) and bool(stage.strip())
+                has_group = isinstance(group, str) and bool(group.strip())
+                for entry in cast(list[Mapping[str, Any]], standing.get("table", [])):
+                    if has_stage or has_group:
+                        row = dict(entry)
+                        if has_stage:
+                            row["_standing_stage"] = stage
+                        if has_group:
+                            row["_standing_group"] = group
+                        tables.append(row)
+                    else:
+                        tables.append(entry)
         return FootballDataResponse(response.path, response.fetched_at, response.raw, tuple(tables))
 
     def fixtures_for_date(
