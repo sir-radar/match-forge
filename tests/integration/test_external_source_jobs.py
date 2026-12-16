@@ -304,7 +304,24 @@ def test_eaglepredict_and_statarea_persist_through_retain_predictions(source_dat
         json.dumps({"data": {"selectedDate": "2026-12-16", "timezone": "Africa/Lagos"}}),
         quote=True,
     )
-    eagle_html = f"""<!doctype html><html><body>
+    ld_json = json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": [
+                {
+                    "@type": "SportsEvent",
+                    "startDate": "2026-12-16T18:30:00.000000Z",
+                    "location": {"@type": "Place", "name": "Premier League"},
+                    "homeTeam": {"@type": "SportsTeam", "name": "Arsenal"},
+                    "awayTeam": {"@type": "SportsTeam", "name": "Chelsea"},
+                }
+            ],
+        }
+    )
+    eagle_html = f"""<!doctype html><html>
+      <head><script type="application/ld+json">{ld_json}</script></head>
+      <body>
       <div wire:snapshot="{snapshot}">
         <div><a href="https://eaglepredict.com/predictions/league/england-premier-league/">
           Premier League</a></div>
