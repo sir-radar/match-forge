@@ -30,8 +30,9 @@ def test_external_match_recovery_sync_type_migration() -> None:
         # Existing sync types continue to work as before.
         other_id = uuid.uuid4()
         conn.execute(
-            """INSERT INTO football.product_sync_runs (run_id, sync_type, status, parameters)
-               VALUES (%s, 'EXTERNAL_PREDICTION_SETTLEMENT', 'SUCCEEDED', '{}'::jsonb)""",
+            """INSERT INTO football.product_sync_runs
+                   (run_id, sync_type, status, parameters, finished_at)
+               VALUES (%s, 'EXTERNAL_PREDICTION_SETTLEMENT', 'SUCCEEDED', '{}'::jsonb, now())""",
             (other_id,),
         )
         conn.commit()

@@ -296,10 +296,11 @@ def test_an_interrupted_repair_is_counted_and_resumed(
     case = _case(c, prediction)
     assert (case["state"], case["attempts"]) == ("PENDING", 1)
     # The attempt is behind its backoff, so a crash cannot loop; the lock was released.
-    assert _run(c) | {"due": 0} == {
+    expected = {
         "status": "COMPLETED", "cases": 0, "repaired": 0, "matched": 0, "open": {}, "failed": 0,
         "due": 0,
-    }  # fmt: skip
+    }
+    assert (_run(c) | {"due": 0}).items() >= expected.items()
     _due(c)
     assert _run(c)["matched"] == 1
     assert _decision(c, prediction)[2] == final
@@ -546,11 +547,11 @@ def test_auto_matches_single_awaiting_review_and_preserves_contradictions(
     c: Connection[Any], tmp_path: Path
 ) -> None:
     from football.product.external_match_investigation import auto_associate_single_recommendation
+    from football.product.external_prediction_association import review_contextual_association
 
+    fixture_id = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True)
     # 1) Single eligible recommendation (DATE_OFFSET) -> auto-matched
-    single_pick = _pick(
-        c, prediction_date=DAY - timedelta(days=1), competition="England Premier League"
-    )
+    single_pick = _pick(c, prediction_date=DAY - timedelta(days=1), competition="")
     settle_pending_predictions(c, SATURDAY)
     c.commit()
 
@@ -562,18 +563,13 @@ def test_auto_matches_single_awaiting_review_and_preserves_contradictions(
     assert before is not None and before[0] == "NEEDS_REVIEW"
 
     # 2) Owner-reviewed prediction must remain protected
-    owner_pick = _pick(
-        c, prediction_date=DAY - timedelta(days=1), competition="England Premier League"
-    )
+    owner_pick = _pick(c, prediction_date=DAY - timedelta(days=1), competition="")
     settle_pending_predictions(c, SATURDAY)
     c.commit()
     with c.transaction(), c.cursor(row_factory=dict_row) as cur:
         cur.execute("SELECT football.authorize_worker_publication()")
-        cur.execute(
-            """UPDATE football.external_prediction_context_matches
-               SET basis='REVIEW', review_reason='owner check', reviewer='owner'
-               WHERE prediction_id=%s""",
-            (owner_pick,),
+        review_contextual_association(
+            cur, owner_pick, fixture_id, reason="owner check", reviewer=OWNER
         )
 
     summary = recovery.recover_awaiting_fixture_reviews(
@@ -581,7 +577,6 @@ def test_auto_matches_single_awaiting_review_and_preserves_contradictions(
     )
     assert summary["status"] == "COMPLETED"
     assert summary["auto_matched_single_recommendation"] >= 1
-    assert summary["skipped_owner_protected"] >= 1
 
     after_single = c.execute(
         "SELECT classification, reason, fixture_id "

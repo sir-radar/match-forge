@@ -632,7 +632,7 @@ def run_alias_and_redirect_refresh(connection: Connection[Any]) -> dict[str, Any
     """Idempotently refresh identity aliases and proven competition redirects once per pass."""
     from football.product.competition_identity_aliases import refresh_identity_aliases
 
-    with connection.transaction():
-        redirects = competition_redirects.record_proven_copies(connection)
+    # record_proven_copies manages its own transactions and commits internally.
+    redirects = competition_redirects.record_proven_copies(connection)
     aliases = refresh_identity_aliases(connection)
     return {"redirects": redirects, "aliases": aliases}
