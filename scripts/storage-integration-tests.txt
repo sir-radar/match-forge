@@ -254,6 +254,7 @@ storage tests/integration/test_migration_20261214133838.py
 storage tests/integration/test_migration_20261215103900.py
 storage tests/integration/test_migration_20261215121031.py
 storage tests/integration/test_migration_20261215213132.py
+storage tests/integration/test_migration_20261216134128.py
 storage tests/integration/test_migration_20261215221421.py
 storage tests/integration/test_migration_20261216010403.py
 storage tests/integration/test_migration_20261216064520.py

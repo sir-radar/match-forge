@@ -100,6 +100,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/intelligence", application.competitionIntelligence)
 	mux.HandleFunc("GET /v1/performance", application.listPerformance)
 	mux.HandleFunc("GET /v1/performance/intelligence", application.leagueIntelligence)
+	mux.HandleFunc("GET /v1/club-strength", application.clubStrengthRankings)
 	mux.HandleFunc("GET /v1/external-predictions", application.externalPredictions)
 	mux.HandleFunc("GET /v1/external-predictions/archive", application.externalPredictionArchive)
 	mux.HandleFunc("GET /v1/external-predictions/overview", application.externalPredictionOverview)
