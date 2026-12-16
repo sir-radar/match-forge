@@ -241,3 +241,290 @@ def test_parse_btfstats_clears_provider_code_when_fixture_id_missing_or_blank(
     assert rows[0].selection == "AWAY_WIN"
     assert rows[0].source_odds == pytest.approx(3.2)
     assert rows[0].source_bookmaker == "bet365"
+
+
+def _scenario_payload(
+    *,
+    payload_date: str = "2026-12-16",
+    fixtures: list[dict[str, object]],
+) -> str:
+    return json.dumps({"date": payload_date, "timezone": "UTC", "fixtures": fixtures})
+
+
+def test_parse_btfstats_scenario_and_avg_goals_without_tips() -> None:
+    day = date(2026, 12, 16)
+    url = btfstats_page_url(day, day)
+    payload = _scenario_payload(
+        fixtures=[
+            {
+                "id": 2932032,
+                "ts": 1797433200,
+                "country": "Egypt",
+                "league": "Premier League",
+                "lid": 235,
+                "home": "Al Mokawloon Al Arab",
+                "away": "Modern Sport Fc",
+                "hid": 109346,
+                "aid": 100300,
+                "status": "FIN",
+                "score": "1-3",
+                "ht": "1-0",
+                "g5": [2.2, 2.2, 3, 2.2],
+                "little": False,
+                "card": {
+                    "xh": 1.19,
+                    "xa": 1,
+                    "p1": 40,
+                    "px": 29,
+                    "p2": 31,
+                    "o15": 64,
+                    "o25": 37,
+                    "o35": 18,
+                    "bts": 44,
+                    "sc": [1, 0],
+                    "scp": 13,
+                    "rule": "few",
+                },
+                "cardv": {
+                    "xh": 1.35,
+                    "xa": 1.25,
+                    "sc": [1, 1],
+                    "scp": 13,
+                    "rule": "close",
+                },
+                "tips": [],
+            },
+            {
+                "id": 3001001,
+                "ts": 1797436800,
+                "country": "Serbia",
+                "league": "Prva Liga",
+                "home": "Loznica",
+                "away": "Fk Metalac",
+                "g5": [2.4, 2.3],
+                "little": True,
+                "card": {"xh": 1.27, "xa": 1.01, "sc": [1, 0], "scp": 12, "rule": "few"},
+                "tips": [],
+            },
+        ]
+    )
+
+    rejected: Counter[str] = Counter()
+    rows = parse_btfstats(payload, day, url, rejected)
+    assert not rejected
+    assert len(rows) == 1
+
+    scenario = rows[0]
+    assert scenario.market == "CORRECT_SCORE"
+    assert scenario.selection == "SCORE_1_0"
+    assert scenario.original_selection == "Scenario 1-0"
+    assert scenario.provider_code == "btfstats"
+    assert scenario.provider_fixture_id == "2932032"
+    assert scenario.kickoff_at == datetime.fromtimestamp(1797433200, tz=UTC)
+    assert scenario.source_odds is None
+    assert scenario.provider_metadata == {
+        "prediction_kind": "scenario",
+        "scenario_score": "1-0",
+        "scenario_prob_pct": 13.0,
+        "scenario_rule": "few",
+        "expected_goals": {"home": 1.19, "away": 1.0},
+        "avg_goals": {
+            "home_last5": 2.2,
+            "away_last5": 2.2,
+            "home_venue_last5": 3.0,
+            "away_venue_last5": 2.2,
+        },
+        "card_probabilities": {
+            "home_win_pct": 40.0,
+            "draw_pct": 29.0,
+            "away_win_pct": 31.0,
+            "over_1_5_pct": 64.0,
+            "over_2_5_pct": 37.0,
+            "over_3_5_pct": 18.0,
+            "btts_pct": 44.0,
+        },
+        "venue_scenario": {
+            "score": "1-1",
+            "prob_pct": 13.0,
+            "rule": "close",
+            "expected_goals": {"home": 1.35, "away": 1.25},
+        },
+        "provider_league_id": 235,
+        "provider_home_id": 109346,
+        "provider_away_id": 100300,
+    }
+
+
+@pytest.mark.parametrize(
+    ("raw_sc", "expected_selection"),
+    [
+        ([2, 0], "SCORE_2_0"),
+        ("2-1", "SCORE_2_1"),
+        ("1–1", "SCORE_1_1"),
+        ("0:0", "SCORE_0_0"),
+        ({"home": 3, "away": 1}, "SCORE_3_1"),
+    ],
+)
+def test_parse_btfstats_scenario_formats(raw_sc: object, expected_selection: str) -> None:
+    day = date(2026, 12, 16)
+    url = btfstats_page_url(day, day)
+    payload = _scenario_payload(
+        fixtures=[
+            {
+                "id": 101,
+                "ts": 1797433200,
+                "country": "Poland",
+                "league": "Ekstraklasa",
+                "home": "Jagiellonia Bialystok",
+                "away": "Pogon Szczecin",
+                "card": {"sc": raw_sc, "xh": 1.54, "xa": 1.19},
+                "tips": [],
+            }
+        ]
+    )
+    rejected: Counter[str] = Counter()
+    rows = parse_btfstats(payload, day, url, rejected)
+    assert not rejected
+    assert len(rows) == 1
+    assert rows[0].market == "CORRECT_SCORE"
+    assert rows[0].selection == expected_selection
+
+
+def test_parse_btfstats_missing_and_malformed_scenario_fields() -> None:
+    day = date(2026, 12, 16)
+    url = btfstats_page_url(day, day)
+    payload = _scenario_payload(
+        fixtures=[
+            {
+                "id": 1,
+                "ts": 1797433200,
+                "country": "Egypt",
+                "league": "Premier League",
+                "home": "Team A",
+                "away": "Team B",
+                "g5": [2.1, 1.8],
+                "card": {"xh": 1.1, "xa": 0.9},
+                "tips": [],
+            },
+            {
+                "id": 2,
+                "ts": 1797433200,
+                "country": "Egypt",
+                "league": "Premier League",
+                "home": "Team C",
+                "away": "Team D",
+                "card": "bad-card",
+                "tips": [],
+            },
+            {
+                "id": 3,
+                "ts": 1797433200,
+                "country": "Egypt",
+                "league": "Premier League",
+                "home": "Team E",
+                "away": "Team F",
+                "card": {"sc": [-1, 0]},
+                "tips": [],
+            },
+        ]
+    )
+    rejected: Counter[str] = Counter()
+    rows = parse_btfstats(payload, day, url, rejected)
+    assert rows == []
+    assert dict(rejected) == {"invalid_card": 1, "invalid_scenario": 1}
+
+
+def test_parse_btfstats_tips_and_scenario_avoid_cs_conflict() -> None:
+    day = date(2026, 12, 16)
+    payload = _scenario_payload(
+        fixtures=[
+            {
+                "id": 401,
+                "ts": 1797433200,
+                "country": "Spain",
+                "league": "La Liga",
+                "home": "Home A",
+                "away": "Away A",
+                "g5": [2.5, 2.0, 2.6, 1.9],
+                "card": {"sc": [2, 1], "xh": 1.7, "xa": 1.1},
+                "tips": [{"p": "FT", "type": 0, "sel": "Home", "o": 1.85, "b": "bet365"}],
+            },
+            {
+                "id": 402,
+                "ts": 1797433200,
+                "country": "Spain",
+                "league": "La Liga",
+                "home": "Home B",
+                "away": "Away B",
+                "card": {"sc": [1, 0]},
+                "tips": [{"p": "FT", "type": 9, "sel": "2-0", "o": 7.5, "b": "bet365"}],
+            },
+        ]
+    )
+    collections = collect_sources(
+        day,
+        requested_source="btfstats",
+        today=day,
+        fetcher=lambda _url: payload,
+    )
+    assert len(collections) == 1
+    collection = collections[0]
+    assert collection.status == "ENABLED"
+    assert collection.conflicts == 0
+    assert [(r.home_team, r.market, r.selection) for r in collection.rows] == [
+        ("Home A", "RESULT_1X2", "HOME_WIN"),
+        ("Home A", "CORRECT_SCORE", "SCORE_2_1"),
+        ("Home B", "CORRECT_SCORE", "SCORE_2_0"),
+    ]
+
+
+def test_btfstats_error_states_and_historical_date() -> None:
+    day = date(2026, 12, 16)
+    past_day = date(2026, 12, 10)
+
+    (empty_col,) = collect_sources(
+        day, requested_source="btfstats", today=day, fetcher=lambda _url: ""
+    )
+    assert empty_col.status == "PARSER_BROKEN"
+
+    (html_col,) = collect_sources(
+        day,
+        requested_source="btfstats",
+        today=day,
+        fetcher=lambda _url: "<html><body>503</body></html>",
+    )
+    assert html_col.status == "PARSER_BROKEN"
+
+    def _timeout(_url: str) -> str:
+        raise TimeoutError("timed out")
+
+    (timeout_col,) = collect_sources(day, requested_source="btfstats", today=day, fetcher=_timeout)
+    assert timeout_col.status == "TRANSPORT_FAILED"
+    assert timeout_col.operational_error is True
+
+    historical_payload = _scenario_payload(
+        payload_date=past_day.isoformat(),
+        fixtures=[
+            {
+                "id": 501,
+                "ts": 1796890000,
+                "country": "England",
+                "league": "Premier League",
+                "home": "Arsenal",
+                "away": "Chelsea",
+                "card": {"sc": [2, 1], "xh": 1.8, "xa": 1.0},
+                "tips": [],
+            }
+        ],
+    )
+    (hist_col,) = collect_sources(
+        past_day,
+        requested_source="btfstats",
+        today=day,
+        fetcher=lambda _url: historical_payload,
+    )
+    assert hist_col.status == "ENABLED"
+    assert hist_col.date_verified is True
+    assert len(hist_col.rows) == 1
+    assert hist_col.rows[0].prediction_date == past_day
+    assert hist_col.rows[0].selection == "SCORE_2_1"
