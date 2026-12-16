@@ -1534,6 +1534,9 @@ class Worker:
             operations.REQUALIFY_PROVISIONAL_FIXTURES_HANDLER: self.requalify_provisional_fixtures,
             operations.GOVERNED_DUPLICATE_DELETION_HANDLER: self.governed_duplicate_deletion,
             operations.REMEDIATE_RESOLUTION_BACKLOG_HANDLER: self.remediate_resolution_backlog,
+            operations.REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER: (
+                self.remediate_external_predictions_backlog
+            ),
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1793,6 +1796,59 @@ class Worker:
             f"promoted={state.get('provisional_promoted', 0)}, "
             f"settled={state.get('settled_natives_reconciled', 0)}, "
             f"disposed={state.get('unbound_natives_disposed', 0)}.",
+        )
+
+    def remediate_external_predictions_backlog(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product.external_prediction_backlog_remediation import (
+            dry_run_report,
+            run_remediation,
+        )
+
+        key = operation["id"]
+        remaining = max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
+        try:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
+                if "baseline_dry_run" not in progress:
+                    progress["baseline_dry_run"] = dry_run_report(db)
+                    self.save(key, progress)
+                state = run_remediation(
+                    db,
+                    dry_run=False,
+                    time_budget_seconds=remaining,
+                    progress=progress.get("remediation_state"),
+                )
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(
+                f"External Predictions backlog remediation failed: {progress['error']}"
+            ) from error
+
+        progress["remediation_state"] = state
+        progress["serving_sha"] = running.get("sha")
+        if not state.get("completed"):
+            self.save(key, progress)
+            return False
+
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", progress)
+        return self.complete(
+            key,
+            progress,
+            running,
+            "Remediated External Predictions backlog: "
+            f"aliases={state.get('aliases_seeded', 0)}, "
+            f"duplicates={state.get('duplicate_groups_resolved', 0)}, "
+            f"dates_moved={state.get('dates_moved', 0)}, "
+            f"statarea_tz={state.get('statarea_tz_corrected', 0)}, "
+            f"deleted={state.get('deleted', 0)}, "
+            f"remaining_unmatched={state.get('after', {}).get('unmatched_total', 0)}.",
         )
 
     def governed_duplicate_deletion(
