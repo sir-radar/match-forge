@@ -144,4 +144,4 @@
 .operation-feedback-toolbar{display:flex;justify-content:flex-end;padding:4px 12px;background:var(--low)}
 .operation-feedback-dismiss-all{border:1px solid var(--highest);border-radius:2px;background:var(--lowest);color:var(--muted);padding:3px 8px;font:10px "JetBrains Mono",monospace;cursor:pointer}
 .operation-feedback-dismiss-all:hover,.operation-feedback-dismiss-all:focus-visible{color:var(--ink);border-color:var(--secondary);outline:none}
-@media(max-width:760px){.fixture-group>header{flex-wrap:wrap;gap:6px}.fixture-group-meta{margin-left:auto}.competition-integrity-btn{min-width:34px;min-height:34px}}
+@media(max-width:760px){.fixture-group>header{flex-wrap:wrap;gap:6px}.fixture-group-meta{margin-left:auto}.competition-integrity-btn{min-width:34px;min-height:34px}.icon-action-btn[data-tooltip]:hover::after,.icon-action-btn[data-tooltip]:focus-visible::after{right:auto;left:0;max-width:calc(100vw - 24px)}}
