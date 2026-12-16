@@ -7,7 +7,7 @@ import type { AdminResult } from "@/lib/admin-errors";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { bulkProposal, type BatchOutcome, type CaseDetail, type CaseItem, type ResolutionPage, type ResolutionView } from "@/lib/resolution";
 import { hiddenCount, useBulkSelection, type BulkSelection } from "@/lib/bulk-selection";
-import { CLOSED_STATUSES, KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
+import { CLOSED_STATUSES, KIND_OPTIONS, KNOWN_PROVIDERS, PROVIDER_FILTER, QUARANTINED_STATUSES, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
 import { CaseReview, type Recorded } from "@/components/resolution/case-review";
 import { associationExplanation } from "@/components/external-association";
 import { BatchReview } from "@/components/resolution/batch-review";
@@ -96,21 +96,9 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
       setLastSubmittedQ(query.q);
     }
   }
-  const [provider, setProvider] = useState(query.provider);
-  const [prevQueryProvider, setPrevQueryProvider] = useState(query.provider);
-  const [lastSubmittedProvider, setLastSubmittedProvider] = useState(query.provider);
-  if (query.provider !== prevQueryProvider) {
-    setPrevQueryProvider(query.provider);
-    if (query.provider !== lastSubmittedProvider) {
-      setProvider(query.provider);
-      setLastSubmittedProvider(query.provider);
-    }
-  }
   const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const providerTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => { clearTimeout(searchTimer.current); clearTimeout(providerTimer.current); }, []);
+  useEffect(() => () => { clearTimeout(searchTimer.current); }, []);
   useEffect(() => { if (search === query.q) clearTimeout(searchTimer.current); }, [search, query.q]);
-  useEffect(() => { if (provider === query.provider) clearTimeout(providerTimer.current); }, [provider, query.provider]);
   const typed = (value: string) => {
     setSearch(value);
     clearTimeout(searchTimer.current);
@@ -121,42 +109,31 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
       go({ q: next, page: 1, open: "" }, true);
     }, SEARCH_DELAY);
   };
-  const providerTyped = (value: string) => {
-    setProvider(value);
-    clearTimeout(providerTimer.current);
-    providerTimer.current = setTimeout(() => {
-      const next = value.trim();
-      setLastSubmittedProvider(next);
-      go({ provider: next, page: 1, open: "" }, true);
-    }, SEARCH_DELAY);
-  };
   const kinds = KIND_OPTIONS[view];
   return <form role="search" aria-label="Filter cases" className="sync-controls flex-wrap" onSubmit={(event) => {
     event.preventDefault();
     clearTimeout(searchTimer.current);
-    clearTimeout(providerTimer.current);
     const nextQ = search.trim();
-    const nextProvider = provider.trim();
     setLastSubmittedQ(nextQ);
-    setLastSubmittedProvider(nextProvider);
-    go({ q: nextQ, ...(PROVIDER_FILTER[view] ? { provider: nextProvider } : {}), page: 1, open: "" });
+    go({ q: nextQ, page: 1, open: "" });
   }}>
     <label>Search<input type="search" value={search} disabled={!hydrated} placeholder={view === "history" ? "Case, action or reason" : "Team, fixture, provider or reason"} onChange={(event) => typed(event.target.value)} /></label>
     <label>Status<select value={query.status} onChange={(event) => go({ status: event.target.value, page: 1, open: "" })}>
       <option value="">{view === "history" ? "All statuses" : "Open cases"}</option>
-      {STATUS_OPTIONS[view].map((status) => <option key={status} value={status}>{plainLabel(status)}{view !== "history" && CLOSED_STATUSES.has(status) ? " (closed)" : ""}</option>)}
+      {STATUS_OPTIONS[view].map((status) => <option key={status} value={status}>{plainLabel(status)}{view !== "history" && CLOSED_STATUSES.has(status) ? " (closed)" : view !== "history" && QUARANTINED_STATUSES.has(status) ? " (quarantined)" : ""}</option>)}
     </select></label>
-    {PROVIDER_FILTER[view] && <label>Provider<input value={provider} disabled={!hydrated} placeholder="e.g. fotmob" onChange={(event) => providerTyped(event.target.value)} /></label>}
+    {PROVIDER_FILTER[view] && <label>Provider<select value={query.provider} onChange={(event) => go({ provider: event.target.value, page: 1, open: "" })}>
+      <option value="">All providers</option>
+      {KNOWN_PROVIDERS.map((entry) => <option key={entry.value} value={entry.value}>{entry.label}</option>)}
+      {query.provider && !KNOWN_PROVIDERS.some((entry) => entry.value === query.provider) && <option value={query.provider}>{query.provider}</option>}
+    </select></label>}
     {kinds && <label>Type<select value={query.kind} onChange={(event) => go({ kind: event.target.value, page: 1, open: "" })}>
       <option value="">All types</option>{kinds.map((kind) => <option key={kind.value} value={kind.value}>{kind.label}</option>)}
     </select></label>}
     {hasFilters(query) && <button type="button" className="mf-button" onClick={() => {
       clearTimeout(searchTimer.current);
-      clearTimeout(providerTimer.current);
       setSearch("");
       setLastSubmittedQ("");
-      setProvider("");
-      setLastSubmittedProvider("");
       go({ q: "", status: "", provider: "", kind: "", key: "", page: 1, open: "" });
     }}>Clear filters</button>}
     <span role="status" aria-live="polite" className="mf-muted text-xs">{pending ? "Updating…" : ""}</span>
@@ -202,7 +179,7 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
               </div>
             </div>
             <p className="text-sm">{view === "external" ? associationExplanation(item.reason) ?? item.problem : item.problem}</p>
-            <span className="mf-badge justify-self-start">{plainLabel(item.status)}</span>
+            <span className="mf-badge justify-self-start" data-status={item.status}>{plainLabel(item.status)}</span>
             <button type="button" className="mf-button justify-self-start" aria-expanded={open} aria-controls={region} onClick={() => go({ open: open ? "" : key })}>{open ? "Close" : item.next_step}</button>
           </div>
           {open && <div id={region} className="border-t border-mf-high px-3">
@@ -220,7 +197,6 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
         <button type="button" disabled={last >= data.total || pending} onClick={() => go({ page: data.page + 1, open: "" })}>Next</button>
       </div>
     </nav>
-    {data.scope && <p className="mf-muted text-xs">Scope: {plainLabel(data.scope.split(";")[0])}{data.scope.includes(";") ? ` — ${data.scope.split(";").slice(1).join(";").trim()}` : ""}</p>}
   </>;
 }
 

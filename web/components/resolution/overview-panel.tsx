@@ -32,28 +32,68 @@ function PriorityList({ label, items, empty }: { label: string; items: OverviewP
   </section>;
 }
 
+const PRIMARY_CATEGORY_KEYS = new Set(["needs_attention", "recoverable", "in_progress", "quarantined", "verified"]);
+
 // Server Component: counts and priorities arrive in the first HTML response.
 export async function OverviewPanel() {
   const result = await loadOverview();
   if (!result.ok) return <SectionFailure failure={result.error} what="Overview" />;
   const overview = result.data, unavailable = Object.keys(overview.errors);
-  return <section aria-labelledby="overview-heading" className="grid gap-3">
+  const byKey = new Map(overview.categories.map((category) => [category.key, category]));
+  const needsAttention = byKey.get("needs_attention");
+  const recoverable = byKey.get("recoverable");
+  const inProgress = byKey.get("in_progress");
+  const quarantined = byKey.get("quarantined");
+  const verified = byKey.get("verified");
+  const secondary = overview.categories.filter((category) => !PRIMARY_CATEGORY_KEYS.has(category.key));
+  const ownerCount = overview.priorities.filter((item) => item.decision === "OWNER").reduce((sum, item) => sum + item.count, 0);
+  const autoCount = overview.priorities.filter((item) => item.decision === "AUTOMATIC").reduce((sum, item) => sum + item.count, 0);
+  const recoverableTotal = recoverable?.count === null && inProgress?.count === null
+    ? null
+    : (recoverable?.count ?? 0) + (inProgress?.count ?? 0);
+
+  return <section aria-labelledby="overview-heading" className="grid gap-4">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h2 id="overview-heading" className="text-lg font-semibold">What needs attention</h2>
-      <p className="mf-muted text-xs">Case snapshot · checked {checkedAt(overview.generated_at)}</p>
+      <p className="mf-muted text-xs">Snapshot checked {checkedAt(overview.generated_at)}</p>
     </div>
     {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are from this snapshot.</p>}
     {Object.entries(overview.stale).map(([name, item]) => <p key={name} role="status" className="mf-notice mf-notice-warning">{name} counts are from an earlier check ({checkedAt(item.checked_at)}); the latest read did not finish.</p>)}
-    <dl className="grid grid-cols-2 gap-px bg-mf-high md:grid-cols-4">
-      {overview.categories.map((category) => <div key={category.key} className="grid gap-1 bg-mf-container p-3">
-        <dt className="mf-muted text-xs">{category.label}</dt>
-        <dd className="text-xl font-semibold tabular-nums">{category.count === null ? <span className="text-sm font-normal">Unavailable</span> : category.count.toLocaleString("en-GB")}</dd>
-        <dd className="mf-muted text-xs">{category.description}</dd>
-      </div>)}
+    <dl className="grid grid-cols-1 gap-px bg-mf-high sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-1 bg-mf-container p-3">
+        <dt className="mf-muted text-xs font-medium">Actionable issues</dt>
+        <dd className="text-2xl font-semibold tabular-nums">{needsAttention?.count === null || needsAttention === undefined ? <span className="text-sm font-normal">Unavailable</span> : needsAttention.count.toLocaleString("en-GB")}</dd>
+        <dd className="mf-muted text-xs">{ownerCount.toLocaleString("en-GB")} owner · {autoCount.toLocaleString("en-GB")} automatic</dd>
+      </div>
+      <div className="grid gap-1 bg-mf-container p-3">
+        <dt className="mf-muted text-xs font-medium">Recoverable &amp; active work</dt>
+        <dd className="text-2xl font-semibold tabular-nums">{recoverableTotal === null ? <span className="text-sm font-normal">Unavailable</span> : recoverableTotal.toLocaleString("en-GB")}</dd>
+        <dd className="mf-muted text-xs">Missing results, files due, and active recovery runs.</dd>
+      </div>
+      <div className="grid gap-1 bg-mf-container p-3">
+        <dt className="mf-muted text-xs font-medium">Quarantined (excluded)</dt>
+        <dd className="text-2xl font-semibold tabular-nums">{quarantined?.count === null || quarantined === undefined ? <span className="text-sm font-normal">0</span> : quarantined.count.toLocaleString("en-GB")}</dd>
+        <dd className="mf-muted text-xs">Suspended-provider holds preserved. <Link prefetch={false} className="underline" href={hrefFor({ tab: "fixtures", status: "QUARANTINED" })}>Inspect</Link></dd>
+      </div>
+      <div className="grid gap-1 bg-mf-container p-3">
+        <dt className="mf-muted text-xs font-medium">Verified &amp; resolved</dt>
+        <dd className="text-2xl font-semibold tabular-nums">{verified?.count === null || verified === undefined ? <span className="text-sm font-normal">Unavailable</span> : verified.count.toLocaleString("en-GB")}</dd>
+        <dd className="mf-muted text-xs">Verified mappings and recovered results.</dd>
+      </div>
     </dl>
+    {!!secondary.length && <details className="mf-notice">
+      <summary className="text-sm font-medium">Operational &amp; archived counts ({secondary.length})</summary>
+      <dl className="mt-2 grid grid-cols-2 gap-px bg-mf-high md:grid-cols-4">
+        {secondary.map((category) => <div key={category.key} className="grid gap-1 bg-mf-container p-2.5">
+          <dt className="mf-muted text-xs">{category.label}</dt>
+          <dd className="text-base font-semibold tabular-nums">{category.count === null ? <span className="text-xs font-normal">Unavailable</span> : category.count.toLocaleString("en-GB")}</dd>
+          <dd className="mf-muted text-xs">{category.description}</dd>
+        </div>)}
+      </dl>
+    </details>}
     {overview.priorities.length ? <>
       <PriorityList label="Needs your decision" items={overview.priorities.filter((item) => item.decision === "OWNER")} empty="Nothing is waiting for your decision." />
       <PriorityList label="Resolving automatically" items={overview.priorities.filter((item) => item.decision === "AUTOMATIC")} empty="No cases are waiting for automatic reassessment." />
-    </> : <p role="status" className="mf-notice">{unavailable.length ? "No attention items were found in the sections that answered." : "There are currently no issues requiring attention."}</p>}
+    </> : <p role="status" className="mf-notice mf-notice-success">{unavailable.length ? "No attention items were found in the sections that answered." : "All clear — there are currently no actionable issues requiring attention."}</p>}
   </section>;
 }

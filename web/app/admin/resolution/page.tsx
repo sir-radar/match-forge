@@ -4,7 +4,7 @@ import { AdminDuplicateWorkbench } from "@/components/resolution/admin-duplicate
 import { CasesSection } from "@/components/resolution/cases-section";
 import { DeletionManifests } from "@/components/resolution/deletion-manifests";
 import { SectionLoading } from "@/components/resolution/section-state";
-import { TABS, hrefFor, readQuery } from "@/lib/resolution-url";
+import { PRIMARY_TABS, SECONDARY_TABS, hrefFor, readQuery } from "@/lib/resolution-url";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Resolution Center | MatchForge" };
@@ -15,10 +15,12 @@ export const metadata = { title: "Resolution Center | MatchForge" };
 export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const query = readQuery(await searchParams);
   return <>
-    <nav aria-label="Resolution sections" className="resolution-nav">
-      {TABS.map((tab) => <Link prefetch={false} key={tab.key} href={hrefFor({ tab: tab.key })} aria-current={tab.key === query.tab ? "page" : undefined}>{tab.label}</Link>)}
+    <nav aria-label="Resolution sections" className="resolution-nav items-center">
+      {PRIMARY_TABS.map((tab) => <Link prefetch={false} key={tab.key} href={hrefFor({ tab: tab.key })} aria-current={tab.key === query.tab ? "page" : undefined}>{tab.label}</Link>)}
+      <span aria-hidden="true" className="mf-muted px-1">|</span>
+      {SECONDARY_TABS.map((tab) => <Link prefetch={false} key={tab.key} className="mf-muted text-sm" href={hrefFor({ tab: tab.key })} aria-current={tab.key === query.tab ? "page" : undefined}>{tab.label}</Link>)}
     </nav>
-    <AdminDuplicateWorkbench />
+    {query.tab === "fixtures" && <AdminDuplicateWorkbench />}
     <DeletionManifests />
     <Suspense fallback={<SectionLoading label="Loading cases…" />}><CasesSection query={query} /></Suspense>
   </>;

@@ -6,19 +6,24 @@ import type { ResolutionView } from "@/lib/resolution";
 type ResolutionTab = "identity" | "fixtures" | "external" | "missing" | "parity" | "cutover" | "history";
 export type ResolutionQuery = { tab: ResolutionTab; section: "results" | "files"; q: string; status: string; provider: string; kind: string; page: number; open: string; key: string };
 
-export const TABS: { key: ResolutionTab; label: string }[] = [
+export const PRIMARY_TABS: { key: ResolutionTab; label: string }[] = [
   { key: "identity", label: "Identity Review" },
   { key: "fixtures", label: "Fixture Review" },
   { key: "external", label: "External Predictions" },
   { key: "missing", label: "Missing Data" },
-  { key: "parity", label: "Migration Parity" },
-  { key: "cutover", label: "Cutover Controls" },
   { key: "history", label: "Resolution History" },
 ];
 
+export const SECONDARY_TABS: { key: ResolutionTab; label: string }[] = [
+  { key: "parity", label: "Migration Parity" },
+  { key: "cutover", label: "Cutover Controls" },
+];
+
+export const TABS: { key: ResolutionTab; label: string }[] = [...PRIMARY_TABS, ...SECONDARY_TABS];
+
 export const STATUS_OPTIONS: Record<ResolutionView, string[]> = {
-  identity: ["NEEDS_REVIEW", "CONTRADICTORY", "UNRESOLVED", "BLOCKED", "VERIFIED"],
-  fixtures: ["CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED"],
+  identity: ["NEEDS_REVIEW", "CONTRADICTORY", "UNRESOLVED", "BLOCKED", "VERIFIED", "QUARANTINED"],
+  fixtures: ["CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "QUARANTINED"],
   // Contextual matches are policy suggestions awaiting confirmation; confirmed ones are REVIEWED_MATCH.
   external: ["NEEDS_REVIEW", "UNMATCHED", "CONTEXTUAL_MATCH", "REVIEWED_MATCH"],
   missing: ["BLOCKED"],
@@ -30,6 +35,26 @@ export const STATUS_OPTIONS: Record<ResolutionView, string[]> = {
 // Closed records leave the active tabs; a status filter can still show them. History
 // keeps every decision.
 export const CLOSED_STATUSES: ReadonlySet<string> = new Set(["VERIFIED", "RESOLVED", "AUTO_ACCEPTED", "MANUAL_ACCEPTED", "REVIEWED_MATCH"]);
+export const QUARANTINED_STATUSES: ReadonlySet<string> = new Set(["QUARANTINED"]);
+
+export const KNOWN_PROVIDERS: readonly { value: string; label: string }[] = [
+  { value: "api_football", label: "API-Football" },
+  { value: "btfscores", label: "BTFScores" },
+  { value: "espn", label: "ESPN" },
+  { value: "flashscore", label: "Flashscore" },
+  { value: "football_data_org", label: "football-data.org" },
+  { value: "football_data_uk", label: "Football-Data.co.uk" },
+  { value: "fotmob", label: "FotMob" },
+  { value: "official_a_leagues", label: "Australian Professional Leagues" },
+  { value: "openfootball", label: "OpenFootball (Quarantined)" },
+  { value: "pitchapi", label: "PitchAPI" },
+  { value: "soccervital", label: "SoccerVital" },
+  { value: "soccerway", label: "Soccerway" },
+  { value: "statsbomb_open_data", label: "StatsBomb Open Data" },
+  { value: "statsultra", label: "StatsUltra" },
+  { value: "understat", label: "Understat" },
+  { value: "whoscored", label: "WhoScored" },
+];
 
 export const KIND_OPTIONS: Partial<Record<ResolutionView, { value: string; label: string }[]>> = {
   identity: [{ value: "team", label: "Teams" }, { value: "competition", label: "Competitions" }, { value: "provider_competition", label: "Unmapped provider competitions" }],

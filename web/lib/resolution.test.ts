@@ -73,3 +73,12 @@ it("keeps the documented view names aligned with the client", () => {
   // "deletions" has its own client (lib/fixture-deletion.ts), not a Resolution tab.
   expect(views.sort()).toEqual([...resolutionViews, "deletions", "detail", "overview"].sort());
 });
+
+it("exposes QUARANTINED filter and primary/secondary tab grouping", async () => {
+  const { KNOWN_PROVIDERS, PRIMARY_TABS, QUARANTINED_STATUSES, SECONDARY_TABS, STATUS_OPTIONS, TABS } = await import("@/lib/resolution-url");
+  expect(STATUS_OPTIONS.identity).toContain("QUARANTINED");
+  expect(STATUS_OPTIONS.fixtures).toContain("QUARANTINED");
+  expect(QUARANTINED_STATUSES.has("QUARANTINED")).toBe(true);
+  expect(KNOWN_PROVIDERS.some((entry) => entry.value === "openfootball")).toBe(true);
+  expect([...PRIMARY_TABS, ...SECONDARY_TABS]).toEqual(TABS);
+});
