@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "remediate-external-predictions-backlog-v2",
+      "handler": "remediate-external-predictions-backlog@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Run bounded resumable external prediction backlog remediation (aliases, Case A team merges & duplicate merge, duplicate fixtures, Statarea timezone & historical date reconciliation, V9 rematch, and irreconcilable entry deletion).",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    },
+    {
+      "id": "settle-external-after-backlog-remediation-v2",
+      "handler": "settle-external-predictions@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Settle newly matched and date-reconciled external predictions.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["remediate-external-predictions-backlog-v2"]
+    }
+  ]
+}

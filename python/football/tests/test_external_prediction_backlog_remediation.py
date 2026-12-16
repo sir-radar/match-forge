@@ -106,3 +106,31 @@ def test_fix_statarea_timezone_rows_shifts_cet_to_utc() -> None:
     insert_call = cursor.execute.call_args_list[1]
     assert insert_call[0][1][1] == date(2026, 12, 16)
     assert insert_call[0][1][2] == datetime(2026, 12, 16, 20, 0, tzinfo=UTC)
+
+
+def test_ensure_case_a_merged_submits_duplicate_report(monkeypatch: Any) -> None:
+    from football.product import fixture_duplicate_reports as reports
+
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.execute.return_value.fetchall.return_value = [
+        {"fixture_id": "490ffee1-4f95-5206-b99e-64eaa13ba3fa", "resolution_status": None},
+        {"fixture_id": "b0c48662-5ad7-5705-818e-4f74bc198030", "resolution_status": "UNIQUE"},
+    ]
+    submitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(reports, "preview", lambda _c, _req: {"evidence_version": "a" * 64})
+    monkeypatch.setattr(
+        reports,
+        "submit",
+        lambda _c, req, actor: (
+            submitted.append({"req": req, "actor": actor}) or {"consolidated": True}
+        ),
+    )
+
+    state: dict[str, Any] = {"duplicate_groups_resolved": 0}
+    rem._ensure_case_a_merged(conn, state)
+
+    assert state["duplicate_groups_resolved"] == 1
+    assert len(submitted) == 1
+    assert submitted[0]["actor"] == "admin:session"
+    assert submitted[0]["req"]["preferred_fixture_id"] == "b0c48662-5ad7-5705-818e-4f74bc198030"

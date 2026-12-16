@@ -231,6 +231,60 @@ def _resolve_duplicate_clusters(
             state["duplicate_groups_resolved"] += int(res.get("resolved", 0))
         except Exception:
             continue
+    _ensure_case_a_merged(connection, state)
+
+
+def _ensure_case_a_merged(connection: Connection[Any], state: dict[str, Any]) -> None:
+    """Ensure verified Case A (El Mokawloon vs Future FC) duplicates merge onto b0c48662."""
+    from uuid import uuid4
+
+    from football.product import fixture_duplicate_reports as reports
+
+    legacy_id = "490ffee1-4f95-5206-b99e-64eaa13ba3fa"
+    preferred_id = "b0c48662-5ad7-5705-818e-4f74bc198030"
+    with connection.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """SELECT f.fixture_id::text AS fixture_id, r.resolution_status
+               FROM football.product_fixtures f
+               LEFT JOIN football.fixture_identity_resolutions r
+                 ON r.member_fixture_id = f.fixture_id AND r.active
+               WHERE f.fixture_id = ANY(%s::uuid[])""",
+            ([legacy_id, preferred_id],),
+        ).fetchall()
+    unresolved = [
+        r["fixture_id"] for r in rows if r.get("resolution_status") != "DUPLICATE_RESOLVED"
+    ]
+    if len(unresolved) < 2:
+        return
+    try:
+        with connection.transaction() as tx:
+            prev = reports.preview(
+                connection,
+                {"fixture_ids": [legacy_id, preferred_id], "preferred_fixture_id": preferred_id},
+            )
+            tx.force_rollback = True
+        version = prev.get("evidence_version")
+        if not isinstance(version, str):
+            return
+        res = reports.submit(
+            connection,
+            {
+                "fixture_ids": [legacy_id, preferred_id],
+                "preferred_fixture_id": preferred_id,
+                "confirm_same_occurrence": True,
+                "reason": (
+                    "Verified Egypt Premier League duplicate: "
+                    "El Mokawloon vs Future FC = Al Mokawloon Al Arab vs Modern Sport FC"
+                ),
+                "evidence_version": version,
+                "request_id": str(uuid4()),
+            },
+            "admin:session",
+        )
+        if res.get("consolidated") or res.get("status") == "CONSOLIDATED":
+            state["duplicate_groups_resolved"] += 1
+    except Exception:
+        return
 
 
 def _fix_statarea_timezone_rows(connection: Connection[Any], state: dict[str, Any]) -> None:
