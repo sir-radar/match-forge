@@ -427,10 +427,7 @@ def _prefer_served_final(
         pair["absorbed_fixture"]: pair["absorbed_status"],
         pair["survivor_fixture"]: pair["survivor_status"],
     }
-    if (
-        statuses.get(member) not in SERVED_FINALS
-        or statuses.get(representative) != "SCHEDULED"
-    ):
+    if statuses.get(member) not in SERVED_FINALS or statuses.get(representative) != "SCHEDULED":
         return representative, member, member_in_history
     rep_role, mem_role = roles[representative], roles[member]
     if pair.get(f"{rep_role}_in_history") and not pair.get(f"{mem_role}_in_history"):
@@ -676,9 +673,7 @@ def _drop_excusable_unscored_pairs(
     min_pairs_per_season: int,
 ) -> list[str]:
     """Excuse UNSCORED_PAIR on same-kickoff, same-side copies when seasons are proven."""
-    if season_failures or not any(
-        count >= min_pairs_per_season for count in per_season.values()
-    ):
+    if season_failures or not any(count >= min_pairs_per_season for count in per_season.values()):
         return failures
     excusable = {
         f"UNSCORED_PAIR:{pair['absorbed_fixture']}"
