@@ -533,10 +533,18 @@ type LiveMatch struct {
 	ResourceIdentityConflict bool            `json:"resource_identity_conflict,omitempty"`
 }
 
+type TeamStanding struct {
+	Position int    `json:"position"`
+	Label    string `json:"label"`
+	Scope    string `json:"scope"`
+	Group    string `json:"group,omitempty"`
+}
+
 type Team struct {
-	ID       string  `json:"id"`
-	Name     string  `json:"name"`
-	CrestURL *string `json:"crest_url"`
+	ID       string        `json:"id"`
+	Name     string        `json:"name"`
+	CrestURL *string       `json:"crest_url"`
+	Standing *TeamStanding `json:"standing,omitempty"`
 }
 
 type ForecastSummary struct {

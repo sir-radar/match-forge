@@ -860,3 +860,27 @@ def test_history_job_skips_standings_request_when_snapshot_is_fresh(
 
     assert sync._sync_history_job(39, 2026) == (5, 0)
     assert standings_calls == []
+
+
+def test_normalize_standing_scope_distinguishes_league_phase_groups_and_domestic() -> None:
+    from football.product.sync_storage import _normalize_standing_scope
+
+    assert _normalize_standing_scope(None, "Premier League", multi_group=False) == ("", "")
+    assert _normalize_standing_scope("LEAGUE_STAGE", None, multi_group=False) == (
+        "LEAGUE_PHASE",
+        "",
+    )
+    assert _normalize_standing_scope(None, "League Phase", multi_group=False) == (
+        "LEAGUE_PHASE",
+        "",
+    )
+    assert _normalize_standing_scope("GROUP_STAGE", "GROUP_A", multi_group=True) == (
+        "GROUP",
+        "group a",
+    )
+    assert _normalize_standing_scope(None, "Group B", multi_group=True) == ("GROUP", "group b")
+    assert _normalize_standing_scope(None, "North Zone", multi_group=True) == (
+        "GROUP",
+        "north zone",
+    )
+    assert _normalize_standing_scope(None, None, multi_group=True) == ("", "")

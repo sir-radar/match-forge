@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -12,6 +13,7 @@ from uuid import UUID
 
 from psycopg.errors import RaiseException
 
+from football.identity.names import fold
 from football.product.api_football import (
     context_capability,
     fixture_status,
@@ -1318,10 +1320,17 @@ class ProductStorageMixin(ProductIdentityMixin):
         competition_id: UUID,
         snapshot_id: UUID,
         observed_at: datetime,
+        season_label: str = "",
     ) -> int:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         if rows:
             self._reset_standings(competition_id)
+        distinct_groups = {
+            raw_group.strip().lower()
+            for row in rows
+            if isinstance((raw_group := row.get("_standing_group")), str) and raw_group.strip()
+        }
+        multi_group = len(distinct_groups) > 1
         count = 0
         for row in rows:
             team = _mapping(row, "team")
@@ -1339,23 +1348,42 @@ class ProductStorageMixin(ProductIdentityMixin):
             )
             if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
                 continue
+            stage, group_name = _normalize_standing_scope(
+                row.get("_standing_stage"),
+                row.get("_standing_group"),
+                multi_group=multi_group,
+            )
+            if multi_group and not group_name:
+                continue
             with self.connection.cursor() as cursor:
                 cursor.execute(
                     """
                     INSERT INTO football.product_standings (
                         competition_id, team_id, position, played, won, drawn, lost,
                         goals_for, goals_against, goal_difference, points,
-                        source_provider_code, updated_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        source_provider_code, updated_at, stage, group_name, season_label
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (competition_id, team_id) DO UPDATE SET
                         position = EXCLUDED.position, played = EXCLUDED.played,
                         won = EXCLUDED.won, drawn = EXCLUDED.drawn, lost = EXCLUDED.lost,
                         goals_for = EXCLUDED.goals_for, goals_against = EXCLUDED.goals_against,
                         goal_difference = EXCLUDED.goal_difference, points = EXCLUDED.points,
                         source_provider_code = EXCLUDED.source_provider_code,
-                        updated_at = EXCLUDED.updated_at
+                        updated_at = EXCLUDED.updated_at,
+                        stage = EXCLUDED.stage,
+                        group_name = EXCLUDED.group_name,
+                        season_label = EXCLUDED.season_label
                     """,
-                    (competition_id, team_id, *values, FALLBACK_PROVIDER_CODE, observed_at),
+                    (
+                        competition_id,
+                        team_id,
+                        *values,
+                        FALLBACK_PROVIDER_CODE,
+                        observed_at,
+                        stage,
+                        group_name,
+                        season_label,
+                    ),
                 )
                 count += 1
         if count:
@@ -1402,53 +1430,74 @@ class ProductStorageMixin(ProductIdentityMixin):
         for envelope in rows:
             league = _mapping(envelope, "league")
             competition_id = self._competition_id(str(_integer(league, "id")), snapshot_id)
+            season_label = str(league.get("season") or "")
             groups = cast(list[list[Mapping[str, Any]]], league.get("standings", []))
             if not groups:
                 continue
             self._reset_standings(competition_id)
-            for row in groups[0]:
-                team = _mapping(row, "team")
-                team_id = self._team_id(
-                    team,
-                    str(league.get("country") or ""),
-                    snapshot_id,
-                    observed_at,
-                )
-                all_results = _mapping(row, "all")
-                goals = _mapping(all_results, "goals")
-                with self.connection.cursor() as cursor:
-                    cursor.execute(
-                        """
-                        INSERT INTO football.product_standings (
-                            competition_id, team_id, position, played, won, drawn, lost,
-                            goals_for, goals_against, goal_difference, points,
-                            source_provider_code, updated_at
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (competition_id, team_id) DO UPDATE SET
-                            position = EXCLUDED.position, played = EXCLUDED.played,
-                            won = EXCLUDED.won, drawn = EXCLUDED.drawn, lost = EXCLUDED.lost,
-                            goals_for = EXCLUDED.goals_for, goals_against = EXCLUDED.goals_against,
-                            goal_difference = EXCLUDED.goal_difference, points = EXCLUDED.points,
-                            source_provider_code = EXCLUDED.source_provider_code,
-                            updated_at = EXCLUDED.updated_at
-                        """,
-                        (
-                            competition_id,
-                            team_id,
-                            row["rank"],
-                            all_results["played"],
-                            all_results["win"],
-                            all_results["draw"],
-                            all_results["lose"],
-                            goals["for"],
-                            goals["against"],
-                            row["goalsDiff"],
-                            row["points"],
-                            PROVIDER_CODE,
-                            observed_at,
-                        ),
+            multi_group = len(groups) > 1
+            for group_rows in groups:
+                for row in group_rows:
+                    stage, group_name = _normalize_standing_scope(
+                        None, row.get("group"), multi_group=multi_group
                     )
-                    count += 1
+                    if multi_group and not group_name:
+                        continue
+                    team = _mapping(row, "team")
+                    team_id = self._team_id(
+                        team,
+                        str(league.get("country") or ""),
+                        snapshot_id,
+                        observed_at,
+                    )
+                    all_results = _mapping(row, "all")
+                    goals = _mapping(all_results, "goals")
+                    with self.connection.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            INSERT INTO football.product_standings (
+                                competition_id, team_id, position, played, won, drawn, lost,
+                                goals_for, goals_against, goal_difference, points,
+                                source_provider_code, updated_at, stage, group_name, season_label
+                            ) VALUES (
+                                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                            )
+                            ON CONFLICT (competition_id, team_id) DO UPDATE SET
+                                position = EXCLUDED.position,
+                                played = EXCLUDED.played,
+                                won = EXCLUDED.won,
+                                drawn = EXCLUDED.drawn,
+                                lost = EXCLUDED.lost,
+                                goals_for = EXCLUDED.goals_for,
+                                goals_against = EXCLUDED.goals_against,
+                                goal_difference = EXCLUDED.goal_difference,
+                                points = EXCLUDED.points,
+                                source_provider_code = EXCLUDED.source_provider_code,
+                                updated_at = EXCLUDED.updated_at,
+                                stage = EXCLUDED.stage,
+                                group_name = EXCLUDED.group_name,
+                                season_label = EXCLUDED.season_label
+                            """,
+                            (
+                                competition_id,
+                                team_id,
+                                row["rank"],
+                                all_results["played"],
+                                all_results["win"],
+                                all_results["draw"],
+                                all_results["lose"],
+                                goals["for"],
+                                goals["against"],
+                                row["goalsDiff"],
+                                row["points"],
+                                PROVIDER_CODE,
+                                observed_at,
+                                stage,
+                                group_name,
+                                season_label,
+                            ),
+                        )
+                        count += 1
             with self.connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -1466,3 +1515,36 @@ class ProductStorageMixin(ProductIdentityMixin):
                 "DELETE FROM football.product_standings WHERE competition_id = %s",
                 (competition_id,),
             )
+
+
+_STANDING_SEPARATORS = re.compile(r"[\s_\-‐‑‒–—:]+")
+_STANDING_GROUP_RE = re.compile(r"\b(?:group|grupo|groupe|gruppe|girone|grp) ([a-z0-9]+)\b")
+
+
+def _normalize_standing_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _STANDING_SEPARATORS.sub(" ", fold(value)).strip()
+
+
+def _normalize_standing_scope(
+    raw_stage: object, raw_group: object, *, multi_group: bool
+) -> tuple[str, str]:
+    stage_text = _normalize_standing_text(raw_stage)
+    group_text = _normalize_standing_text(raw_group)
+
+    if "league phase" in stage_text or "league stage" in stage_text:
+        return "LEAGUE_PHASE", ""
+    if "league phase" in group_text or "league stage" in group_text:
+        return "LEAGUE_PHASE", ""
+
+    match = _STANDING_GROUP_RE.search(group_text)
+    if match is not None and match.group(1) not in {"stage", "phase"}:
+        return "GROUP", f"group {match.group(1)}"
+
+    if multi_group:
+        if group_text:
+            return "GROUP", group_text
+        return "", ""
+
+    return "", ""

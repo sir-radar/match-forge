@@ -989,4 +989,50 @@ describe("FixtureExplorer", () => {
     await waitFor(() => expect(postedBodies).toHaveLength(1));
     expect(postedBodies[0].fixture_ids).toEqual(["await-1", "await-2"]);
   });
+
+  it("displays team league-position indicators for eligible fixtures and hides them when absent", async () => {
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1/fixtures?")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          groups: [
+            {
+              competition: { id: "comp-league", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: false, xg: false, team_stats: false }, availability_status: "NO_FORECAST", sources: {} },
+              fixtures: [
+                {
+                  id: "fix-league", kickoff_at: "2026-09-29T14:00:00Z", status: "SCHEDULED", lifecycle_state: "UPCOMING", result_score_basis: "UNKNOWN",
+                  home: { id: "h1", name: "Arsenal", crest_url: null, standing: { position: 2, label: "2nd in league standings", scope: "LEAGUE" } },
+                  away: { id: "a1", name: "Chelsea", crest_url: null, standing: { position: 5, label: "5th in league standings", scope: "LEAGUE" } },
+                  home_score: null, away_score: null, venue: null, round: "Regular Season - 6", forecast_availability: "NOT_ENOUGH_HISTORY", forecast: null,
+                },
+              ],
+            },
+            {
+              competition: { id: "comp-cup", name: "FA Cup", country: "England", continent: "Europe", division: null, type: "CUP", season: "2026", availability: { fixtures: true, results: true, standings: false, h2h: false, forecast: false, xg: false, team_stats: false }, availability_status: "NO_STANDINGS", sources: {} },
+              fixtures: [
+                {
+                  id: "fix-cup", kickoff_at: "2026-09-29T16:00:00Z", status: "SCHEDULED", lifecycle_state: "UPCOMING", result_score_basis: "UNKNOWN",
+                  home: { id: "h2", name: "Leeds", crest_url: null },
+                  away: { id: "a2", name: "Burnley", crest_url: null },
+                  home_score: null, away_score: null, venue: null, round: "Quarter-finals", forecast_availability: "NOT_ENOUGH_HISTORY", forecast: null,
+                },
+              ],
+            },
+          ],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return original(input, options);
+    }));
+
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("2 matching fixtures of 2");
+
+    const indicators = screen.getAllByTestId("team-standing-position");
+    expect(indicators).toHaveLength(2);
+    expect(indicators[0]).toHaveTextContent("2");
+    expect(indicators[0]).toHaveAttribute("aria-label", "2nd in league standings");
+    expect(indicators[1]).toHaveTextContent("5");
+    expect(indicators[1]).toHaveAttribute("aria-label", "5th in league standings");
+  });
 });

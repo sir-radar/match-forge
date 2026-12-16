@@ -81,3 +81,39 @@ def test_http_failure_preserves_status_without_exposing_credentials(status: int)
     assert "private-token" not in str(failure.value)
     assert len(calls) == 1
     assert body.closed
+
+
+def test_standings_preserves_stage_and_group_metadata() -> None:
+    payload = {
+        "standings": [
+            {
+                "stage": "GROUP_STAGE",
+                "type": "TOTAL",
+                "group": "GROUP_A",
+                "table": [{"position": 1, "team": {"id": 10}}],
+            },
+            {
+                "stage": "LEAGUE_STAGE",
+                "type": "TOTAL",
+                "group": None,
+                "table": [{"position": 2, "team": {"id": 20}}],
+            },
+        ]
+    }
+    client = FootballDataOrgClient(
+        "secret", transport=lambda _url, _headers: json.dumps(payload).encode()
+    )
+
+    assert client.standings("CL", 2026).rows == (
+        {
+            "position": 1,
+            "team": {"id": 10},
+            "_standing_stage": "GROUP_STAGE",
+            "_standing_group": "GROUP_A",
+        },
+        {
+            "position": 2,
+            "team": {"id": 20},
+            "_standing_stage": "LEAGUE_STAGE",
+        },
+    )

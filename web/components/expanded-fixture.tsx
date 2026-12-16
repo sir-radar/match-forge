@@ -15,6 +15,7 @@ import { ForecastReading, MarketExplorer } from "@/components/market-explorer";
 import { HighProbabilityMarketsPanel } from "@/components/high-probability-markets-panel";
 import type { InterpretationResponse } from "@/lib/interpretation";
 import { RivalryNote } from "@/components/rivalry-badge";
+import { TeamName } from "@/components/team-name";
 import type { FixtureChanges } from "@/components/fixture-explorer";
 import { pendingResultLabel } from "@/lib/fixture-filters";
 
@@ -27,7 +28,7 @@ export function ExpandedFixture({ fixture, competition, changes }: { fixture: Fi
 
   return <div className="expanded-panel">
     <div className="match-identity">
-      <div><small>{competition.name} · {fixture.round ?? "Current round"}</small><h3>{fixture.home.name} <span>vs</span> {fixture.away.name}</h3><p>{fixture.venue ?? "Venue unavailable"} · {formatDateTime(fixture.kickoff_at)}</p>{fixture.rivalry && <RivalryNote rivalry={fixture.rivalry} />}{fixture.last_successful_update && <p className="provider-observation">Last verified <time dateTime={fixture.last_successful_update}>{formatDateTime(fixture.last_successful_update)}</time></p>}</div>
+      <div><small>{competition.name} · {fixture.round ?? "Current round"}</small><h3><TeamName team={fixture.home} /> <span>vs</span> <TeamName team={fixture.away} /></h3><p>{fixture.venue ?? "Venue unavailable"} · {formatDateTime(fixture.kickoff_at)}</p>{fixture.rivalry && <RivalryNote rivalry={fixture.rivalry} />}{fixture.last_successful_update && <p className="provider-observation">Last verified <time dateTime={fixture.last_successful_update}>{formatDateTime(fixture.last_successful_update)}</time></p>}</div>
       <span className={`status-badge ${fixture.forecast ? "ok" : "muted"}`}>{fixture.forecast ? "Pre-match forecast" : availabilityCopy(fixture.forecast_availability)}</span>
     </div>
     {fixture.forecast && <section className="forecast-hero" aria-label="MatchForge forecast">
@@ -184,7 +185,7 @@ function LiveScorePanel({ fixture, live }: { fixture: Fixture; live: LiveMatch }
   const lifecycleConflict = live.status === "SCHEDULED" && live.events.some((event) => event.minute !== null && event.minute > 0);
   return <>
     {lifecycleConflict && <p role="status">Match status unresolved: timed incidents are available while the fixture is listed as scheduled. Score and lifecycle data may be missing or inconsistent. Incidents do not establish a result or confirm fixture identity.</p>}
-    <section className="panel live-score-panel"><header><h4>Live score</h4><span className={`status-badge ${scoreState.status === "LIVE" && !pendingResultLabel(fixture) ? "live" : "muted"}`}>{clock}</span></header><div className="live-score"><span>{live.home.name}</span><b>{score}</b><span>{live.away.name}</span></div><div className="live-scorers"><GoalList name={live.home.name} goals={homeGoals} /><GoalList name={live.away.name} goals={awayGoals} /></div></section>
+    <section className="panel live-score-panel"><header><h4>Live score</h4><span className={`status-badge ${scoreState.status === "LIVE" && !pendingResultLabel(fixture) ? "live" : "muted"}`}>{clock}</span></header><div className="live-score"><span><TeamName team={live.home.standing ? live.home : fixture.home} /></span><b>{score}</b><span><TeamName team={live.away.standing ? live.away : fixture.away} /></span></div><div className="live-scorers"><GoalList name={live.home.name} goals={homeGoals} /><GoalList name={live.away.name} goals={awayGoals} /></div></section>
   </>;
 }
 

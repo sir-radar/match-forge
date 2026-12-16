@@ -145,3 +145,9 @@
 .operation-feedback-dismiss-all{border:1px solid var(--highest);border-radius:2px;background:var(--lowest);color:var(--muted);padding:3px 8px;font:10px "JetBrains Mono",monospace;cursor:pointer}
 .operation-feedback-dismiss-all:hover,.operation-feedback-dismiss-all:focus-visible{color:var(--ink);border-color:var(--secondary);outline:none}
 @media(max-width:760px){.fixture-group>header{flex-wrap:wrap;gap:6px}.fixture-group-meta{margin-left:auto}.competition-integrity-btn{min-width:34px;min-height:34px}.icon-action-btn[data-tooltip]:hover::after,.icon-action-btn[data-tooltip]:focus-visible::after{right:auto;left:0;max-width:calc(100vw - 24px)}}
+
+.team-name-inline{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;vertical-align:middle}
+.team-name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-rank{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;min-width:18px;height:18px;padding:0 4px;border-radius:9999px;background:var(--high);border:1px solid var(--highest);color:var(--muted);font:700 10px/1 "JetBrains Mono",monospace;font-variant-numeric:tabular-nums}
+.match-identity h3 .team-rank{min-width:20px;height:20px;font-size:11px;color:var(--ink)}
+@media(max-width:760px){.team-name-text{white-space:normal}.team-rank{min-width:17px;height:17px;font-size:9px}}

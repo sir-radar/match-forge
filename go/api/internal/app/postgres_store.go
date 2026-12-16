@@ -318,11 +318,17 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 	if err := store.attachFixtureHighProbabilitySummaries(ctx, querier, groups); err != nil {
 		return nil, err
 	}
+	if err := store.attachFixtureStandings(ctx, querier, groups); err != nil {
+		return nil, err
+	}
 	return groups, nil
 }
 
 func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID string) (LiveMatch, error) {
 	var item LiveMatch
+	var comp Competition
+	var kickoffAt time.Time
+	var roundName *string
 	var eventsJSON, statisticsJSON []byte
 	var scoreProvider, scoreMatchID, eventProvider, eventMatchID, statsProvider, statsMatchID *string
 	var scoreObserved, scoreFetched, eventObserved, eventFetched, statsObserved, statsFetched *time.Time
@@ -330,6 +336,8 @@ func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID st
 	var scoreUpdated *time.Time
 	err := store.pool.QueryRow(ctx, `
 		SELECT pf.fixture_id::text, pf.status,
+		       pc.competition_id::text, pc.name, pc.competition_type, pc.season_label,
+		       pf.kickoff_at, pf.round_name,
 		       home.team_id::text, home.name, home.crest_url,
 		       away.team_id::text, away.name, away.crest_url,
 		       COALESCE(score.home_score, pf.home_score), COALESCE(score.away_score, pf.away_score),
@@ -363,6 +371,7 @@ func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID st
                       AND held.source_updated_at<score.source_updated_at), false)
             )
 		FROM football.product_effective_fixtures pf
+		JOIN football.product_competitions pc ON pc.competition_id = pf.competition_id
 		JOIN football.product_teams home ON home.team_id = pf.home_team_id
 		JOIN football.product_teams away ON away.team_id = pf.away_team_id
 		LEFT JOIN LATERAL (
@@ -378,6 +387,8 @@ func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID st
 		WHERE pf.fixture_id::text = $1`, fixtureID,
 	).Scan(
 		&item.FixtureID, &item.Status,
+		&comp.ID, &comp.Name, &comp.Type, &comp.Season,
+		&kickoffAt, &roundName,
 		&item.Home.ID, &item.Home.Name, &item.Home.CrestURL,
 		&item.Away.ID, &item.Away.Name, &item.Away.CrestURL,
 		&item.HomeScore, &item.AwayScore, &item.MatchMinute, &item.AddedTime, &item.Period,
@@ -408,6 +419,22 @@ func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID st
 		"statistics": len(item.Statistics) > 0,
 	}
 	item.Partial = item.ScoreConflict || item.ResourceIdentityConflict || !item.Availability["score"] || !item.Availability["events"] || !item.Availability["statistics"]
+	singleGroup := []FixtureGroup{{
+		Competition: comp,
+		Fixtures: []Fixture{{
+			ID:        item.FixtureID,
+			KickoffAt: kickoffAt,
+			Status:    item.Status,
+			Home:      item.Home,
+			Away:      item.Away,
+			Round:     roundName,
+		}},
+	}}
+	if err := store.attachFixtureStandings(ctx, store.pool, singleGroup); err != nil {
+		return LiveMatch{}, err
+	}
+	item.Home = singleGroup[0].Fixtures[0].Home
+	item.Away = singleGroup[0].Fixtures[0].Away
 	return item, nil
 }
 
