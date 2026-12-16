@@ -11,6 +11,7 @@ from typing import cast
 
 from football.contracts.source import canonical_json_bytes
 from football.forecasting.fresh_corpus import semantic_sha256
+from football.storage.hashing import sha256_file_digest
 
 PROTOCOL_ID = "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_REEVALUATION_V1_1"
 PARENT_PROTOCOL_ID = "MATCHFORGE_FULL_COVERAGE_CHALLENGERS_V2_REEVALUATION_V1"
@@ -240,7 +241,7 @@ def _json(path: Path) -> dict[str, object]:
 
 def _sha256(path: Path) -> str:
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        return sha256_file_digest(path)
     except OSError as error:
         raise ReEvaluationPreflightError(f"cannot hash frozen input: {path}") from error
 
