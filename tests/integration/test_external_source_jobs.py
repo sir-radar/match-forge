@@ -398,3 +398,188 @@ def test_eaglepredict_and_statarea_persist_through_retain_predictions(source_dat
                    WHERE p.source_code=%s""",
                 (code,),
             ).fetchall() == [(code, expected_fixture_id)]
+
+
+def test_btfstats_and_missing_provider_ids_persist_through_retain_predictions(
+    source_database_url,
+):
+    import html as html_lib
+    from collections import Counter
+    from datetime import UTC, datetime
+
+    from football.product.external_prediction_eaglepredict import parse_eaglepredict
+    from football.product.external_prediction_providers import btfstats_page_url, parse_btfstats
+    from football.product.external_prediction_statarea import parse_statarea
+    from football.product.external_predictions import retain_predictions
+
+    target_day = date(2026, 12, 16)
+    observed_at = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    btfstats_url = btfstats_page_url(target_day, target_day)
+    btfstats_payload = json.dumps(
+        {
+            "date": "2026-12-16",
+            "timezone": "UTC",
+            "fixtures": [
+                {
+                    "id": 2866923,
+                    "ts": 1797323400,
+                    "country": "Australia",
+                    "league": "A-League Men",
+                    "home": "Adelaide United",
+                    "away": "Brisbane Roar Fc",
+                    "tips": [{"p": "FT", "type": 0, "sel": "Away", "o": 3.2, "b": "bet365"}],
+                },
+                {
+                    "id": None,
+                    "ts": 1797361200,
+                    "country": "England",
+                    "league": "League Two",
+                    "home": "Colchester",
+                    "away": "Port Vale",
+                    "tips": [{"p": "FT", "type": 1, "sel": "Over 2.5"}],
+                },
+                {
+                    "id": "",
+                    "ts": 1797361200,
+                    "country": "England",
+                    "league": "League One",
+                    "home": "Bolton",
+                    "away": "Wigan",
+                    "tips": [{"p": "FT", "type": 4, "sel": "GG"}],
+                },
+            ],
+        }
+    )
+    snapshot = html_lib.escape(
+        json.dumps({"data": {"selectedDate": "2026-12-16", "timezone": "Africa/Lagos"}}),
+        quote=True,
+    )
+    ld_json = json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": [
+                {
+                    "@type": "SportsEvent",
+                    "startDate": "2026-12-16T18:30:00.000000Z",
+                    "location": {"@type": "Place", "name": "Premier League"},
+                    "homeTeam": {"@type": "SportsTeam", "name": "Manchester City"},
+                    "awayTeam": {"@type": "SportsTeam", "name": "Tottenham"},
+                }
+            ],
+        }
+    )
+    eagle_missing_html = f"""<!doctype html><html>
+      <head><script type="application/ld+json">{ld_json}</script></head>
+      <body>
+      <div wire:snapshot="{snapshot}">
+        <div><a href="https://eaglepredict.com/predictions/league/england-premier-league/">
+          Premier League</a></div>
+        <div class="card">
+          <div class="grid" data-f-id="">
+            <div class="flex items-center">
+              <div><p>19:30</p></div>
+              <div class="ml-auto text-right">Manchester City</div>
+            </div>
+            <div><span>-</span></div>
+            <div class="flex items-center"><img alt="Tottenham" /><div>Tottenham</div></div>
+          </div>
+          <span class="btn-prediction-calendar">Manchester City Win</span>
+        </div>
+      </div></body></html>"""
+    statarea_missing_html = """<!doctype html><html>
+      <head><meta name="pubdate" content="2026-12-16"></head>
+      <body><div class="competition">
+        <div class="header"><div class="name">SPAIN - LA LIGA</div></div>
+        <div class="body"><div class="match" id="">
+          <div class="matchrow">
+            <div class="tip"><div class="value"><div class="type1">1</div></div></div>
+            <div class="teams">
+              <div class="ownheader">2026-12-16 20:00</div>
+              <div class="hostteam"><div class="name"><a href="#">Real Madrid</a></div></div>
+              <div class="guestteam"><div class="name"><a href="#">Barcelona</a></div></div>
+            </div>
+          </div>
+        </div></div>
+      </div></body></html>"""
+
+    btf_rows = parse_btfstats(btfstats_payload, target_day, btfstats_url, Counter())
+    eagle_rows = parse_eaglepredict(
+        eagle_missing_html, target_day, "https://eaglepredict.com/predictions/straight-win/"
+    )
+    statarea_rows = parse_statarea(
+        statarea_missing_html,
+        target_day,
+        "https://www.statarea.com/predictions/date/2026-12-16/competition",
+    )
+    assert len(btf_rows) == 3
+    assert len(eagle_rows) == 1
+    assert len(statarea_rows) == 1
+
+    with psycopg.connect(source_database_url) as conn:
+        btf_pub = retain_predictions(
+            conn,
+            btf_rows,
+            source_code="btfstats",
+            collected_at=observed_at,
+            commit=True,
+            date_validated=True,
+        )
+        assert btf_pub.inserted == 3
+        assert btf_pub.persistence_failures == 0
+
+        # Idempotent retry must not insert duplicates or fail.
+        btf_retry = retain_predictions(
+            conn,
+            btf_rows,
+            source_code="btfstats",
+            collected_at=observed_at,
+            commit=True,
+            date_validated=True,
+        )
+        assert btf_retry.inserted == 0
+        assert btf_retry.existing == 3
+        assert btf_retry.persistence_failures == 0
+
+        assert conn.execute(
+            """SELECT home_team_text, provider_code, provider_fixture_id
+               FROM football.external_predictions
+               WHERE source_code='btfstats'
+               ORDER BY home_team_text"""
+        ).fetchall() == [
+            ("Adelaide United", "btfstats", "2866923"),
+            ("Bolton", None, None),
+            ("Colchester", None, None),
+        ]
+        assert conn.execute(
+            """SELECT p.home_team_text, e.provider_code, e.provider_fixture_id
+               FROM football.external_prediction_fixture_evidence e
+               JOIN football.external_predictions p USING (prediction_id)
+               WHERE p.source_code='btfstats'
+               ORDER BY p.home_team_text"""
+        ).fetchall() == [
+            ("Adelaide United", "btfstats", "2866923"),
+            ("Bolton", None, None),
+            ("Colchester", None, None),
+        ]
+
+        for code, expected_home, rows in (
+            ("eaglepredict", "Manchester City", eagle_rows),
+            ("statarea", "Real Madrid", statarea_rows),
+        ):
+            pub = retain_predictions(
+                conn,
+                rows,
+                source_code=code,
+                collected_at=observed_at,
+                commit=True,
+                date_validated=True,
+            )
+            assert pub.inserted == 1
+            assert pub.persistence_failures == 0
+            assert conn.execute(
+                """SELECT provider_code, provider_fixture_id
+                   FROM football.external_predictions
+                   WHERE source_code=%s AND home_team_text=%s""",
+                (code, expected_home),
+            ).fetchall() == [(None, None)]

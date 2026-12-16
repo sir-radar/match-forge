@@ -213,3 +213,31 @@ def test_btfstats_collect_sources_and_duplicate_dedup() -> None:
         groups.add(row)
     assert groups.duplicates == 5
     assert len(groups.accepted()) == 5
+
+
+@pytest.mark.parametrize("raw_id", [None, "", "   ", True])
+def test_parse_btfstats_clears_provider_code_when_fixture_id_missing_or_blank(
+    raw_id: object,
+) -> None:
+    day = date(2026, 12, 16)
+    url = btfstats_page_url(day, day)
+    fixture: dict[str, object] = {
+        "ts": 1797323400,
+        "country": "Australia",
+        "league": "A-League Men",
+        "home": "Adelaide United",
+        "away": "Brisbane Roar Fc",
+        "tips": [{"p": "FT", "type": 0, "sel": "Away", "o": 3.2, "b": "bet365"}],
+    }
+    if raw_id is not None:
+        fixture["id"] = raw_id
+    payload = json.dumps({"date": "2026-12-16", "timezone": "UTC", "fixtures": [fixture]})
+
+    rows = parse_btfstats(payload, day, url, Counter())
+    assert len(rows) == 1
+    assert rows[0].provider_code is None
+    assert rows[0].provider_fixture_id is None
+    assert rows[0].market == "RESULT_1X2"
+    assert rows[0].selection == "AWAY_WIN"
+    assert rows[0].source_odds == pytest.approx(3.2)
+    assert rows[0].source_bookmaker == "bet365"

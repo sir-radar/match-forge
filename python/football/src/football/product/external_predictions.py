@@ -29,6 +29,17 @@ def settle_external_predictions(connection: Connection[Any], settled_at: datetim
     return settle_pending_predictions(connection, settled_at)
 
 
+def _validate_provider_identity(
+    provider_code: str | None, provider_fixture_id: str | None
+) -> None:
+    if provider_code is not None and not provider_code.strip():
+        raise ValueError("provider_code must be a non-empty string when set")
+    if provider_fixture_id is not None and not provider_fixture_id.strip():
+        raise ValueError("provider_fixture_id must be a non-empty string when set")
+    if (provider_code is None) != (provider_fixture_id is None):
+        raise ValueError("provider_code and provider_fixture_id must be supplied together")
+
+
 @dataclass(frozen=True, slots=True)
 class ImportedPrediction:
     source_page: str
@@ -51,6 +62,9 @@ class ImportedPrediction:
     source_bookmaker: str | None = None
     source_published_at: datetime | None = None
     provider_metadata: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        _validate_provider_identity(self.provider_code, self.provider_fixture_id)
 
 
 def r2bet_match_id(reference: str | None) -> str | None:
@@ -254,6 +268,7 @@ def retain_predictions(
     )
     resolved_rows = []
     for row in rows:
+        _validate_provider_identity(row.provider_code, row.provider_fixture_id)
         if row.market == "UNMAPPED" and alias_overrides:
             interpreted = interpret_market(
                 row.original_selection or row.selection,
@@ -395,6 +410,7 @@ def record_fixture_evidence(
     archive_sha256: str | None = None,
 ) -> bool:
     """Retain new fixture facts independently of the immutable pick revision."""
+    _validate_provider_identity(row.provider_code, row.provider_fixture_id)
     if not any(
         (
             row.provider_code,

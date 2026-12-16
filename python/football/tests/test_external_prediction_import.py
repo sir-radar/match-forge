@@ -135,3 +135,61 @@ def test_fixture_reference_requires_a_known_provider_namespace(
     from football.product.external_predictions import provider_fixture_reference
 
     assert provider_fixture_reference(reference) == expected
+
+
+@pytest.mark.parametrize(
+    ("provider_code", "provider_fixture_id", "message"),
+    [
+        (None, "2866923", "supplied together"),
+        ("btfstats", None, "supplied together"),
+        ("", "2866923", "non-empty string"),
+        ("   ", "2866923", "non-empty string"),
+        ("btfstats", "", "non-empty string"),
+        ("btfstats", "   ", "non-empty string"),
+    ],
+)
+def test_imported_prediction_rejects_mismatched_or_blank_provider_identity(
+    provider_code: str | None, provider_fixture_id: str | None, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        ImportedPrediction(
+            source_page="https://example.test/picks",
+            prediction_date=date(2026, 9, 30),
+            original_date_text="2026-09-30",
+            competition="Premier League",
+            home_team="Arsenal FC",
+            away_team="Chelsea FC",
+            market="RESULT_1X2",
+            selection="HOME_WIN",
+            provider_code=provider_code,
+            provider_fixture_id=provider_fixture_id,
+        )
+
+
+def test_imported_prediction_accepts_paired_or_absent_provider_identity() -> None:
+    absent = ImportedPrediction(
+        source_page="https://example.test/picks",
+        prediction_date=date(2026, 9, 30),
+        original_date_text="2026-09-30",
+        competition="Premier League",
+        home_team="Arsenal FC",
+        away_team="Chelsea FC",
+        market="RESULT_1X2",
+        selection="HOME_WIN",
+        provider_code=None,
+        provider_fixture_id=None,
+    )
+    paired = ImportedPrediction(
+        source_page="https://example.test/picks",
+        prediction_date=date(2026, 9, 30),
+        original_date_text="2026-09-30",
+        competition="Premier League",
+        home_team="Arsenal FC",
+        away_team="Chelsea FC",
+        market="RESULT_1X2",
+        selection="HOME_WIN",
+        provider_code="btfstats",
+        provider_fixture_id="2866923",
+    )
+    assert absent.provider_code is None and absent.provider_fixture_id is None
+    assert paired.provider_code == "btfstats" and paired.provider_fixture_id == "2866923"
