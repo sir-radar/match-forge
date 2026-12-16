@@ -296,3 +296,31 @@ def test_cli_repair_and_retry_commands(monkeypatch: Any, capsys: Any) -> None:
     assert calls[1]["provider"] == "fotmob"
     first_json = capsys.readouterr().out.strip().split("}\n{")[0] + "}"
     assert json.loads(first_json)["status"] == "SUCCEEDED"
+
+
+def test_release_lock_rolls_back_aborted_transaction_before_unlock() -> None:
+    from football.product.provider_coverage_recovery import _release_lock
+    from psycopg.pq import TransactionStatus
+
+    events: list[str] = []
+
+    class _Info:
+        transaction_status = TransactionStatus.INERROR
+
+    class _Conn:
+        info = _Info()
+
+        def rollback(self) -> None:
+            events.append("rollback")
+            self.info.transaction_status = TransactionStatus.IDLE
+
+        def execute(self, sql: str, _params: Any = None) -> None:
+            if self.info.transaction_status == TransactionStatus.INERROR:
+                raise RuntimeError("InFailedSqlTransaction")
+            events.append(f"execute:{sql.strip().split()[0]}")
+
+        def commit(self) -> None:
+            events.append("commit")
+
+    _release_lock(_Conn(), "soccerway")  # type: ignore[arg-type]
+    assert events == ["rollback", "execute:SELECT", "commit"]

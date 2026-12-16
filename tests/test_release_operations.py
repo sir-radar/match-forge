@@ -2600,3 +2600,56 @@ def test_governed_duplicate_deletion_worker_completes_and_resumes(
     assert worker.governed_duplicate_deletion(operation, progress, state["running"]) is True
     assert progress["status"] == "COMPLETED"
     assert progress["deleted"] == 15
+
+
+def test_resolution_operation_handlers_request_writable_connections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from football.product import (
+        competition_identity_aliases,
+        external_match_recovery,
+        external_prediction_recovery,
+        fixture_deletion,
+        fixture_requalification,
+        mapping_convergence,
+        provider_coverage_recovery,
+    )
+
+    connect_calls: list[dict[str, Any]] = []
+
+    def fake_connect(**kwargs: Any) -> FakeWritableConnection:
+        connect_calls.append(kwargs)
+        return FakeWritableConnection()
+
+    state = serving_state(ledger_operation(id="op"), releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", fake_connect)
+    monkeypatch.setattr(competition_identity_aliases, "refresh_identity_aliases", lambda _db: {})
+    monkeypatch.setattr(
+        provider_coverage_recovery, "repair_provider_coverage_gaps", lambda *_a, **_kw: {}
+    )
+    monkeypatch.setattr(mapping_convergence, "converge_all_providers", lambda *_a, **_kw: {})
+    monkeypatch.setattr(external_match_recovery, "recover", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        external_prediction_recovery,
+        "reconcile_external_predictions",
+        lambda *_a, **_kw: {"counts": {}},
+    )
+    monkeypatch.setattr(
+        fixture_requalification, "requalify_provisional_unlocked", lambda *_a, **_kw: []
+    )
+    monkeypatch.setattr(
+        fixture_deletion, "run_cycle", lambda *_a, **_kw: {"status": "COMPLETED", "deleted": 0}
+    )
+
+    for handler, fn in (
+        (operations.RETRY_RECOVERABLE_MAPPINGS_HANDLER, worker.retry_recoverable_mappings),
+        (operations.SETTLE_EXTERNAL_PREDICTIONS_HANDLER, worker.settle_external_predictions),
+        (operations.REQUALIFY_PROVISIONAL_FIXTURES_HANDLER, worker.requalify_provisional_fixtures),
+        (operations.GOVERNED_DUPLICATE_DELETION_HANDLER, worker.governed_duplicate_deletion),
+    ):
+        op = ledger_operation(id=f"op-{handler}", handler=handler)
+        assert fn(op, {}, state["running"]) is True
+
+    assert len(connect_calls) == 4
+    assert all(call.get("read_only") is False for call in connect_calls)

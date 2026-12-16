@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from psycopg import Connection, Error
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
 from football.product.mapping_convergence import (
@@ -38,6 +39,9 @@ def _acquire_lock(connection: Connection[Any], provider: str) -> bool:
 
 
 def _release_lock(connection: Connection[Any], provider: str) -> None:
+    info = getattr(connection, "info", None)
+    if info is not None and info.transaction_status != TransactionStatus.IDLE:
+        connection.rollback()
     connection.execute(
         "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
         (f"coverage-gap-repair:{provider}",),

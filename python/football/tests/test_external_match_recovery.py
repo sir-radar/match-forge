@@ -360,9 +360,12 @@ def test_team_alias_repair_and_category_protection(monkeypatch: pytest.MonkeyPat
     }
 
     # Corroborated senior alias -> persisted
-    assert inv._repair_candidate_team_alias(
-        object(), _source(home_team="Cagliari", away_team="Venezia"), base_candidate, {}
-    ) == 1
+    assert (
+        inv._repair_candidate_team_alias(
+            object(), _source(home_team="Cagliari", away_team="Venezia"), base_candidate, {}
+        )
+        == 1
+    )
     assert len(recorded) == 1
     assert recorded[0]["confidence"] == "CORROBORATED"
 
@@ -373,12 +376,15 @@ def test_team_alias_repair_and_category_protection(monkeypatch: pytest.MonkeyPat
         ("Arsenal B", "Arsenal", {}),
         ("Venezia", "Venezia FC", {"venezia": (uuid4(),)}),
     ):
-        assert inv._repair_candidate_team_alias(
-            object(),
-            _source(home_team="Cagliari", away_team=bad_away),
-            {**base_candidate, "away_team": cat_away},
-            known,
-        ) == 0
+        assert (
+            inv._repair_candidate_team_alias(
+                object(),
+                _source(home_team="Cagliari", away_team=bad_away),
+                {**base_candidate, "away_team": cat_away},
+                known,
+            )
+            == 0
+        )
     assert len(recorded) == 1
 
 
@@ -397,7 +403,13 @@ def test_provider_outage_and_concurrent_lock_safety(tmp_path: Path) -> None:
     retriever = DefaultLiveFixtureRetriever(client=FailingClient())  # type: ignore[arg-type]
     result = LiveRetrievalResult()
     retriever._fetch_range(
-        object(), object(), FailingClient(), 140, 2026, [date(2026, 12, 12)], result  # type: ignore[arg-type]
+        object(),
+        object(),
+        FailingClient(),
+        140,
+        2026,
+        [date(2026, 12, 12)],
+        result,  # type: ignore[arg-type]
     )
     assert result.provider_lookup_failures == 1
     assert result.providers_consulted[0]["status"] == "FAILED"
@@ -449,3 +461,106 @@ def test_append_auto_match_enqueues_settlement_refresh() -> None:
     )
     assert any("INSERT INTO football.external_prediction_context_matches" in s for s in executed)
     assert any("enqueue_external_prediction_refresh" in s for s in executed)
+
+
+class _InerrorTx:
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def __enter__(self) -> None:
+        from psycopg.pq import TransactionStatus
+
+        if self._conn.info.transaction_status == TransactionStatus.INERROR:
+            raise RuntimeError("InFailedSqlTransaction")
+        self._conn.events.append("tx_enter")
+
+    def __exit__(self, *_a: Any) -> None:
+        self._conn.events.append("tx_exit")
+
+
+class _InerrorCursor:
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *_a: Any) -> None:
+        return None
+
+    def execute(self, _sql: str, _params: Any = None) -> Any:
+        return self
+
+    def fetchone(self) -> dict[str, Any]:
+        return {
+            "effective_match_status": "UNMATCHED",
+            "conflicting": False,
+            "finalized": False,
+            "classification": "UNMATCHED",
+            "basis": "POLICY",
+            "reason": "NO_MATCH",
+            "evidence": {},
+        }
+
+
+class _InerrorConn:
+    closed = False
+    broken = False
+
+    def __init__(self) -> None:
+        from psycopg.pq import TransactionStatus
+
+        self.events: list[str] = []
+        self.info = type("_Info", (), {"transaction_status": TransactionStatus.IDLE})()
+
+    def rollback(self) -> None:
+        from psycopg.pq import TransactionStatus
+
+        self.events.append("rollback")
+        self.info.transaction_status = TransactionStatus.IDLE
+
+    def commit(self) -> None:
+        from psycopg.pq import TransactionStatus
+
+        self.info.transaction_status = TransactionStatus.IDLE
+
+    def transaction(self) -> _InerrorTx:
+        return _InerrorTx(self)
+
+    def cursor(self, **_kw: Any) -> _InerrorCursor:
+        return _InerrorCursor()
+
+    def execute(self, _sql: str, _params: Any = None) -> None:
+        return None
+
+
+def test_rematch_rolls_back_inerror_transaction_on_non_fatal_sql_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+    from football.product import external_match_recovery, pair_failures
+    from football.product.external_match_recovery import _Outcome, _rematch
+    from psycopg.pq import TransactionStatus
+
+    conn = _InerrorConn()
+
+    def fail_rematch(*_a: Any, **_kw: Any) -> None:
+        conn.info.transaction_status = TransactionStatus.INERROR
+        raise psycopg.errors.ReadOnlySqlTransaction("read-only")
+
+    monkeypatch.setattr(external_match_recovery, "reconcile_pending_prediction", fail_rematch)
+    monkeypatch.setattr(pair_failures, "fatal", lambda *_a: False)
+    monkeypatch.setattr(external_match_recovery, "source_facts", lambda *_a: object())
+    monkeypatch.setattr(
+        external_match_recovery,
+        "_resolve_rematch_state",
+        lambda *_a: ("WAITING", "REMATCH_FAILED", {}),
+    )
+    summary: dict[str, Any] = {"failed": 0, "open": {}, "unresolved_reasons": {}}
+    _rematch(
+        conn,  # type: ignore[arg-type]
+        uuid4(),
+        _Outcome("WAITING", "TEST", {}),
+        object(),  # type: ignore[arg-type]
+        summary,
+    )
+    assert summary["failed"] == 1
+    assert conn.events[0] == "rollback"
+    assert "tx_enter" in conn.events

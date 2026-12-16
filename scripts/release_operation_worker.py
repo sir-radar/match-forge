@@ -1593,10 +1593,12 @@ class Worker:
         key = operation["id"]
         data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
         if not data_root.is_absolute():
-            data_root = self.agent.config.workspace / data_root
+            workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
+            data_root = workspace / data_root
         try:
-            with self.connect() as db:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 aliases = refresh_identity_aliases(db)
+                db.commit()
                 coverage_repair = repair_provider_coverage_gaps(
                     db,
                     data_root,
@@ -1604,7 +1606,9 @@ class Worker:
                     limit=200,
                     budget_seconds=90,
                 )
+                db.commit()
                 convergence = converge_all_providers(db, data_root, limit=200)
+                db.commit()
                 external_recovery = external_match_recovery.recover(
                     db,
                     data_root,
@@ -1650,7 +1654,7 @@ class Worker:
 
         key = operation["id"]
         try:
-            with self.connect() as db:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 result = reconcile_external_predictions(
                     db,
                     self.now(),
@@ -1695,7 +1699,7 @@ class Worker:
         total_promoted = int(progress.get("promoted", 0))
         batches = int(progress.get("batches", 0))
         try:
-            with self.connect() as db:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 while True:
                     remaining = self.timeout - (time.monotonic() - self.started)
                     if batches > 0 and remaining < 60:
@@ -1748,7 +1752,7 @@ class Worker:
         backup_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         remaining = max(60, int(self.timeout - (time.monotonic() - self.started) - 120))
         try:
-            with self.connect() as db:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 result = run_cycle(
                     db,
                     backup_root,
@@ -3330,7 +3334,8 @@ class Worker:
         )
         data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
         if not data_root.is_absolute():
-            data_root = self.agent.config.workspace / data_root
+            workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
+            data_root = workspace / data_root
         with psycopg.connect(
             self.environment["DATABASE_URL"],
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
