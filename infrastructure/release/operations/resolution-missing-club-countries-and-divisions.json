@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-resolution-missing-club-countries-and-divisions",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that empty-country single-country domestic clubs and 5 domestic league divisions are updated.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261216070735"],
+      "depends_on": []
+    }
+  ]
+}
