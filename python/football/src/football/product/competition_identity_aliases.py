@@ -303,6 +303,15 @@ CURATED_COMPETITION_ALIASES: tuple[CuratedCompetition, ...] = (
         _WIKI + "Liga_III",
         "ro",
     ),
+    CuratedCompetition(
+        "England",
+        ("League Cup", "EFL Cup"),
+        {
+            "PROVIDER_LABEL": ("EFL Cup",),
+            "SPONSOR_NAME": ("Carabao Cup",),
+        },
+        _WIKI + "EFL_Cup",
+    ),
 )
 
 
