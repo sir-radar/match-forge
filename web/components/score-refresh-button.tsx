@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { waitForPoll } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
-import { Icon } from "@/components/icon";
+import { IconActionButton } from "@/components/icon-action-button";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { buildScoreRefreshRepairFailureNotification, reportOperationalNotification } from "@/lib/operational-notifications";
 import {
@@ -149,10 +149,21 @@ export function useScoreRefresh(
 
 export function ScoreRefreshButton({ control }: { control: ScoreRefreshControl }) {
   const label = control.future ? "No scores to refresh for a future day" : "Refresh all scores";
-  const title = control.future ? label : `Refresh all scores for every competition on this day. ${SCORE_REFRESH_DESCRIPTION}`;
-  return <button type="button" className="score-refresh" aria-label={label} title={title} disabled={control.future || control.running} aria-busy={control.running} onClick={control.start}>
-    <Icon name="refresh" className={control.running ? "spinning" : ""} /><span>Refresh all scores</span>
-  </button>;
+  const tooltip = control.future ? label : `Refresh all scores for every competition on this day. ${SCORE_REFRESH_DESCRIPTION}`;
+  return (
+    <IconActionButton
+      icon="refresh"
+      label={label}
+      tooltip={tooltip}
+      spinning={control.running}
+      disabled={control.future}
+      busy={control.running}
+      onClick={control.start}
+      className="score-refresh"
+      tone="primary"
+      testId="refresh-all-scores"
+    />
+  );
 }
 
 export function ScoreRefreshStatus({ control }: { control: ScoreRefreshControl }) {

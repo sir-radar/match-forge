@@ -512,7 +512,173 @@ func (store *PostgresProductStore) FixtureContext(ctx context.Context, fixtureID
 	if err := store.addLiveContext(ctx, &item, kickoffAt, knowledgeCutoff); err != nil {
 		return MatchContext{}, err
 	}
+	if err := store.enrichFormMatchStats(ctx, &item, knowledgeCutoff); err != nil {
+		return MatchContext{}, err
+	}
 	return item, nil
+}
+
+type formMatchStats struct {
+	htHomeGoals     *int
+	htAwayGoals     *int
+	htHomeCorners   *int
+	htAwayCorners   *int
+	ftHomeCorners   *int
+	ftAwayCorners   *int
+	ftCornersPeriod string
+	homeYellowCards *int
+	awayYellowCards *int
+	yellowPeriod    string
+	homeRedCards    *int
+	awayRedCards    *int
+	redPeriod       string
+}
+
+func (store *PostgresProductStore) enrichFormMatchStats(ctx context.Context, item *MatchContext, cutoff time.Time) error {
+	seen := make(map[string]struct{})
+	var ids []string
+	for _, list := range [][]FormMatch{item.HomeForm, item.AwayForm} {
+		for _, match := range list {
+			if match.FixtureID == "" {
+				continue
+			}
+			if _, ok := seen[match.FixtureID]; !ok {
+				seen[match.FixtureID] = struct{}{}
+				ids = append(ids, match.FixtureID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	byFixture := make(map[string]*formMatchStats, len(ids))
+	ensure := func(id string) *formMatchStats {
+		s, ok := byFixture[id]
+		if !ok {
+			s = &formMatchStats{}
+			byFixture[id] = s
+		}
+		return s
+	}
+
+	htRows, err := store.pool.Query(ctx, `
+		SELECT DISTINCT ON (o.canonical_fixture_id)
+			o.canonical_fixture_id::text, o.home_score, o.away_score
+		FROM football.product_provider_fixture_observations o
+		JOIN football.source_snapshots snap ON snap.id = o.source_snapshot_id
+		WHERE o.canonical_fixture_id = ANY($1::uuid[])
+		  AND o.period = 'HT'
+		  AND o.home_score IS NOT NULL
+		  AND o.away_score IS NOT NULL
+		  AND o.observed_at <= $2
+		  AND snap.status = 'validated'
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM football.product_provider_fixture_observations other
+			JOIN football.source_snapshots osnap ON osnap.id = other.source_snapshot_id
+			WHERE other.canonical_fixture_id = o.canonical_fixture_id
+			  AND other.period = 'HT'
+			  AND other.home_score IS NOT NULL
+			  AND other.away_score IS NOT NULL
+			  AND other.observed_at <= $2
+			  AND osnap.status = 'validated'
+			  AND (other.home_score, other.away_score) IS DISTINCT FROM (o.home_score, o.away_score)
+		  )
+		ORDER BY o.canonical_fixture_id, coalesce(o.source_updated_at, o.observed_at) DESC, o.observed_at DESC, o.observation_id DESC`,
+		ids, cutoff)
+	if err != nil {
+		return err
+	}
+	defer htRows.Close()
+	for htRows.Next() {
+		var fid string
+		var homeScore, awayScore int
+		if err := htRows.Scan(&fid, &homeScore, &awayScore); err != nil {
+			return err
+		}
+		s := ensure(fid)
+		s.htHomeGoals = &homeScore
+		s.htAwayGoals = &awayScore
+	}
+	if err := htRows.Err(); err != nil {
+		return err
+	}
+
+	statRows, err := store.pool.Query(ctx, `
+		SELECT DISTINCT ON (d.fixture_id, d.metric, d.period)
+			d.fixture_id::text, d.metric, d.period, d.home_value::int, d.away_value::int
+		FROM football.fixture_statistic_decisions d
+		WHERE d.fixture_id = ANY($1::uuid[])
+		  AND d.metric IN ('corners', 'yellow_cards', 'red_cards')
+		  AND d.period IN ('FIRST_HALF', 'FULL_MATCH', 'REGULATION_90')
+		  AND d.disposition IN ('ACCEPTED', 'SINGLE_SOURCE')
+		  AND d.known_at <= $2
+		  AND d.home_value IS NOT NULL
+		  AND d.away_value IS NOT NULL
+		ORDER BY d.fixture_id, d.metric, d.period, d.decided_at DESC, d.decision_id DESC`,
+		ids, cutoff)
+	if err != nil {
+		return err
+	}
+	defer statRows.Close()
+	for statRows.Next() {
+		var fid, metric, period string
+		var homeVal, awayVal int
+		if err := statRows.Scan(&fid, &metric, &period, &homeVal, &awayVal); err != nil {
+			return err
+		}
+		s := ensure(fid)
+		h, a := homeVal, awayVal
+		switch metric {
+		case "corners":
+			if period == "FIRST_HALF" {
+				s.htHomeCorners = &h
+				s.htAwayCorners = &a
+			} else if period == "FULL_MATCH" || s.ftCornersPeriod != "FULL_MATCH" {
+				s.ftHomeCorners = &h
+				s.ftAwayCorners = &a
+				s.ftCornersPeriod = period
+			}
+		case "yellow_cards":
+			if period == "FULL_MATCH" || (period == "REGULATION_90" && s.yellowPeriod != "FULL_MATCH") {
+				s.homeYellowCards = &h
+				s.awayYellowCards = &a
+				s.yellowPeriod = period
+			}
+		case "red_cards":
+			if period == "FULL_MATCH" || (period == "REGULATION_90" && s.redPeriod != "FULL_MATCH") {
+				s.homeRedCards = &h
+				s.awayRedCards = &a
+				s.redPeriod = period
+			}
+		}
+	}
+	if err := statRows.Err(); err != nil {
+		return err
+	}
+
+	applyStats := func(list []FormMatch) {
+		for idx := range list {
+			s := byFixture[list[idx].FixtureID]
+			if s == nil {
+				continue
+			}
+			list[idx].HTHomeGoals = s.htHomeGoals
+			list[idx].HTAwayGoals = s.htAwayGoals
+			list[idx].HTHomeCorners = s.htHomeCorners
+			list[idx].HTAwayCorners = s.htAwayCorners
+			list[idx].FTHomeCorners = s.ftHomeCorners
+			list[idx].FTAwayCorners = s.ftAwayCorners
+			list[idx].HomeYellowCards = s.homeYellowCards
+			list[idx].AwayYellowCards = s.awayYellowCards
+			list[idx].HomeRedCards = s.homeRedCards
+			list[idx].AwayRedCards = s.awayRedCards
+		}
+	}
+	applyStats(item.HomeForm)
+	applyStats(item.AwayForm)
+	return nil
 }
 
 func (store *PostgresProductStore) ForecastHistory(ctx context.Context, fixtureID string) ([]ForecastRevision, error) {

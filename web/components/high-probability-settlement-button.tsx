@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { waitForPoll } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
 import type { HighProbabilitySettlementRun } from "@/lib/contracts";
-import { Icon } from "@/components/icon";
+import { IconActionButton } from "@/components/icon-action-button";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 
 const WATCH_MS = 10 * 60_000;
@@ -175,19 +175,21 @@ export function useHighProbabilitySettlement(onFinished: () => void): HighProbab
 }
 
 export function HighProbabilitySettlementButton({ control }: { control: HighProbabilitySettlementControl }) {
+  const tooltip = control.running
+    ? "Settling high-probability predictions…"
+    : "Settle High-Probability Predictions";
   return (
-    <button
-      type="button"
-      className="score-refresh"
-      aria-label="Settle High-Probability Predictions"
-      title="Settle eligible high-probability market predictions for finished fixtures"
-      disabled={control.running}
-      aria-busy={control.running}
+    <IconActionButton
+      icon={control.running ? "refresh" : "verified"}
+      label="Settle High-Probability Predictions"
+      tooltip={tooltip}
+      spinning={control.running}
+      busy={control.running}
       onClick={control.start}
-    >
-      <Icon name={control.running ? "refresh" : "verified"} className={control.running ? "spinning" : ""} />
-      <span>{control.running ? "Settling Predictions…" : "Settle High-Probability Predictions"}</span>
-    </button>
+      className="score-refresh"
+      tone="primary"
+      testId="settle-high-probability-predictions"
+    />
   );
 }
 

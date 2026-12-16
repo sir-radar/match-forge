@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import type { FixtureGroup } from "@/lib/contracts";
 import { displayDay } from "@/lib/display-date";
 import { selectAwaitingResultFixtureIds } from "@/lib/fixture-filters";
-import { Icon } from "@/components/icon";
+import { IconActionButton } from "@/components/icon-action-button";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { useVisibleFeedbackKeys } from "@/lib/operation-feedback";
 import {
@@ -356,45 +356,41 @@ export function CompetitionIntegrityButtons({
 
   return (
     <div className="competition-integrity-actions" role="group" aria-label={`${competitionName} integrity controls`}>
-      <button
-        type="button"
-        className="competition-integrity-btn"
-        aria-label={scoresLabel}
+      <IconActionButton
+        icon="refresh"
+        label={scoresLabel}
+        tooltip={scoresLabel}
         title={`${scoresLabel}. ${SCORE_REFRESH_DESCRIPTION}`}
-        data-tooltip={scoresLabel}
-        data-testid="competition-refresh-scores"
-        disabled={controls.future || scoresRunning}
-        aria-busy={scoresRunning}
+        spinning={scoresRunning}
+        disabled={controls.future}
+        busy={scoresRunning}
         onClick={() => controls.start(competitionId, "scores", competitionName)}
-      >
-        <Icon name="refresh" className={scoresRunning ? "spinning" : ""} />
-      </button>
-      <button
-        type="button"
         className="competition-integrity-btn"
-        aria-label={duplicatesLabel}
-        title={duplicatesLabel}
-        data-tooltip={duplicatesLabel}
-        data-testid="competition-resolve-duplicates"
-        disabled={duplicatesRunning}
-        aria-busy={duplicatesRunning}
+        variant="compact"
+        testId="competition-refresh-scores"
+      />
+      <IconActionButton
+        icon="git-merge"
+        label={duplicatesLabel}
+        tooltip={duplicatesLabel}
+        spinning={duplicatesRunning}
+        busy={duplicatesRunning}
         onClick={() => controls.start(competitionId, "duplicates", competitionName)}
-      >
-        <Icon name="git-merge" className={duplicatesRunning ? "spinning" : ""} />
-      </button>
-      <button
-        type="button"
         className="competition-integrity-btn"
-        aria-label={datesLabel}
-        title={datesLabel}
-        data-tooltip={datesLabel}
-        data-testid="competition-correct-dates"
-        disabled={datesRunning}
-        aria-busy={datesRunning}
+        variant="compact"
+        testId="competition-resolve-duplicates"
+      />
+      <IconActionButton
+        icon="calendar-check"
+        label={datesLabel}
+        tooltip={datesLabel}
+        spinning={datesRunning}
+        busy={datesRunning}
         onClick={() => controls.start(competitionId, "dates", competitionName)}
-      >
-        <Icon name="calendar-check" className={datesRunning ? "spinning" : ""} />
-      </button>
+        className="competition-integrity-btn"
+        variant="compact"
+        testId="competition-correct-dates"
+      />
     </div>
   );
 }

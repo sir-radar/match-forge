@@ -1,7 +1,7 @@
 "use client";
 
 import { useMatchdayRun, type MatchdayWatch } from "@/hooks/use-matchday-run";
-import { Icon } from "@/components/icon";
+import { IconActionButton } from "@/components/icon-action-button";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import {
@@ -57,9 +57,20 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
 
 export function CorrectFixtureDatesButton({ control }: { control: FixtureDateCorrectionControl }) {
   const label = "Identify and relocate incorrectly dated fixtures on this matchday";
-  return <button type="button" className="score-refresh" aria-label={label} title={label} disabled={control.running} aria-busy={control.running} onClick={control.start} data-testid="correct-fixture-dates">
-    <Icon name="calendar" className={control.running ? "spinning" : ""} /><span>Correct Fixture Dates</span>
-  </button>;
+  const tooltip = control.running ? "Correcting fixture dates…" : "Correct Fixture Dates";
+  return (
+    <IconActionButton
+      icon="calendar-check"
+      label={label}
+      tooltip={tooltip}
+      spinning={control.running}
+      busy={control.running}
+      onClick={control.start}
+      className="score-refresh"
+      tone="primary"
+      testId="correct-fixture-dates"
+    />
+  );
 }
 
 const when = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: DISPLAY_TIME_ZONE });

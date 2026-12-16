@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -443,5 +444,49 @@ func TestNewDatabasePoolAppliesAPISettings(t *testing.T) {
 	}
 	if jit := pool.Config().ConnConfig.RuntimeParams["jit"]; jit != "off" {
 		t.Fatalf("jit %q", jit)
+	}
+}
+
+func TestFormMatchStatsJSON(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	full := FormMatch{
+		Opponent:        "Arsenal",
+		Venue:           "HOME",
+		GoalsFor:        2,
+		GoalsAgainst:    1,
+		Result:          "W",
+		FixtureID:       "00000000-0000-0000-0000-000000000001",
+		HTHomeGoals:     intPtr(1),
+		HTAwayGoals:     intPtr(0),
+		HTHomeCorners:   intPtr(3),
+		HTAwayCorners:   intPtr(2),
+		FTHomeCorners:   intPtr(7),
+		FTAwayCorners:   intPtr(4),
+		HomeYellowCards: intPtr(2),
+		AwayYellowCards: intPtr(3),
+		HomeRedCards:    intPtr(0),
+		AwayRedCards:    intPtr(1),
+	}
+	encoded, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"ht_home_goals", "ht_away_goals", "ht_home_corners", "ht_away_corners", "ft_home_corners", "ft_away_corners", "home_yellow_cards", "away_yellow_cards", "home_red_cards", "away_red_cards"} {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("missing expected key %q in %s", key, string(encoded))
+		}
+	}
+
+	minimal := FormMatch{Opponent: "Chelsea", Venue: "AWAY", GoalsFor: 0, GoalsAgainst: 0, Result: "D"}
+	minEncoded, err := json.Marshal(minimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(minEncoded), "ht_home_goals") || strings.Contains(string(minEncoded), "ft_home_corners") {
+		t.Fatalf("unexpected nil stat fields serialized: %s", string(minEncoded))
 	}
 }
