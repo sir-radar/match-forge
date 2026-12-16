@@ -47,6 +47,10 @@ class ImportedPrediction:
     source_kickoff_text: str | None = None
     conflicting_fixture_references: tuple[str, ...] = ()
     original_selection: str | None = None
+    source_odds: float | None = None
+    source_bookmaker: str | None = None
+    source_published_at: datetime | None = None
+    provider_metadata: dict[str, Any] | None = None
 
 
 def r2bet_match_id(reference: str | None) -> str | None:
@@ -345,8 +349,10 @@ def _retain_prediction(
             prediction_id,revision_sha256,source_code,source_page,prediction_date,original_date_text,
             collected_at,fixture_id,competition_text,home_team_text,away_team_text,market,selection,
             match_status,source_kickoff_at,source_timezone,provider_code,provider_fixture_id,
-            mapping_provenance
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+            mapping_provenance,source_odds,source_bookmaker,source_published_at,provider_metadata
+        ) VALUES (
+            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s::jsonb
+        )
         ON CONFLICT (revision_sha256) DO NOTHING""",
         (
             prediction_id,
@@ -368,6 +374,12 @@ def _retain_prediction(
             row.provider_code,
             row.provider_fixture_id,
             json.dumps(provenance, sort_keys=True),
+            row.source_odds,
+            row.source_bookmaker,
+            row.source_published_at,
+            json.dumps(row.provider_metadata, sort_keys=True)
+            if row.provider_metadata is not None
+            else None,
         ),
     )
     return prediction_id, cursor.rowcount

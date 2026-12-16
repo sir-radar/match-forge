@@ -43,7 +43,10 @@ const (
 	defaultDedicatedChunkSize = 100
 )
 
-var overviewExcludedSources = []string{"predictz", "soccervital", "eaglepredict", "statarea"}
+var (
+	dedicatedExternalSources = []string{"predictz", "soccervital", "eaglepredict", "statarea", "btfstats"}
+	overviewExcludedSources  = dedicatedExternalSources
+)
 
 func mergeExcludedSources(existing, required []string) []string {
 	seen := make(map[string]struct{}, len(existing)+len(required))

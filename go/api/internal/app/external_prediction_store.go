@@ -99,6 +99,7 @@ const externalCandidateProjectionFromSQL = `
 const externalPredictionLightFromSQL = `
     FROM football.external_prediction_current ep
     JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
+    LEFT JOIN football.external_predictions raw_ep ON raw_ep.prediction_id=ep.prediction_id
     LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
     LEFT JOIN football.external_prediction_context_current context
       ON context.prediction_id=ep.prediction_id AND ep.effective_match_status<>'MATCHED'
@@ -111,6 +112,7 @@ const externalPredictionLightFromSQL = `
 const externalPredictionFromSQL = `
     FROM football.external_prediction_current ep
     JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
+    LEFT JOIN football.external_predictions raw_ep ON raw_ep.prediction_id=ep.prediction_id
     LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
     LEFT JOIN football.external_prediction_context_current context
       ON context.prediction_id=ep.prediction_id AND ep.effective_match_status<>'MATCHED'
@@ -376,6 +378,7 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
 	} else {
 		columns += "ep.source_revision_conflict"
 	}
+	columns += ",raw_ep.source_odds::double precision,raw_ep.source_bookmaker,raw_ep.source_published_at,raw_ep.provider_metadata"
 	bound := ""
 	var boundArgs []any
 	switch {
@@ -453,7 +456,8 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 		&item.Association.SettlementEligible, &item.Association.SettlementBlocker,
 		&item.Association.Evaluation, &item.SettlementRevisionID, &item.SettlementRecordedAt,
 		&item.SettlementVerificationReason, &rivalry.ID, &rivalry.Name, &rivalry.Kind, &rivalry.Types,
-		&rivalry.Summary, &item.SourceRevisionConflict); err != nil {
+		&rivalry.Summary, &item.SourceRevisionConflict,
+		&item.SourceOdds, &item.SourceBookmaker, &item.SourcePublishedAt, &item.ProviderMetadata); err != nil {
 		return item, err
 	}
 	item.Rivalry = rivalry.value()

@@ -676,6 +676,10 @@ export type ExternalPrediction = {
   result_provider: string | null;
   result_updated_at: string | null;
   rivalry: FixtureRivalry | null;
+  source_odds?: number | null;
+  source_bookmaker?: string | null;
+  source_published_at?: string | null;
+  provider_metadata?: Record<string, unknown> | null;
 };
 
 export type ExternalAssociation = {
@@ -1339,6 +1343,12 @@ export function parsePredictions(value: unknown): ExternalPrediction[] {
       result_provider: item.result_provider === undefined ? null : nullableText(item.result_provider, "result_provider"),
       result_updated_at: item.result_updated_at === undefined ? null : nullableTimestamp(item.result_updated_at, "result_updated_at"),
       rivalry: parseFixtureRivalry(item.rivalry),
+      ...(item.source_odds === undefined ? {} : { source_odds: nullableNumber(item.source_odds, "source_odds") }),
+      ...(item.source_bookmaker === undefined ? {} : { source_bookmaker: nullableText(item.source_bookmaker, "source_bookmaker") }),
+      ...(item.source_published_at === undefined ? {} : { source_published_at: nullableTimestamp(item.source_published_at, "source_published_at") }),
+      ...(item.provider_metadata === undefined || item.provider_metadata === null || typeof item.provider_metadata !== "object" || Array.isArray(item.provider_metadata)
+        ? {}
+        : { provider_metadata: item.provider_metadata as Record<string, unknown> }),
     };
   });
 }

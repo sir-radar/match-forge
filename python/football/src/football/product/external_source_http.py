@@ -8,7 +8,7 @@ import ipaddress
 import re
 import socket
 import ssl
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from random import uniform
@@ -165,6 +165,7 @@ def _request(
     extra_types: frozenset[str] = frozenset(),
     *,
     max_bytes: int = MAX_SAMPLE_BYTES,
+    extra_headers: Mapping[str, str] | None = None,
 ) -> tuple[int, str, str, bytes]:
     host = url.hostname
     assert host is not None
@@ -172,12 +173,16 @@ def _request(
     target = url.path or "/"
     if url.query:
         target += "?" + url.query
+    headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+    if extra_headers:
+        for key, value in extra_headers.items():
+            headers[key] = value
     connection = _PinnedHTTPS(host, addresses)
     try:
         connection.request(
             "GET",
             target,
-            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+            headers=headers,
         )
         response = connection.getresponse()
         content_type = response.headers.get_content_type()
@@ -261,11 +266,13 @@ class SourceReader:
         *,
         max_bytes: int = MAX_SAMPLE_BYTES,
         max_requests: int | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> None:
         self.origin = source_url(base)
         self.extra_types = extra_types
         self.max_bytes = max_bytes
         self.max_requests = _MAX_REQUESTS if max_requests is None else max_requests
+        self.extra_headers = dict(extra_headers) if extra_headers else {}
         self.requests = 0
         self.pages = 0
         self.bytes_read = 0
@@ -316,9 +323,14 @@ class SourceReader:
             self.requests += 1
             try:
                 response = (
-                    _request(url, extra_types)
+                    _request(url, extra_types, extra_headers=self.extra_headers)
                     if max_bytes == MAX_SAMPLE_BYTES
-                    else _request(url, extra_types, max_bytes=max_bytes)
+                    else _request(
+                        url,
+                        extra_types,
+                        max_bytes=max_bytes,
+                        extra_headers=self.extra_headers,
+                    )
                 )
             except OSError as error:
                 if attempt or self.requests == self.max_requests or not _transient_socket(error):
