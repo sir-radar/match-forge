@@ -379,6 +379,8 @@ def _rematch(
     except Error as error:
         if pair_failures.fatal(connection, error):
             raise
+        if connection.info.transaction_status == TransactionStatus.INERROR:
+            connection.rollback()
         LOGGER.warning("Rematch failed for %s (%s)", prediction_id, error.sqlstate)
         summary["failed"] += 1
         outcome = _Outcome("WAITING", "REMATCH_FAILED", {"sqlstate": error.sqlstate})
@@ -438,10 +440,14 @@ def _resolve_rematch_state(
             summary["repaired"] += 1
             summary["matched"] += 1
             summary["matched_after_recovery"] += 1
-            return "RESOLVED", "AUTO_MATCHED_SINGLE_RECOMMENDATION", {
-                "after": outcome.cause,
-                **auto_detail,
-            }
+            return (
+                "RESOLVED",
+                "AUTO_MATCHED_SINGLE_RECOMMENDATION",
+                {
+                    "after": outcome.cause,
+                    **auto_detail,
+                },
+            )
     if hold is not None:
         if hold == "EXPLICIT_REVIEW":
             summary["skipped_owner_protected"] += 1
