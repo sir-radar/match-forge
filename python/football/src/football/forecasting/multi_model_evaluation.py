@@ -11,10 +11,10 @@ from scipy.optimize import minimize
 from football.forecasting.contracts import MatchResultProbabilitiesV1
 from football.forecasting.evaluation import (
     EvaluatedMatchResultV1,
-    MatchOutcome,
     ReliabilityBinV1,
     evaluate_match_results,
 )
+from football.forecasting.metrics import match_outcome
 from football.forecasting.model_contracts import ModelForecast
 
 
@@ -113,7 +113,7 @@ def evaluate_model_forecasts(
                 draw=item.forecast.draw_probability,
                 away=item.forecast.away_probability,
             ),
-            outcome=_outcome(item.home_goals, item.away_goals),
+            outcome=match_outcome(item.home_goals, item.away_goals),
         )
         for item in observations
     )
@@ -256,11 +256,3 @@ def _class_calibration(
             )
         )
     return ClassCalibration(name, intercept, slope, tuple(bins))
-
-
-def _outcome(home_goals: int, away_goals: int) -> MatchOutcome:
-    if home_goals > away_goals:
-        return "HOME"
-    if home_goals < away_goals:
-        return "AWAY"
-    return "DRAW"

@@ -84,6 +84,20 @@ class BackfillSummary:
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
+    def record_result(self, result: str) -> None:
+        if result == "inserted":
+            self.matches_inserted += 1
+        elif result == "existing":
+            self.matches_existing += 1
+        elif result == "conflict":
+            self.result_conflicts += 1
+        elif result == "identity_conflict":
+            self.identity_conflicts += 1
+        elif result == "kickoff_revision":
+            self.kickoff_revisions += 1
+        else:
+            self.mapping_failures += 1
+
 
 def cache_resource(source: Path, cache_root: Path, provider: str, revision: str) -> Path:
     payload = source.read_bytes()

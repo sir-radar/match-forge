@@ -4,6 +4,8 @@ import math
 import random
 from dataclasses import dataclass
 
+from football.forecasting.metrics import quantile
+
 
 class BootstrapContractError(ValueError):
     """Paired bootstrap configuration or metric series is invalid."""
@@ -152,17 +154,7 @@ def _interval(
             for candidate, reference in zip(series.candidate, series.reference, strict=True)
         )
         / len(series.candidate),
-        lower_bound=_quantile(ordered, tail),
-        upper_bound=_quantile(ordered, 1.0 - tail),
+        lower_bound=quantile(ordered, tail),
+        upper_bound=quantile(ordered, 1.0 - tail),
         replicate_deltas=deltas,
     )
-
-
-def _quantile(ordered: tuple[float, ...], probability: float) -> float:
-    position = (len(ordered) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return ordered[lower]
-    fraction = position - lower
-    return ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction

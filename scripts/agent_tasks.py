@@ -1314,7 +1314,10 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
                 "Work locally from origin/main. No PR, merge or integration branch until "
                 "ownership is confirmed; the next agent command rechecks automatically."
             )
-        text = f"Task #{registration.number}: {registration.mode}; PR base {registration.base}."
+        text = (
+            f"Task #{registration.number}: {registration.mode}; PR base {registration.base}."
+            f"\nTask worktree: {agent.cwd}"
+        )
         if registration.standalone:
             text += (
                 "\nSingle-PR task: one PR into main, merged with make agent-merge once "
@@ -1327,6 +1330,16 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
             )
         else:
             text += "\nPrimary multi-PR programme: its PRs go to main."
+        text += (
+            "\nRead AGENTS.md and docs/agents/README.md before editing. "
+            "Prefer make local-ci for change-aware PR verification."
+            "\nThis worktree uses shared mf-dev PostgreSQL and Redis with its own database "
+            "and Redis namespace. Check make dev-services-status; TEST_DATABASE_URL is "
+            "set by the integration harness, not the interactive shell."
+            "\nEvery ordinary PR needs a unique declaration at "
+            "infrastructure/release/operations/<id>.json; mother and sync PRs need one "
+            "per merged change. Use NONE when no follow-up is needed."
+        )
         return text + provision(agent.cwd)
     direct: dict[str, Callable[[], str]] = {
         "status": agent.status,

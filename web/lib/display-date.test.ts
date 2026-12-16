@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayLabel, displayDay, isDateOnlyKickoff, validDay } from "@/lib/display-date";
+import { dayLabel, defaultProviderCoverageFromDate, displayDay, isDateOnlyKickoff, validDay } from "@/lib/display-date";
 
 describe("display dates", () => {
   it("uses configured civil-day boundaries including Lagos midnight and DST", () => {
@@ -20,5 +20,14 @@ describe("display dates", () => {
     expect(isDateOnlyKickoff("2025-08-17T00:59:59.999999+01:00")).toBe(true);
     expect(isDateOnlyKickoff("2025-08-16T23:59:00Z")).toBe(false);
     expect(isDateOnlyKickoff("2025-08-16T14:00:00+01:00")).toBe(false);
+  });
+  it("computes default provider coverage from_date across month, leap-year, year and timezone boundaries", () => {
+    expect(defaultProviderCoverageFromDate("2026-12-16")).toBe("2026-12-09");
+    expect(defaultProviderCoverageFromDate("2026-03-03")).toBe("2026-02-24");
+    expect(defaultProviderCoverageFromDate("2024-03-03")).toBe("2024-02-25");
+    expect(defaultProviderCoverageFromDate("2026-01-03")).toBe("2025-12-27");
+    expect(defaultProviderCoverageFromDate(displayDay(new Date("2026-10-13T23:30:00Z"), "Africa/Lagos"))).toBe("2026-10-07");
+    expect(defaultProviderCoverageFromDate("")).toBe("");
+    expect(defaultProviderCoverageFromDate("invalid-date")).toBe("invalid-date");
   });
 });

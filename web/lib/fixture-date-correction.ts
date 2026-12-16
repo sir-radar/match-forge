@@ -2,6 +2,7 @@
 // Relocated fixtures arrive on both source and destination days via live product
 // events; this contract tracks the run and its structured execution summary.
 
+import { adminJsonRequest } from "@/lib/admin-client";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 export type DateCorrectionDisposition = "AWAITING_EVIDENCE" | "OWNER_DECISION";
@@ -113,15 +114,12 @@ export const fixtureDateCorrectionFinished = (run: FixtureDateCorrection) =>
   run.status === "SUCCEEDED" || run.status === "FAILED" || run.status === "CANCELLED";
 
 async function call(path: string, init?: RequestInit): Promise<FixtureDateCorrection> {
-  let response: Response;
-  try {
-    response = await fetch(`/admin/api/${path}`, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
-  } catch {
-    throw new FixtureDateCorrectionError("The local API could not be reached. Check that it is running.", "network");
-  }
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new FixtureDateCorrectionError(typeof body.error === "string" ? body.error : "Fixture date correction failed. Try again.", body.code);
-  return parseFixtureDateCorrection(body);
+  return adminJsonRequest(path, {
+    init,
+    parse: parseFixtureDateCorrection,
+    fallbackError: "Fixture date correction failed. Try again.",
+    createError: (message, code) => new FixtureDateCorrectionError(message, code),
+  });
 }
 
 export const startFixtureDateCorrection = (date: string, signal?: AbortSignal, competitionId?: string) =>

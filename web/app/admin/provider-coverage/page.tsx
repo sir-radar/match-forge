@@ -3,17 +3,11 @@ import type { ProviderCoverageTabId } from "@/components/provider-coverage/provi
 import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
 import { parseProviderCoverage, parseSyncRunHistory, parseSyncRuns } from "@/lib/contracts";
-import { displayDay } from "@/lib/display-date";
+import { defaultProviderCoverageFromDate, displayDay } from "@/lib/display-date";
 import { COVERAGE_HISTORY_TYPES } from "@/lib/sync-labels";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Provider Coverage & Integrity · MatchForge" };
-
-function defaultFromDate(toDate: string): string {
-  const parsed = Date.parse(`${toDate}T00:00:00Z`);
-  if (Number.isNaN(parsed)) return toDate;
-  return new Date(parsed - 7 * 86_400_000).toISOString().slice(0, 10);
-}
 
 function param(value: string | string[] | undefined): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -34,7 +28,7 @@ export default async function Page({
   const params = await searchParams;
   const initialDate = displayDay();
   const toDate = param(params.to_date) ?? initialDate;
-  const fromDate = param(params.from_date) ?? defaultFromDate(toDate);
+  const fromDate = param(params.from_date) ?? defaultProviderCoverageFromDate(toDate);
   const query = new URLSearchParams({
     provider: param(params.provider) ?? "all",
     from_date: fromDate,

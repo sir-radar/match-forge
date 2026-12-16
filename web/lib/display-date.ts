@@ -28,3 +28,11 @@ export function isDateOnlyKickoff(value: string): boolean {
   const instant = new Date(value);
   return Number.isFinite(instant.getTime()) && instant.toISOString().slice(11, 23) === "23:59:59.999";
 }
+
+export const PROVIDER_COVERAGE_DEFAULT_WINDOW_DAYS = 7;
+
+export function defaultProviderCoverageFromDate(toDate: string): string {
+  const parsed = Date.parse(`${toDate}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return toDate;
+  return new Date(parsed - PROVIDER_COVERAGE_DEFAULT_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
+}

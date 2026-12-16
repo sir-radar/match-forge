@@ -13,6 +13,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from football.contracts.source import canonical_json_bytes
+from football.forecasting.metrics import quantile
 from football.forecasting.pitchapi_v3_evaluation import calibration_fit
 
 RESEARCH_ID = "PITCHAPI_V5_CALIBRATION_SUCCESSOR_RESEARCH_V1"
@@ -306,7 +307,7 @@ def paired_moving_block_interval(
             sum(challenger[index] - reference[index] for index in indexes) / len(indexes)
         )
     ordered = sorted(replicates)
-    return _quantile(ordered, 0.025), _quantile(ordered, 0.975)
+    return quantile(ordered, 0.025), quantile(ordered, 0.975)
 
 
 def rows_sha256(rows: Sequence[CalibrationRowV1]) -> str:
@@ -349,13 +350,3 @@ def _penalized_hessian(
         weight = np.diag(probabilities) - np.outer(probabilities, probabilities)
         hessian += design.T @ weight @ design
     return hessian
-
-
-def _quantile(values: Sequence[float], probability: float) -> float:
-    position = (len(values) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return values[lower]
-    fraction = position - lower
-    return values[lower] * (1.0 - fraction) + values[upper] * fraction

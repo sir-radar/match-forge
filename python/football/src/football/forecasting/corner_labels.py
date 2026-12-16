@@ -18,6 +18,7 @@ from football.normalization.statsbomb_events import (
     EventNormalizationError,
     is_statsbomb_corner_pass,
 )
+from football.storage.hashing import sha256_file_digest
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.parquet import ImmutableEventParquetStore, ParquetPublicationError
 
@@ -143,7 +144,11 @@ class Sprint2CornerLabelPublisher:
 
     def _build_claim(self, source: _Source) -> _Claim:
         path = self._data_root.joinpath(*source.relative_path.split("/"))
-        if not path.is_file() or path.is_symlink() or _sha256_path(path) != source.physical_sha256:
+        if (
+            not path.is_file()
+            or path.is_symlink()
+            or sha256_file_digest(path) != source.physical_sha256
+        ):
             raise CornerLabelError(f"event dataset checksum mismatch: {source.relative_path}")
         try:
             rows = ImmutableEventParquetStore(self._data_root).read_rows(source.relative_path)
@@ -438,11 +443,3 @@ def _register_claim(cursor: Cursor[Any], claim: _Claim) -> int:
     if row != expected:
         raise CornerLabelError(f"match {source.match_id} corner label conflicts")
     return inserted
-
-
-def _sha256_path(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

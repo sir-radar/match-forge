@@ -21,6 +21,7 @@ from football.forecasting.ensemble import (
     build_ensemble_forecast,
     learn_ensemble_weights,
 )
+from football.forecasting.metrics import quantile
 from football.forecasting.model_contracts import (
     CompetitionContext,
     FittedModelArtifact,
@@ -905,17 +906,7 @@ def _without_replicates(value: object) -> object:
 
 def _interval(values: Sequence[float]) -> list[float]:
     ordered = sorted(values)
-    return [_quantile(ordered, 0.025), _quantile(ordered, 0.975)]
-
-
-def _quantile(values: Sequence[float], probability: float) -> float:
-    position = (len(values) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return values[lower]
-    fraction = position - lower
-    return values[lower] * (1.0 - fraction) + values[upper] * fraction
+    return [quantile(ordered, 0.025), quantile(ordered, 0.975)]
 
 
 def _sha256_json(value: object) -> str:

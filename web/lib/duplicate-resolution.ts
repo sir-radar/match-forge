@@ -2,6 +2,7 @@
 // Corrected fixtures reach the page through the fixture-day live events; this
 // contract only reports the run and what it changed or left for the owner.
 
+import { adminJsonRequest } from "@/lib/admin-client";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 // AWAITING_EVIDENCE is revisited automatically; only OWNER_DECISION needs the owner.
@@ -73,15 +74,12 @@ export function parseDuplicateResolution(value: unknown): DuplicateResolution {
 export const duplicateResolutionFinished = (run: DuplicateResolution) => run.status === "SUCCEEDED" || run.status === "FAILED" || run.status === "CANCELLED";
 
 async function call(path: string, init?: RequestInit): Promise<DuplicateResolution> {
-  let response: Response;
-  try {
-    response = await fetch(`/admin/api/${path}`, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
-  } catch {
-    throw new DuplicateResolutionError("The local API could not be reached. Check that it is running.", "network");
-  }
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new DuplicateResolutionError(typeof body.error === "string" ? body.error : "Duplicate resolution failed. Try again.", body.code);
-  return parseDuplicateResolution(body);
+  return adminJsonRequest(path, {
+    init,
+    parse: parseDuplicateResolution,
+    fallbackError: "Duplicate resolution failed. Try again.",
+    createError: (message, code) => new DuplicateResolutionError(message, code),
+  });
 }
 
 export const startDuplicateResolution = (date: string, signal?: AbortSignal, competitionId?: string) =>

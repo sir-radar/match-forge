@@ -25,6 +25,7 @@ from football.normalization.statsbomb_events import (
     logical_sha256,
     normalize_statsbomb_events,
 )
+from football.storage.hashing import sha256_file_digest
 from football.storage.locks import LockClass, LockRequest, acquire_locks
 from football.storage.parquet import ImmutableEventParquetStore, PublishedParquetFile
 from football.storage.raw import ImmutableFileConflict, ImmutableFileStore
@@ -803,7 +804,7 @@ def _verify_dataset_files(
         if len(rows) != row_count or expected_logical_sha256 != logical_sha256(rows):
             raise DatasetPublicationError("dataset logical checksum conflicts")
         file_path = data_root / str(relative_path)
-        actual_physical = _sha256_path(file_path)
+        actual_physical = sha256_file_digest(file_path)
         if actual_physical != physical_sha256:
             raise DatasetPublicationError("dataset physical checksum conflicts")
         logical_checksums.append(str(expected_logical_sha256))
@@ -836,11 +837,3 @@ def _verify_dataset_lineage(cursor: Cursor[Any], dataset_version_id: UUID) -> No
     edge_count = int(edge_row[0])
     if input_count == 0 or edge_count != input_count:
         raise DatasetPublicationError("dataset dependency lineage is incomplete")
-
-
-def _sha256_path(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

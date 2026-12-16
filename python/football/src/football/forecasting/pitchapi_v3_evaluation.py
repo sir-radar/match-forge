@@ -10,6 +10,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from football.forecasting.dixon_coles import GoalForecast
+from football.forecasting.metrics import quantile
 
 EXPECTED_TARGETS = {
     "bundesliga_2022_23": 216,
@@ -432,17 +433,7 @@ def _domain_replicates(series: DomainMetricSeriesV1, *, seed: int) -> tuple[floa
 
 def _interval(values: tuple[float, ...]) -> tuple[float, float]:
     ordered = tuple(sorted(values))
-    return _quantile(ordered, 0.025), _quantile(ordered, 0.975)
-
-
-def _quantile(values: tuple[float, ...], probability: float) -> float:
-    position = (len(values) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return values[lower]
-    fraction = position - lower
-    return values[lower] * (1.0 - fraction) + values[upper] * fraction
+    return quantile(ordered, 0.025), quantile(ordered, 0.975)
 
 
 def _validate_domains(domains: dict[str, DomainMetricSeriesV1]) -> None:
