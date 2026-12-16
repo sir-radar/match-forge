@@ -754,6 +754,8 @@ def _collect_pages(
 ) -> SourceCollection:
     if adapter.source_code == "predictz":
         return _collect_predictz_pages(adapter, day, source_page, fetcher)
+    if adapter.source_code == "eaglepredict":
+        return _collect_eaglepredict_pages(adapter, day, source_page, fetcher)
     pages: list[SourceCollection] = []
     urls = (source_page, *adapter.additional_page_urls)
     if adapter.archive_page and day < today:
@@ -784,8 +786,22 @@ def _collect_pages(
             "soccervital",
             "predictz",
             "statarea",
+            "eaglepredict",
         },
     )
+
+
+def _collect_eaglepredict_pages(
+    adapter: SourceAdapter, day: date, source_page: str, fetcher: FetchPage
+) -> SourceCollection:
+    from football.product.external_prediction_eaglepredict import eaglepredict_market_urls
+
+    urls = eaglepredict_market_urls()
+    if source_page not in urls:
+        urls = (source_page, *urls)
+    pages = [_parse_source_page(adapter, day, url, fetcher) for url in urls]
+    merged = _merge_source_pages(pages, combine=True)
+    return replace(merged, date_verified=bool(merged.rows))
 
 
 def _collect_predictz_pages(
@@ -948,6 +964,20 @@ def _parse_statarea_page(
     return parse_statarea(html, prediction_date, source_page, rejected)
 
 
+def _eaglepredict_page_url(target: date, today: date) -> str | None:
+    from football.product.external_prediction_eaglepredict import eaglepredict_page_url
+
+    return eaglepredict_page_url(target, today)
+
+
+def _parse_eaglepredict_page(
+    html: str, prediction_date: date, source_page: str, rejected: Counter[str]
+) -> tuple[ImportedPrediction, ...]:
+    from football.product.external_prediction_eaglepredict import parse_eaglepredict
+
+    return parse_eaglepredict(html, prediction_date, source_page, rejected)
+
+
 from football.product.external_prediction_providers import (  # noqa: E402
     parse_predictz,
     parse_soccervital,
@@ -1012,5 +1042,6 @@ _ADAPTERS = (
     SourceAdapter("soccervital", soccervital_page_url, parse_soccervital),
     SourceAdapter("predictz", predictz_page_url, parse_predictz),
     SourceAdapter("statarea", _statarea_page_url, _parse_statarea_page),
+    SourceAdapter("eaglepredict", _eaglepredict_page_url, _parse_eaglepredict_page),
 )
 _KNOWN_SOURCES = frozenset(adapter.source_code for adapter in _ADAPTERS) | {"forebet"}

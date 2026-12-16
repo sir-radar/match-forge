@@ -98,6 +98,7 @@ _EXACT_ALIASES: dict[str, tuple[str, str, str | None]] = {
     "btts": ("BTTS", "BTTS_YES", "REGULATION_90"),
     "gg/btts": ("BTTS", "BTTS_YES", "REGULATION_90"),
     "btts yes": ("BTTS", "BTTS_YES", "REGULATION_90"),
+    "btts - yes": ("BTTS", "BTTS_YES", "REGULATION_90"),
     "gg yes": ("BTTS", "BTTS_YES", "REGULATION_90"),
     "both teams to score": ("BTTS", "BTTS_YES", "REGULATION_90"),
     "both teams to score yes": ("BTTS", "BTTS_YES", "REGULATION_90"),
@@ -105,6 +106,7 @@ _EXACT_ALIASES: dict[str, tuple[str, str, str | None]] = {
     "ng": ("BTTS", "BTTS_NO", "REGULATION_90"),
     "no btts": ("BTTS", "BTTS_NO", "REGULATION_90"),
     "btts no": ("BTTS", "BTTS_NO", "REGULATION_90"),
+    "btts - no": ("BTTS", "BTTS_NO", "REGULATION_90"),
     "gg no": ("BTTS", "BTTS_NO", "REGULATION_90"),
     "both teams not to score": ("BTTS", "BTTS_NO", "REGULATION_90"),
     "both teams to score no": ("BTTS", "BTTS_NO", "REGULATION_90"),
@@ -112,16 +114,20 @@ _EXACT_ALIASES: dict[str, tuple[str, str, str | None]] = {
     # Period BTTS
     "1h btts": ("FIRST_HALF_BTTS", "BTTS_YES", "FIRST_HALF"),
     "ht btts": ("FIRST_HALF_BTTS", "BTTS_YES", "FIRST_HALF"),
+    "btts 1st half": ("FIRST_HALF_BTTS", "BTTS_YES", "FIRST_HALF"),
     "1h gg": ("FIRST_HALF_BTTS", "BTTS_YES", "FIRST_HALF"),
     "1h btts yes": ("FIRST_HALF_BTTS", "BTTS_YES", "FIRST_HALF"),
     "1h ng": ("FIRST_HALF_BTTS", "BTTS_NO", "FIRST_HALF"),
     "1h btts no": ("FIRST_HALF_BTTS", "BTTS_NO", "FIRST_HALF"),
+    "no btts 1st half": ("FIRST_HALF_BTTS", "BTTS_NO", "FIRST_HALF"),
     "2h btts": ("SECOND_HALF_BTTS", "BTTS_YES", "SECOND_HALF"),
     "sh btts": ("SECOND_HALF_BTTS", "BTTS_YES", "SECOND_HALF"),
+    "btts 2nd half": ("SECOND_HALF_BTTS", "BTTS_YES", "SECOND_HALF"),
     "2h gg": ("SECOND_HALF_BTTS", "BTTS_YES", "SECOND_HALF"),
     "2h btts yes": ("SECOND_HALF_BTTS", "BTTS_YES", "SECOND_HALF"),
     "2h ng": ("SECOND_HALF_BTTS", "BTTS_NO", "SECOND_HALF"),
     "2h btts no": ("SECOND_HALF_BTTS", "BTTS_NO", "SECOND_HALF"),
+    "no btts 2nd half": ("SECOND_HALF_BTTS", "BTTS_NO", "SECOND_HALF"),
     # Win Either / Both Halves
     "hweh": ("WIN_EITHER_HALF", "HOME", "EITHER_HALF"),
     "home win either half": ("WIN_EITHER_HALF", "HOME", "EITHER_HALF"),
@@ -236,7 +242,8 @@ _EUROPEAN_HANDICAP_RE = re.compile(
     re.IGNORECASE,
 )
 _CORNERS_TOTAL_RE = re.compile(
-    r"^(?:total\s+)?corners?\s+(over|under|ov|un|o|u|\+|-)\s*(\d+(?:\.\d+)?)$",
+    r"^(?:(?:total\s+)?corners?\s+(over|under|ov|un|o|u|\+|-)\s*(\d+(?:\.\d+)?)|"
+    r"(over|under|ov|un|o|u)\s*(\d+(?:\.\d+)?)\s+corners?)$",
     re.IGNORECASE,
 )
 _CORNERS_TEAM_RE = re.compile(
@@ -488,8 +495,8 @@ def _parse_stat_markets(
                     provider_code=provider_code,
                     matched_rule=rule,
                 )
-            direction = _direction(match[1])
-            line = float(match[2])
+            direction = _direction(match[1] or (match[3] if pattern is _CORNERS_TOTAL_RE else ""))
+            line = float(match[2] or (match[4] if pattern is _CORNERS_TOTAL_RE else "0"))
             return _accepted(
                 market_id,
                 f"{direction}_{_line_key(line)}",

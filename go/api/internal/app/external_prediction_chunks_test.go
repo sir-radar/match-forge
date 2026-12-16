@@ -148,7 +148,7 @@ func TestExternalPredictionOverviewScopeAndPagination(t *testing.T) {
 	if got.Chunk == nil || got.Chunk.Size != defaultDedicatedChunkSize {
 		t.Fatalf("overview chunk = %+v, want size %d", got.Chunk, defaultDedicatedChunkSize)
 	}
-	for _, code := range []string{"soccervital", "predictz", "statarea"} {
+	for _, code := range []string{"soccervital", "predictz", "eaglepredict", "statarea"} {
 		if !slices.Contains(got.ExcludeSources, code) {
 			t.Fatalf("overview ExcludeSources = %v, want %s", got.ExcludeSources, code)
 		}
@@ -170,7 +170,7 @@ func requireFirstChunkSources(t *testing.T, body []byte) {
 // Provider endpoints force their own source and skip consensus.
 func TestExternalPredictionProviderEndpointsScopeAndPagination(t *testing.T) {
 	application, store := dedicatedPredictionsApp()
-	for _, code := range []string{"soccervital", "predictz", "statarea"} {
+	for _, code := range []string{"soccervital", "predictz", "eaglepredict", "statarea"} {
 		getExternalPredictions(t, application, code+"?date=2026-12-10&limit=50", http.StatusOK)
 		got := store.captured[len(store.captured)-1]
 		if got.Source != code || !got.SkipConsensus || !got.IncludeSources || got.Chunk == nil || got.Chunk.Size != 50 {
@@ -182,8 +182,8 @@ func TestExternalPredictionProviderEndpointsScopeAndPagination(t *testing.T) {
 func TestExternalPredictionEndpointsRejectOtherSources(t *testing.T) {
 	application, _ := dedicatedPredictionsApp()
 	for _, path := range []string{
-		"overview?source=soccervital", "overview?source=predictz", "overview?source=statarea",
-		"soccervital?source=predictz", "predictz?source=soccervital", "statarea?source=soccervital",
+		"overview?source=soccervital", "overview?source=predictz", "overview?source=eaglepredict", "overview?source=statarea",
+		"soccervital?source=predictz", "predictz?source=soccervital", "eaglepredict?source=soccervital", "statarea?source=soccervital",
 	} {
 		getExternalPredictions(t, application, path, http.StatusBadRequest)
 	}

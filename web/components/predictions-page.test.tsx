@@ -536,6 +536,15 @@ describe("PredictionsPage", () => {
 
     vi.mocked(fetch).mockClear();
     cleanup();
+    render(<PredictionsPage initialDate="2026-09-28" lockedSource="eaglepredict" />);
+    await waitFor(() => {
+      const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+      expect(urls.some((url) => url.includes("/v1/external-predictions/eaglepredict?date=2026-09-28&limit=100"))).toBe(true);
+      expect(urls.every((url) => !url.includes("exclude_sources") && !url.includes("/archive") && !url.includes("external-prediction-sources"))).toBe(true);
+    });
+
+    vi.mocked(fetch).mockClear();
+    cleanup();
     render(<PredictionsPage initialDate="2026-09-28" lockedSource="statarea" />);
     await waitFor(() => {
       const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));

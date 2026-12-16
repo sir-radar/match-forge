@@ -15,7 +15,7 @@ import type {
 // predictions are collected. More chunks load when the reader nears the end;
 // a failed chunk keeps the loaded rows and can be retried.
 
-export type PredictionEndpoint = "overview" | "soccervital" | "predictz" | "statarea";
+export type PredictionEndpoint = "overview" | "soccervital" | "predictz" | "eaglepredict" | "statarea";
 
 const PREDICTION_CHUNK_SIZE = 100;
 const TRANSIENT_RETRY_DELAY_MS = 400;
@@ -93,8 +93,10 @@ async function fetchEndpointChunk(
     ? api.soccervitalPredictions
     : endpoint === "predictz"
       ? api.predictzPredictions
-      : endpoint === "statarea"
-        ? api.statareaPredictions
+      : endpoint === "eaglepredict"
+        ? api.eaglepredictPredictions
+        : endpoint === "statarea"
+          ? api.statareaPredictions
         : api.overviewPredictions;
   try {
     return await fetcher(query, signal);
