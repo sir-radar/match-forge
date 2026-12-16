@@ -262,6 +262,7 @@ def test_collection_isolates_source_failure_and_keeps_forebet_disabled() -> None
         "freesupertips.eu": "<html><body>layout changed</body></html>",
         "soccervital.com": "<html><body>layout changed</body></html>",
         "predictz.com": "<html><body>layout changed</body></html>",
+        "statarea.com": "<html><body>layout changed</body></html>",
         "eaglepredict.com": "<html><body>layout changed</body></html>",
     }
 
@@ -282,6 +283,7 @@ def test_collection_isolates_source_failure_and_keeps_forebet_disabled() -> None
         "matchoutlook": "PARSER_BROKEN",
         "soccervital": "PARSER_BROKEN",
         "predictz": "PARSER_BROKEN",
+        "statarea": "PARSER_BROKEN",
         "eaglepredict": "PARSER_BROKEN",
         "forebet": "TECHNICALLY_UNAVAILABLE",
     }

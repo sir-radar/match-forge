@@ -850,3 +850,21 @@ def test_pinned_unreleased_sql_correction_passes_only_for_its_exact_blobs(
     )
     result = check_migrations(tmp_path, base, head)
     assert result["problems"] == [] and result["accepted"][0]["path"] == CORRECTED
+
+
+def test_pinned_unreleased_migration_removal_passes_only_for_exact_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, original = understated_history(tmp_path)
+    (tmp_path / CORRECTED).unlink()
+    head = commit(tmp_path)
+    monkeypatch.setattr(release_risk, "UNRELEASED_MIGRATION_REMOVALS", {})
+    assert (
+        "never edit an applied migration"
+        in (check_migrations(tmp_path, base, head)["problems"][0]["message"])
+    )
+    monkeypatch.setattr(release_risk, "UNRELEASED_MIGRATION_REMOVALS", {202611170001: "0" * 40})
+    assert check_migrations(tmp_path, base, head)["problems"]
+    monkeypatch.setattr(release_risk, "UNRELEASED_MIGRATION_REMOVALS", {202611170001: original})
+    result = check_migrations(tmp_path, base, head)
+    assert result["problems"] == [] and result["accepted"] == []

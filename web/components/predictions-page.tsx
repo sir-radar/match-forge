@@ -78,7 +78,7 @@ export function PredictionsPage({
 }: {
   initialDate: string;
   initialArchive?: ExternalPredictionChunk;
-  lockedSource?: "soccervital" | "predictz" | "eaglepredict";
+  lockedSource?: "soccervital" | "predictz" | "eaglepredict" | "statarea";
   pageTitle?: string;
   pageSubtitle?: string;
 }) {
@@ -244,7 +244,7 @@ function Intro({
   onRecoveryCompleted,
   onImported,
 }: {
-  lockedSource?: "soccervital" | "predictz" | "eaglepredict";
+  lockedSource?: "soccervital" | "predictz" | "eaglepredict" | "statarea";
   title?: string;
   subtitle?: string;
   onRecoveryCompleted: () => void;
@@ -255,6 +255,7 @@ function Intro({
     { href: "/predictions/soccervital", label: "SoccerVital", active: lockedSource === "soccervital" },
     { href: "/predictions/predictz", label: "PredictZ", active: lockedSource === "predictz" },
     { href: "/predictions/eaglepredict", label: "EaglePredict", active: lockedSource === "eaglepredict" },
+    { href: "/predictions/statarea", label: "Statarea", active: lockedSource === "statarea" },
   ];
   return (
     <section className="w-full border-b border-mf-high bg-mf-lowest px-4 py-3">
@@ -395,7 +396,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
   day: string;
   today: string;
   filters: FacetFilters;
-  lockedSource?: "soccervital" | "predictz" | "eaglepredict";
+  lockedSource?: "soccervital" | "predictz" | "eaglepredict" | "statarea";
   sources: ExternalSourceSummary[];
   count: number;
   refreshing: boolean;

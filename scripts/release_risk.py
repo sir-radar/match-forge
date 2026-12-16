@@ -187,6 +187,33 @@ UNRELEASED_SQL_CORRECTIONS: dict[int, tuple[str, str]] = {
 }
 
 
+# Reviewed removals of an unapplied, out-of-order migration on main that never
+# reached the operating Goose ledger and is re-timestamped in the same PR.
+# Same evidence rule as DECLARATION_CORRECTIONS; classify() has no such exception
+# because it compares against the deployed commit where the file was never present.
+UNRELEASED_MIGRATION_REMOVALS: dict[int, str] = {
+    # PR #1386 (f4e03ef2) merged 20261216133227_register_eaglepredict.sql after
+    # 20261216133751 was already deployed on f4b8d6be. Both f4e03ef2 and ce24c7f7
+    # failed at Assess before Migrate, so 20261216133227 never ran on the
+    # operating database.
+    20261216133227: "dbc2f43670ca88564ef64d4819a3411ffdb386e6",
+}
+
+
+def unreleased_removal(root: Path, base: str, path: str, metadata: str) -> bool:
+    """True only for a reviewed removal listed in UNRELEASED_MIGRATION_REMOVALS."""
+    match = MIGRATION.fullmatch(path)
+    before_mode, after_mode, _, _, status = metadata.removeprefix(":").split()
+    pinned = UNRELEASED_MIGRATION_REMOVALS.get(int(match[1])) if match else None
+    if pinned is None or status != "D" or before_mode != "100644" or after_mode != "000000":
+        return False
+    try:
+        blob = git(root, "rev-parse", f"{base}:{path}").decode().strip()
+    except subprocess.CalledProcessError:
+        return False
+    return blob == pinned
+
+
 def unreleased_correction(root: Path, base: str, head: str, path: str, metadata: str) -> bool:
     """True only for a reviewed SQL replacement listed in UNRELEASED_SQL_CORRECTIONS."""
     match = MIGRATION.fullmatch(path)
@@ -544,6 +571,8 @@ def _check_migration_path(
     status = metadata.removeprefix(":").split()[-1]
     if status == "D" and not MIGRATION.fullmatch(path):
         return  # removing SQL that Goose never runs cannot change the database
+    if unreleased_removal(root, base, path, metadata):
+        return
     if (
         status != "D"
         and MIGRATION.fullmatch(path)
