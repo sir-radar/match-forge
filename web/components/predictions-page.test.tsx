@@ -701,6 +701,140 @@ describe("PredictionsPage", () => {
     expect(await panel.findByText(/2 newly settled/, {}, { timeout: 4000 })).toBeInTheDocument();
     expect(await screen.findByRole("cell", { name: /WON/i })).toBeInTheDocument();
   });
+
+  it("refuses to attach to an unrelated 409 sync_type and surfaces the blocking error", async () => {
+    const otherRun = {
+      run_id: "00000000-0000-0000-0000-000000000101",
+      sync_type: "EXTERNAL_PREDICTIONS",
+      status: "RUNNING",
+      requested_at: "2026-09-28T12:00:00Z",
+      started_at: "2026-09-28T12:00:01Z",
+      finished_at: null,
+      requested_date: null,
+      error_message: null,
+      log_path: null,
+      parameters: {},
+      summary: {},
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/admin/api/sync/settle-external-predictions") && init?.method === "POST") {
+        return Response.json({ error: "External prediction collection is already running on this lane.", active_run: otherRun }, { status: 409 });
+      }
+      if (url.includes("/admin/api/sync-runs")) {
+        return Response.json({ runs: [], coverage: null, provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" } });
+      }
+      if (url.includes("/admin/api/external-settlement/preview")) {
+        return Response.json({ total: 2, settled: 0, voided: 0, pending: 2, eligible: 2, blocked: {} });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    const disclosure = screen.getByText("Settle predictions").closest("details")!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+    const panel = within(await screen.findByRole("region", { name: "External prediction settlement" }));
+    const submit = panel.getByRole("button", { name: "Settle Predictions" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+
+    expect(await panel.findByText("External prediction collection is already running on this lane.")).toBeInTheDocument();
+    expect(panel.queryByText(/^Settling$/)).not.toBeInTheDocument();
+    expect(submit).toBeEnabled();
+  });
+
+  it("stops polling after consecutive poll errors, re-enables Settle Predictions, and allows retry", async () => {
+    let attempt = 0;
+    const queuedRun = {
+      run_id: "00000000-0000-0000-0000-000000000102",
+      sync_type: "EXTERNAL_PREDICTION_SETTLEMENT",
+      status: "QUEUED",
+      requested_at: "2026-09-28T12:00:00Z",
+      started_at: null,
+      finished_at: null,
+      requested_date: null,
+      error_message: null,
+      log_path: null,
+      parameters: {},
+      summary: {},
+    };
+    const succeededRun = {
+      ...queuedRun,
+      status: "SUCCEEDED",
+      finished_at: "2026-09-28T12:00:10Z",
+      summary: { settlement: { examined: 1, total: 1, counts: { NEWLY_SETTLED: 1 } } },
+    };
+
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/admin/api/sync/settle-external-predictions") && init?.method === "POST") {
+        attempt += 1;
+        return Response.json(attempt === 1 ? queuedRun : succeededRun, { status: 202 });
+      }
+      if (url.endsWith(`/admin/api/sync-runs/${queuedRun.run_id}`)) {
+        return Response.json({ error: "Temporary gateway error" }, { status: 502 });
+      }
+      if (url.includes("/admin/api/sync-runs")) {
+        return Response.json({ runs: [], coverage: null, provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" } });
+      }
+      if (url.includes("/admin/api/external-settlement/preview")) {
+        return Response.json({ total: 1, settled: 0, voided: 0, pending: 1, eligible: 1, blocked: {} });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    const disclosure = screen.getByText("Settle predictions").closest("details")!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+    const panel = within(await screen.findByRole("region", { name: "External prediction settlement" }));
+    const submit = panel.getByRole("button", { name: "Settle Predictions" });
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    fireEvent.click(submit);
+    expect(await panel.findByText("Temporary gateway error", {}, { timeout: 8000 })).toBeInTheDocument();
+    await waitFor(() => expect(submit).toBeEnabled());
+
+    fireEvent.click(submit);
+    expect(await panel.findByText(/1 newly settled/)).toBeInTheDocument();
+  }, 12000);
+
+  it("syncs SettlementPanel scope and reloads preview when date or source filters change", async () => {
+    const previewUrls: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/admin/api/sync-runs")) {
+        return Response.json({ runs: [], coverage: null, provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" } });
+      }
+      if (url.includes("/admin/api/external-settlement/preview")) {
+        previewUrls.push(url);
+        return Response.json({ total: 2, settled: 1, voided: 0, pending: 1, eligible: 1, blocked: {} });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    const disclosure = screen.getByText("Settle predictions").closest("details")!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+    const panel = within(await screen.findByRole("region", { name: "External prediction settlement" }));
+    await waitFor(() => expect(panel.getByLabelText("From")).toHaveValue("2026-09-28"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    fireEvent.change(screen.getByLabelText("Source"), { target: { value: "tactical-quant" } });
+
+    await waitFor(() => {
+      const updated = within(screen.getByRole("region", { name: "External prediction settlement" }));
+      expect(updated.getByLabelText("From")).toHaveValue("2026-09-27");
+      expect(updated.getByLabelText("To")).toHaveValue("2026-09-27");
+      expect(updated.getByLabelText("Source code")).toHaveValue("tactical-quant");
+    });
+    expect(previewUrls.some((u) => u.includes("from_date=2026-09-27") && u.includes("date=2026-09-27") && u.includes("source=tactical-quant"))).toBe(true);
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`
