@@ -18,11 +18,11 @@ from football.forecasting.dataset import EvaluationMatchOutcomeV1
 from football.forecasting.dixon_coles import _poisson_probability, _tau
 from football.forecasting.evaluation import (
     EvaluatedMatchResultV1,
-    MatchOutcome,
     MatchResultMetricsV1,
     evaluate_match_results,
 )
 from football.forecasting.execution import Sprint2RawForecastV1
+from football.forecasting.metrics import match_outcome
 from football.forecasting.uncertainty import PairedMetricSeriesV1
 
 # Bound support expansion so overdispersed tails are captured without unbounded scoring work.
@@ -302,7 +302,7 @@ def _result_losses(
     probabilities: MatchResultProbabilitiesV1, outcome: EvaluationMatchOutcomeV1
 ) -> tuple[float, float]:
     values = (probabilities.home, probabilities.draw, probabilities.away)
-    resolved = _outcome(outcome)
+    resolved = match_outcome(outcome.home_score, outcome.away_score)
     outcome_index = ("HOME", "DRAW", "AWAY").index(resolved)
     actual = tuple(float(index == outcome_index) for index in range(3))
     ranked = sum((sum(values[:index]) - sum(actual[:index])) ** 2 for index in (1, 2)) / 2.0
@@ -369,7 +369,7 @@ def _result_metrics(
             prediction_cutoff=forecast.context.kickoff_at,
             outcome_known_at=outcome.outcome_known_at,
             probabilities=probabilities(forecast),
-            outcome=_outcome(outcome),
+            outcome=match_outcome(outcome.home_score, outcome.away_score),
         )
         for forecast, outcome in aligned
     )
@@ -572,11 +572,3 @@ def _poisson_deviance(observed: int, expected: float) -> float:
     if observed == 0:
         return 2.0 * expected
     return 2.0 * (observed * math.log(observed / expected) - (observed - expected))
-
-
-def _outcome(outcome: EvaluationMatchOutcomeV1) -> MatchOutcome:
-    if outcome.home_score > outcome.away_score:
-        return "HOME"
-    if outcome.home_score < outcome.away_score:
-        return "AWAY"
-    return "DRAW"

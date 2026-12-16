@@ -18,6 +18,7 @@ from uuid import UUID
 from scipy.stats import ks_2samp
 
 from football.contracts.source import canonical_json_bytes
+from football.forecasting.metrics import quantile
 from football.forecasting.pitchapi_v3 import (
     PROTOCOL_ID,
     HistoryObservationV1,
@@ -202,9 +203,9 @@ class PitchApiSnapshotCorpusV3:
                 "npxg_count": len(values),
                 "npxg_mean": sum(values) / len(values),
                 "npxg_quantiles": {
-                    "0.1": _quantile(ordered, 0.1),
-                    "0.5": _quantile(ordered, 0.5),
-                    "0.9": _quantile(ordered, 0.9),
+                    "0.1": quantile(ordered, 0.1),
+                    "0.5": quantile(ordered, 0.5),
+                    "0.9": quantile(ordered, 0.9),
                 },
                 "penalty_count": len(self._penalties[domain]),
                 "penalty_mean": (
@@ -595,13 +596,3 @@ def _finite_float(value: object, field_name: str) -> float:
     if not math.isfinite(result):
         raise PitchApiV3RuntimeError(f"{field_name} must be finite")
     return result
-
-
-def _quantile(values: list[float], probability: float) -> float:
-    position = (len(values) - 1) * probability
-    lower = math.floor(position)
-    upper = math.ceil(position)
-    if lower == upper:
-        return values[lower]
-    fraction = position - lower
-    return values[lower] * (1.0 - fraction) + values[upper] * fraction
