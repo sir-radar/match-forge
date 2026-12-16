@@ -1,11 +1,11 @@
 // Contract forecast-interpretation-v1. The backend computes every probability
 // and statement; this module only validates the shape and substitutes names.
 
-export type Bounds = { lower: number; upper: number };
+type Bounds = { lower: number; upper: number };
 export type Settlement = "FULL_WIN" | "HALF_WIN" | "PUSH" | "HALF_LOSS" | "FULL_LOSS";
 export type MarketGroup = "MATCH_RESULT" | "GOALS" | "CORRECT_SCORE" | "COMBINED";
-export type ClaimLevel = "SUMMARY" | "MARKET" | "EVIDENCE" | "COUNTER" | "UNCERTAINTY";
-export type ClaimBasis = "PUBLISHED_PROBABILITY" | "SCORE_DISTRIBUTION" | "MODEL_INPUT" | "MODEL_STRUCTURE" | "DATA_COVERAGE";
+type ClaimLevel = "SUMMARY" | "MARKET" | "EVIDENCE" | "COUNTER" | "UNCERTAINTY";
+type ClaimBasis = "PUBLISHED_PROBABILITY" | "SCORE_DISTRIBUTION" | "MODEL_INPUT" | "MODEL_STRUCTURE" | "DATA_COVERAGE";
 
 export type MarketSelection = {
   key: string;
@@ -29,8 +29,8 @@ export type Market = {
 };
 
 export type Claim = { id: string; level: ClaimLevel; basis: ClaimBasis; text: string };
-export type UnavailableGroup = { reason_code: string; reason: string; status: string; markets: { key: string; label: string; family: string }[] };
-export type ModelEvidence = { status: "INPUTS_VERIFIED" | "INPUTS_NOT_REPRODUCIBLE" | "NOT_ASSESSED"; structure_status: string | null; not_used: string[] };
+type UnavailableGroup = { reason_code: string; reason: string; status: string; markets: { key: string; label: string; family: string }[] };
+type ModelEvidence = { status: "INPUTS_VERIFIED" | "INPUTS_NOT_REPRODUCIBLE" | "NOT_ASSESSED"; structure_status: string | null; not_used: string[] };
 
 export type Interpretation = {
   distribution_status: "VALID" | "INVALID";
@@ -186,7 +186,7 @@ export type ReliabilityRow = {
   brier: number | null;
   bins: { lower: number; upper: number; matches: number; mean_probability: number; observed_rate: number }[];
 };
-export type MarketReliabilityResponse = {
+type MarketReliabilityResponse = {
   competition_id: string;
   status: "AVAILABLE" | "PENDING" | "NOT_GENERATED";
   reliability: { matches: number; inconsistent_forecasts: number; dependence: string; selections: ReliabilityRow[] } | null;

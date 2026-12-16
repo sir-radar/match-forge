@@ -6,9 +6,9 @@ import { adminJsonRequest } from "@/lib/admin-client";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 // AWAITING_EVIDENCE is revisited automatically; only OWNER_DECISION needs the owner.
-export type ConflictDisposition = "AWAITING_EVIDENCE" | "OWNER_DECISION";
+type ConflictDisposition = "AWAITING_EVIDENCE" | "OWNER_DECISION";
 
-export type RemainingConflict = {
+type RemainingConflict = {
   fixture_ids: string[];
   disposition?: ConflictDisposition;
   refusal?: string | null;
@@ -17,7 +17,7 @@ export type RemainingConflict = {
   fixtures: { fixture_id: string; kickoff_at: string; competition: string; home: string; away: string; status: string }[];
 };
 
-export type DuplicateResolutionResult = {
+type DuplicateResolutionResult = {
   status: string;
   resolved: number;
   outcomes: Record<string, number>;

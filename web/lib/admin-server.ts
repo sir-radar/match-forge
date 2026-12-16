@@ -3,8 +3,6 @@ import "server-only";
 import { OWNER_SESSION_HEADER } from "@/lib/owner-session";
 import { failureFromException, failureFromResponse, type AdminResult } from "@/lib/admin-errors";
 
-export type { AdminResult };
-
 // Server-side Admin reads. The Next server is the trusted browser origin for
 // the private-local API, so pages fetch authorized data before rendering and
 // no credential or API address reaches the browser.
@@ -14,6 +12,9 @@ export const API_BASE = process.env.MATCHFORGE_API_URL ?? process.env.NEXT_PUBLI
 export const ADMIN_ORIGIN = process.env.WEB_ORIGIN ?? "http://127.0.0.1:3000";
 
 export async function adminRequest(path: string, init: { method?: "GET" | "POST"; body?: string; authorization?: string; ownerSession?: string; signal?: AbortSignal; timeoutMs?: number } = {}) {
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new Error("Admin API path must be a single-slash relative path");
+  }
   const deadline = AbortSignal.timeout(init.timeoutMs ?? 28_000);
   return fetch(`${API_BASE}${path}`, {
     method: init.method ?? "GET",

@@ -145,24 +145,130 @@ export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FI
     {children}
     {newer && <p className="sync-status" role="status">New operations have arrived. <button type="button" className="ml-2 underline" onClick={() => { setNewer(false); if (cursors.length > 0) setCursors([]); else void load(filters); }}>Show newest</button></p>}
     {error && <div className="sync-error" role="alert"><strong>Audit log unavailable</strong><span>{error}</span><button type="button" onClick={() => void load(filters, cursor)}>Retry</button></div>}
-    {!history && loading ? <p>Loading operations…</p>
-      : rows.length === 0 ? <p>{filtered ? "No operations match these filters." : "No operations recorded yet."}{filtered && <button type="button" className="ml-2 underline" onClick={() => { setResetCount((count) => count + 1); update({ status: "", window: "", q: "", type: "" }); }}>Clear filters</button>}</p>
-      : <TableScroll label={`${title} table`}><table className="w-full text-sm">
+    <AuditTableBody
+      title={title}
+      hasHistory={Boolean(history)}
+      loading={loading}
+      filtered={filtered}
+      rows={rows}
+      now={now}
+      retrying={retrying}
+      controls={controls}
+      onRetry={onRetry ? (run) => void retry(run) : undefined}
+      retryBlocked={retryBlocked}
+      onClearFilters={() => { setResetCount((count) => count + 1); update({ status: "", window: "", q: "", type: "" }); }}
+    />
+    {history && (
+      <AuditPagination
+        start={start}
+        end={end}
+        total={history.total}
+        itemCount={items.length}
+        pageSize={filters.page_size}
+        hasPrev={cursors.length > 0}
+        hasNext={Boolean(history.next_cursor)}
+        loading={loading}
+        onPageSizeChange={(size) => update({ page_size: size })}
+        onPrev={() => setCursors((stack) => stack.slice(0, -1))}
+        onNext={() => setCursors((stack) => history.next_cursor ? [...stack, history.next_cursor] : stack)}
+      />
+    )}
+  </section>;
+}
+
+function AuditTableBody({
+  title,
+  hasHistory,
+  loading,
+  filtered,
+  rows,
+  now,
+  retrying,
+  controls,
+  onRetry,
+  retryBlocked,
+  onClearFilters,
+}: {
+  title: string;
+  hasHistory: boolean;
+  loading: boolean;
+  filtered: boolean;
+  rows: SyncRunHistoryItem[];
+  now: number;
+  retrying: string | null;
+  controls?: RunControls;
+  onRetry?: (run: SyncRunHistoryItem) => void;
+  retryBlocked?: (run: SyncRunHistoryItem) => boolean;
+  onClearFilters: () => void;
+}) {
+  if (!hasHistory && loading) return <p>Loading operations…</p>;
+  if (rows.length === 0) {
+    return (
+      <p>
+        {filtered ? "No operations match these filters." : "No operations recorded yet."}
+        {filtered && <button type="button" className="ml-2 underline" onClick={onClearFilters}>Clear filters</button>}
+      </p>
+    );
+  }
+  return (
+    <TableScroll label={`${title} table`}>
+      <table className="w-full text-sm">
         <caption className="sr-only">{title}, {controls ? "active operations first, then newest first" : "newest first"}</caption>
         <thead><tr><th scope="col">Time</th><th scope="col">Operation</th><th scope="col">Status</th><th scope="col">Duration</th><th scope="col">Summary</th><th scope="col">Action</th></tr></thead>
-        <tbody>{rows.map((run) => <AuditRow key={run.run_id} run={run} now={now} busy={retrying === run.run_id}
-          canRetry={Boolean(onRetry) && run.retryable && !(retryBlocked?.(run) ?? false)} onRetry={() => void retry(run)}
-          stopping={controls?.stopping(run) ?? false} onStop={controls && runActive(run) && controls.canStop(run) ? () => controls.onStop(run) : undefined} />)}</tbody>
-      </table></TableScroll>}
-    {history && <nav className="table-pagination px-3 pb-3" aria-label="Audit log pages">
-      <p>{items.length ? `${start.toLocaleString("en-GB")}–${end.toLocaleString("en-GB")} of ${history.total.toLocaleString("en-GB")}` : "0 operations"}</p>
-      <label>Rows<select value={filters.page_size} onChange={(event) => update({ page_size: event.target.value })}>{["10", "25", "50"].map((size) => <option key={size}>{size}</option>)}</select></label>
+        <tbody>
+          {rows.map((run) => (
+            <AuditRow
+              key={run.run_id}
+              run={run}
+              now={now}
+              busy={retrying === run.run_id}
+              canRetry={Boolean(onRetry) && run.retryable && !(retryBlocked?.(run) ?? false)}
+              onRetry={() => onRetry?.(run)}
+              stopping={controls?.stopping(run) ?? false}
+              onStop={controls && runActive(run) && controls.canStop(run) ? () => controls.onStop(run) : undefined}
+            />
+          ))}
+        </tbody>
+      </table>
+    </TableScroll>
+  );
+}
+
+function AuditPagination({
+  start,
+  end,
+  total,
+  itemCount,
+  pageSize,
+  hasPrev,
+  hasNext,
+  loading,
+  onPageSizeChange,
+  onPrev,
+  onNext,
+}: {
+  start: number;
+  end: number;
+  total: number;
+  itemCount: number;
+  pageSize: string;
+  hasPrev: boolean;
+  hasNext: boolean;
+  loading: boolean;
+  onPageSizeChange: (size: string) => void;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  return (
+    <nav className="table-pagination px-3 pb-3" aria-label="Audit log pages">
+      <p>{itemCount ? `${start.toLocaleString("en-GB")}–${end.toLocaleString("en-GB")} of ${total.toLocaleString("en-GB")}` : "0 operations"}</p>
+      <label>Rows<select value={pageSize} onChange={(event) => onPageSizeChange(event.target.value)}>{["10", "25", "50"].map((size) => <option key={size}>{size}</option>)}</select></label>
       <div>
-        <button type="button" disabled={cursors.length === 0 || loading} onClick={() => setCursors((stack) => stack.slice(0, -1))}>Newer</button>
-        <button type="button" disabled={!history.next_cursor || loading} onClick={() => setCursors((stack) => history.next_cursor ? [...stack, history.next_cursor] : stack)}>Older</button>
+        <button type="button" disabled={!hasPrev || loading} onClick={onPrev}>Newer</button>
+        <button type="button" disabled={!hasNext || loading} onClick={onNext}>Older</button>
       </div>
-    </nav>}
-  </section>;
+    </nav>
+  );
 }
 
 function AuditFilterBar({ filters, typeOptions, update, resetCount }: { filters: AuditFilters; typeOptions: SyncType[]; update: (change: Partial<AuditFilters>) => void; resetCount: number }) {

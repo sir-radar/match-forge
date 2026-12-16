@@ -1,4 +1,3 @@
-// fallow-ignore-file unused-file -- Playwright launches this script from playwright.config.ts.
 // Deterministic stand-in for the private Admin API, used by synthetic browser
 // tests. The Next server (not the browser) calls it, exactly as it calls the Go
 // API. Special search terms trigger classified failures. Real-backend journeys
@@ -286,15 +285,7 @@ function liveProviders(window) {
   };
 }
 
-createServer(async (request, response) => {
-  const url = new URL(request.url, `http://127.0.0.1:${port}`);
-  if (url.pathname === "/__log") { const entries = [...log]; if (url.searchParams.has("reset")) log.length = 0; return send(response, 200, entries); }
-  if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
-  log.push(`${request.method} ${url.pathname}${url.search}`);
-  if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
-  if (request.method === "GET" && url.pathname === "/v1/admin/backup") return send(response, 200, backupOverview);
-  const handled = sourceRoutes(request, response, url);
-  if (handled !== null) return handled;
+function handleExternalSourceRoutes(request, response, url) {
   if (request.method === "GET" && /^\/v1\/admin\/external-sources(?:\/registry)?$/.test(url.pathname)) {
     const source = {
       code: "example", name: "Example Predictions", url: "https://example.com/predictions",
@@ -344,6 +335,12 @@ createServer(async (request, response) => {
       successful: 2, partial: 1, failed: 1, skipped: 3, last_success: "2026-11-13T08:00:00Z",
     });
   }
+  return null;
+}
+
+const isExternalBatch = (requests) => requests.every((decision) => decision.case_key.startsWith("external_prediction:bulk-") && decision.action === "APPROVE");
+
+async function handleResolutionRoutes(request, response, url) {
   const match = url.pathname.match(/^\/v1\/admin\/resolution\/([a-z-]+)$/);
   if (request.method === "GET" && match) {
     const view = match[1], q = url.searchParams.get("q") ?? "";
@@ -357,19 +354,19 @@ createServer(async (request, response) => {
     if (view in views) return send(response, 200, page(view, url));
     return fail(response, 400, "invalid_request", "unsupported resolution view");
   }
-  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/preview") {
+  if (request.method !== "POST") return null;
+  if (url.pathname === "/v1/admin/resolution/preview") {
     const decision = await body(request);
     return send(response, 200, { case_key: decision.case_key, action: decision.action, reason: decision.reason, candidate: decision.candidate ?? {}, detail: { case_key: decision.case_key }, allowed: true, qualification: { status: "QUALIFIED", reason: "EXISTING_EXPLICIT_CROSSWALK" }, evidence_version: digest, approval_required: true });
   }
-  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/apply") {
+  if (url.pathname === "/v1/admin/resolution/apply") {
     if (request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "authenticated owner approval required");
     const decision = await body(request);
     return send(response, 200, { request_id: decision.request_id, case_key: decision.case_key, action: decision.action, detail: { result: { status: "APPLIED", downstream_status: "QUEUED; EXISTING_REFRESH_QUEUES_OWN_PUBLICATION" } } });
   }
-  const externalBatch = (requests) => requests.every((decision) => decision.case_key.startsWith("external_prediction:bulk-") && decision.action === "APPROVE");
-  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/batch-preview") {
+  if (url.pathname === "/v1/admin/resolution/batch-preview") {
     const { requests } = await body(request);
-    if (externalBatch(requests)) return send(response, 200, { items: requests.map((decision) => bulkApproved.has(decision.case_key)
+    if (isExternalBatch(requests)) return send(response, 200, { items: requests.map((decision) => bulkApproved.has(decision.case_key)
       ? { case_key: decision.case_key, status: "BLOCKED", outcome: "ALREADY_RESOLVED", error: "This pick already has a verified or reviewed association." }
       : decision.case_key.endsWith("-blocked")
         ? { case_key: decision.case_key, status: "BLOCKED", outcome: "NEEDS_INDIVIDUAL_REVIEW", error: "More than one candidate fixture is retained; choose one individually." }
@@ -378,10 +375,10 @@ createServer(async (request, response) => {
       ? { case_key: decision.case_key, status: "BLOCKED", error: "overlapping identity or fixture effects require separate review" }
       : { case_key: decision.case_key, status: "PREVIEWED", preview: { ...decision, candidate: decision.candidate ?? {}, detail: { case_key: decision.case_key }, allowed: true, qualification: { status: "QUALIFIED", reason: "REVIEW_WORKFLOW_ONLY" }, evidence_version: digest } }) });
   }
-  if (request.method === "POST" && url.pathname === "/v1/admin/resolution/batch-apply") {
+  if (url.pathname === "/v1/admin/resolution/batch-apply") {
     if (request.headers.authorization !== "Bearer mock-owner") return fail(response, 403, "owner_approval_required", "authenticated owner approval required");
     const { requests } = await body(request);
-    if (externalBatch(requests)) {
+    if (isExternalBatch(requests)) {
       const items = requests.map((decision) => {
         const already = bulkApproved.has(decision.case_key);
         bulkApproved.add(decision.case_key);
@@ -394,10 +391,10 @@ createServer(async (request, response) => {
       : { case_key: decision.case_key, status: "BLOCKED", error: "evidence or review changed; preview again before approval" });
     return send(response, 200, { items, succeeded: 1, blocked: items.length - 1 });
   }
-  const run = (status, summary) => ({ run_id: "00000000-0000-4000-8000-0000000000aa", sync_type: "RESULT_RECOVERY", status, requested_at: "2026-11-14T10:00:00Z", started_at: null, finished_at: null, requested_date: null, parameters: { fixture_id: "00000000-0000-4000-8000-0000000000c1" }, summary, error_message: null, log_path: null });
-  if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
-  if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
-  if (request.method === "GET" && url.pathname === "/v1/admin/market-readiness/scopes") return send(response, 200, { competitions: marketScopes });
+  return null;
+}
+
+async function handleReleaseRoutes(request, response, url) {
   if (request.method === "POST" && url.pathname === "/v1/admin/releases/deployment-pause") {
     const { paused } = await body(request);
     if (typeof paused !== "boolean") return fail(response, 400, "invalid_request", "Invalid pause state.");
@@ -414,9 +411,25 @@ createServer(async (request, response) => {
       return fail(response, 409, "conflict", "Release retry eligibility has changed.");
     }
     response.writeHead(202).end();
-    return;
+    return true;
   }
   if (request.method === "GET" && url.pathname === "/v1/admin/releases") return send(response, 200, releasePage(Number(url.searchParams.get("page") ?? 1)));
+  return null;
+}
+
+createServer(async (request, response) => {
+  const url = new URL(request.url, `http://127.0.0.1:${port}`);
+  if (url.pathname === "/__log") { const entries = [...log]; if (url.searchParams.has("reset")) log.length = 0; return send(response, 200, entries); }
+  if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
+  log.push(`${request.method} ${url.pathname}${url.search}`);
+  if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
+  if (request.method === "GET" && url.pathname === "/v1/admin/backup") return send(response, 200, backupOverview);
+  const handled = sourceRoutes(request, response, url) ?? handleExternalSourceRoutes(request, response, url) ?? await handleResolutionRoutes(request, response, url) ?? await handleReleaseRoutes(request, response, url);
+  if (handled !== null) return handled;
+  const run = (status, summary) => ({ run_id: "00000000-0000-4000-8000-0000000000aa", sync_type: "RESULT_RECOVERY", status, requested_at: "2026-11-14T10:00:00Z", started_at: null, finished_at: null, requested_date: null, parameters: { fixture_id: "00000000-0000-4000-8000-0000000000c1" }, summary, error_message: null, log_path: null });
+  if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
+  if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
+  if (request.method === "GET" && url.pathname === "/v1/admin/market-readiness/scopes") return send(response, 200, { competitions: marketScopes });
   if (request.method === "GET" && url.pathname === "/v1/admin/live-sync/providers") return send(response, 200, liveProviders(url.searchParams.get("window") ?? "24h"));
   return fail(response, 404, "not_found", "unknown mock route");
 }).listen(port, "127.0.0.1");

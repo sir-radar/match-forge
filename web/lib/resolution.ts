@@ -4,27 +4,27 @@ import { parseSyncRun } from "@/lib/contracts";
 // Resolution Center contract. Server pages parse with these functions; browser
 // islands call the same-origin Admin bridge, never the private API directly.
 
-export type RecordValue = Record<string, unknown>;
+type RecordValue = Record<string, unknown>;
 export type Decision = { case_key: string; action: string; reason: string; candidate?: Record<string, string>; evidence_version?: string; request_id?: string; approved?: boolean };
 export type Preview = { case_key: string; action: string; detail: RecordValue; candidate: Record<string, string>; reason: string; allowed: boolean; evidence_version: string; qualification: RecordValue };
 export type CaseItem = RecordValue & { case_key: string; status: string; problem: string; next_step: string };
 export type BulkCategory = "CONTEXTUAL_MATCH" | "NEEDS_REVIEW";
 export type BulkOutcome = "READY" | "APPROVED" | "ALREADY_RESOLVED" | "NEEDS_INDIVIDUAL_REVIEW" | "FAILED";
-export type BulkCandidate = { home_team: string; away_team: string; competition: string; kickoff_at: string; identity_status: string; date_relation: string | null; competition_relation: string | null; orientation: string | null };
+type BulkCandidate = { home_team: string; away_team: string; competition: string; kickoff_at: string; identity_status: string; date_relation: string | null; competition_relation: string | null; orientation: string | null };
 // The one association a bulk approval may confirm for an external case, from the backend.
 export type BulkProposal = { category: BulkCategory | null; eligible: boolean; outcome: BulkOutcome; blocker: string | null; explanation: string | null; fixture_id: string | null; review_reason: string | null; candidate: BulkCandidate | null; candidate_count: number };
 export type BatchOutcome = { case_key: string; status: "SUCCEEDED" | "BLOCKED"; outcome: BulkOutcome; error?: string };
 // total_capped: History stops counting after 10,000 rows; total is then 10,001.
 export type ResolutionPage = { items: CaseItem[]; page: number; page_size: number; total: number; total_capped?: boolean; counts: Record<string, number>; groups: RecordValue[]; scope?: string; blockers?: string[] };
-export type ActionOption = { value: Record<string, string>; label: string; basis: string };
+type ActionOption = { value: Record<string, string>; label: string; basis: string };
 export type GuidedAction = { action: string; label: string; effect: string; eligible: boolean; blocked_reason: string | null; approval_required: boolean; options?: ActionOption[]; fields?: string[] };
-export type Guidance = { problem: string; owner: string; recommended: GuidedAction | null; actions: GuidedAction[]; missing_evidence: string[]; auto_recoverable: boolean; approval_required: boolean; expected_impact: string; downstream: string; blockers: string[] };
+type Guidance = { problem: string; owner: string; recommended: GuidedAction | null; actions: GuidedAction[]; missing_evidence: string[]; auto_recoverable: boolean; approval_required: boolean; expected_impact: string; downstream: string; blockers: string[] };
 export type CaseDetail = RecordValue & { case_key: string; status: string; evidence_version: string; guidance: Guidance };
-export type OverviewCategory = { key: string; label: string; count: number | null; description: string };
+type OverviewCategory = { key: string; label: string; count: number | null; description: string };
 // OWNER: waits for the owner's decision. AUTOMATIC: a scheduled reconciler or recovery resolves it.
-export type PriorityDecision = "OWNER" | "AUTOMATIC";
+type PriorityDecision = "OWNER" | "AUTOMATIC";
 export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string; decision: PriorityDecision };
-export type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }> };
+type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }> };
 
 export const resolutionViews = ["identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history"] as const;
 export type ResolutionView = (typeof resolutionViews)[number];
@@ -205,6 +205,9 @@ function parseBatchResult(value: unknown, decisions: Decision[]) {
 const BRIDGE = "/admin/api";
 
 async function request<T>(path: string, parse: (value: unknown) => T, init: { signal?: AbortSignal; body?: unknown; token?: string } = {}): Promise<T> {
+  if (path.startsWith("/") || path.includes("://") || /(^|\/)\.\.(\/|$)/.test(path)) {
+    throw new AdminRequestError(failureFromResponse(400, { error: "Invalid resolution API path" }));
+  }
   let response: Response;
   try {
     response = await fetch(`${BRIDGE}/${path}`, {

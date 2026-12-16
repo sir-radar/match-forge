@@ -9,7 +9,7 @@ import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 const DEFAULT: BackupSchedule = { enabled: true, frequency: "DAILY", time: "02:30", timezone: DISPLAY_TIME_ZONE };
 const field = "grid gap-1 text-sm";
-export const select = "h-9 rounded-sm border border-mf-highest bg-mf-lowest px-2 text-sm text-mf-ink";
+const select = "h-9 rounded-sm border border-mf-highest bg-mf-lowest px-2 text-sm text-mf-ink";
 
 export function ScheduleDialog({ schedule, onClose, onSaved }: { schedule: BackupView["schedule"]; onClose: () => void; onSaved: (view: BackupView) => void }) {
   const [draft, setDraft] = useState<BackupSchedule>(schedule.settings ?? DEFAULT);

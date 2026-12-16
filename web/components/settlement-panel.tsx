@@ -331,55 +331,17 @@ function SettlementPanel({ day, source, run, disabledReason, errorMessage, onSet
   return (
     <section className="coverage-panel border-t border-mf-high" aria-labelledby="settlement-title">
       <h2 id="settlement-title" className="sr-only">External prediction settlement</h2>
-      <div className="sync-controls flex-wrap">
-        <label>
-          Scope
-          <select value={fullHistory ? "full" : "range"} onChange={(event) => setFullHistory(event.target.value === "full")}>
-            <option value="range">Selected date range</option>
-            <option value="full">Full history</option>
-          </select>
-        </label>
-        {!fullHistory && (
-          <>
-            <label>
-              From
-              <input
-                type="date"
-                value={selected.from_date ?? ""}
-                max={selected.date || undefined}
-                onChange={(event) => setScope({ ...selected, from_date: event.target.value || undefined })}
-              />
-            </label>
-            <label>
-              To
-              <input
-                type="date"
-                value={selected.date ?? ""}
-                min={selected.from_date || undefined}
-                onChange={(event) => setScope({ ...selected, date: event.target.value || undefined })}
-              />
-            </label>
-          </>
-        )}
-        <label>
-          Source code
-          <input
-            value={selected.source ?? ""}
-            placeholder="All sources"
-            onChange={(event) => setScope({ ...selected, source: event.target.value.trim() || undefined })}
-          />
-        </label>
-        <button
-          type="button"
-          className="min-h-9 rounded-sm bg-mf-primary px-4 font-extrabold text-mf-on-primary transition-colors hover:bg-mf-primary-fixed disabled:opacity-40"
-          disabled={Boolean(disabledReason) || invalidRange || !preview || starting || active}
-          aria-busy={starting || active}
-          aria-describedby={disabledReason ? "settlement-blocked" : undefined}
-          onClick={() => void settle()}
-        >
-          {starting ? "Starting…" : active ? "Settling…" : "Settle Predictions"}
-        </button>
-      </div>
+      <SettlementScopeControls
+        fullHistory={fullHistory}
+        selected={selected}
+        disabled={Boolean(disabledReason) || invalidRange || !preview || starting || active}
+        starting={starting}
+        active={active}
+        disabledReason={disabledReason}
+        onFullHistoryChange={setFullHistory}
+        onScopeChange={setScope}
+        onSettle={() => void settle()}
+      />
       {disabledReason && <p id="settlement-blocked" className="px-3 pb-2 text-mf-11 text-mf-muted">{disabledReason}</p>}
       {invalidRange && <p role="alert" className="px-3 pb-2 text-mf-11 text-mf-error">Enter a start date and an end date on or after it.</p>}
       {!invalidRange && !preview && !error && <p className="px-3 pb-2 text-mf-11 text-mf-muted" role="status">Loading settlement counts…</p>}
@@ -397,22 +359,109 @@ function SettlementPanel({ day, source, run, disabledReason, errorMessage, onSet
           <Metric term="Still pending" value={countLabel(preview.pending)} />
         </dl>
       )}
-      {blocked.length > 0 && (
-        <details className="px-3 py-2 text-mf-11 text-mf-muted">
-          <summary className="cursor-pointer font-semibold text-mf-ink">Why predictions are pending ({blocked.length})</summary>
-          <ul className="mt-2 grid gap-1 text-mf-11">
-            {blocked.map(([reason, count]) => (
-              <li key={reason}>{SETTLEMENT_BLOCKER_LABELS[reason] ?? reason}: {count.toLocaleString("en-GB")}</li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <SettlementBlockedDetails blocked={blocked} />
       {run && <SettlementProgress run={run} />}
     </section>
   );
 }
 
-function SettlementProgress({ run }: { run: SyncRun }) {
+function SettlementScopeControls({
+  fullHistory,
+  selected,
+  disabled,
+  starting,
+  active,
+  disabledReason,
+  onFullHistoryChange,
+  onScopeChange,
+  onSettle,
+}: {
+  fullHistory: boolean;
+  selected: SettlementScope;
+  disabled: boolean;
+  starting: boolean;
+  active: boolean;
+  disabledReason?: string;
+  onFullHistoryChange: (full: boolean) => void;
+  onScopeChange: (scope: SettlementScope) => void;
+  onSettle: () => void;
+}) {
+  return (
+    <div className="sync-controls flex-wrap">
+      <label>
+        Scope
+        <select value={fullHistory ? "full" : "range"} onChange={(event) => onFullHistoryChange(event.target.value === "full")}>
+          <option value="range">Selected date range</option>
+          <option value="full">Full history</option>
+        </select>
+      </label>
+      {!fullHistory && (
+        <>
+          <label>
+            From
+            <input
+              type="date"
+              value={selected.from_date ?? ""}
+              max={selected.date || undefined}
+              onChange={(event) => onScopeChange({ ...selected, from_date: event.target.value || undefined })}
+            />
+          </label>
+          <label>
+            To
+            <input
+              type="date"
+              value={selected.date ?? ""}
+              min={selected.from_date || undefined}
+              onChange={(event) => onScopeChange({ ...selected, date: event.target.value || undefined })}
+            />
+          </label>
+        </>
+      )}
+      <label>
+        Source code
+        <input
+          value={selected.source ?? ""}
+          placeholder="All sources"
+          onChange={(event) => onScopeChange({ ...selected, source: event.target.value.trim() || undefined })}
+        />
+      </label>
+      <button
+        type="button"
+        className="min-h-9 rounded-sm bg-mf-primary px-4 font-extrabold text-mf-on-primary transition-colors hover:bg-mf-primary-fixed disabled:opacity-40"
+        disabled={disabled}
+        aria-busy={starting || active}
+        aria-describedby={disabledReason ? "settlement-blocked" : undefined}
+        onClick={onSettle}
+      >
+        {starting ? "Starting…" : active ? "Settling…" : "Settle Predictions"}
+      </button>
+    </div>
+  );
+}
+
+function SettlementBlockedDetails({ blocked }: { blocked: Array<[string, number]> }) {
+  if (blocked.length === 0) return null;
+  return (
+    <details className="px-3 py-2 text-mf-11 text-mf-muted">
+      <summary className="cursor-pointer font-semibold text-mf-ink">Why predictions are pending ({blocked.length})</summary>
+      <ul className="mt-2 grid gap-1 text-mf-11">
+        {blocked.map(([reason, count]) => (
+          <li key={reason}>{SETTLEMENT_BLOCKER_LABELS[reason] ?? reason}: {count.toLocaleString("en-GB")}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+const SETTLEMENT_STATE_LABELS: Record<SyncRun["status"], string> = {
+  QUEUED: "Settling",
+  RUNNING: "Settling",
+  SUCCEEDED: "Settlement completed",
+  CANCELLED: "Settlement stopped",
+  FAILED: "Settlement finished with errors",
+};
+
+function parseSettlementStats(run: SyncRun) {
   const settlement = run.summary.settlement && typeof run.summary.settlement === "object"
     ? (run.summary.settlement as Record<string, unknown>)
     : {};
@@ -426,13 +475,12 @@ function SettlementProgress({ run }: { run: SyncRun }) {
   const corrected = counts.CORRECTED ?? 0;
   const failed = counts.FAILED ?? 0;
   const unresolved = examined === null ? 0 : Math.max(0, examined - changed - unchanged - corrected - failed);
-  const state = run.status === "QUEUED" || run.status === "RUNNING"
-    ? "Settling"
-    : run.status === "SUCCEEDED"
-      ? "Settlement completed"
-      : run.status === "CANCELLED"
-        ? "Settlement stopped"
-        : "Settlement finished with errors";
+  return { examined, total, changed, unchanged, corrected, failed, unresolved };
+}
+
+function SettlementProgress({ run }: { run: SyncRun }) {
+  const { examined, total, changed, unchanged, corrected, failed, unresolved } = parseSettlementStats(run);
+  const state = SETTLEMENT_STATE_LABELS[run.status];
   const toneClass = run.status === "FAILED" || failed > 0 ? "text-mf-error" : run.status === "SUCCEEDED" ? "text-mf-primary" : "text-mf-ink";
   return (
     <p className={`px-3 pb-3 text-mf-11 ${toneClass}`} role="status" aria-live="polite">

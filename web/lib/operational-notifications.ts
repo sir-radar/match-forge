@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { dismissFeedback, useOperationDismissed } from "@/lib/operation-feedback";
 import type { ScoreRefresh, ScoreRefreshRepair } from "@/lib/score-refresh";
 
-export type AffectedFixtureItem = {
+type AffectedFixtureItem = {
   fixtureId: string;
   fixtureName: string;
   competitionName?: string;
@@ -104,7 +104,7 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
-export function repairWorkflowAction(
+function repairWorkflowAction(
   issueType: string,
   fixtureId?: string,
 ): { actionLabel: string; actionHref: string } {

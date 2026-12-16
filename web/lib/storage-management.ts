@@ -2,7 +2,7 @@ import { ApiError } from "@/lib/api";
 
 const base = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
-export type Classification = "PROTECTED" | "REVIEW_REQUIRED" | "ELIGIBLE";
+type Classification = "PROTECTED" | "REVIEW_REQUIRED" | "ELIGIBLE";
 export type StorageActionName = "DELETE" | "QUARANTINE" | "RESTORE" | "PURGE";
 export type ManagedResource = {
   resource_id: string; backend: "postgres" | "filesystem" | "git"; kind: string; name: string; location: string;
@@ -14,7 +14,7 @@ export type ManagedResource = {
   quarantine: { operation_id: string; original_location: string; quarantine_location: string; quarantined_at: string; retain_until: string } | null;
   details: Record<string, unknown>; evidence_sha256: string;
 };
-export type StorageSummary = {
+type StorageSummary = {
   host_total_bytes: number | null; host_free_bytes: number | null; postgres_bytes: number; authoritative_bytes: number;
   other_database_bytes: number; database_count: number; worktree_bytes: number; managed_file_bytes: number;
   quarantined_bytes: number; bytes_by_classification: Record<string, number>; count_by_classification: Record<string, number>;
@@ -26,7 +26,7 @@ export type StorageInventory = {
   policy: { configured: boolean; managed_roots: { path: string; class: string; description: string }[]; protected_paths: string[]; automatic_cleanup: { action: string; root: string; min_age_seconds: number; max_per_run: number }[]; quarantine_days: number };
 };
 export type CompareStatus = { resource_id: string; name: string; state: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED"; error?: string };
-export type PlanItem = { resource_id: string; name: string; backend: string; location: string; classification: Classification; expected_bytes: number | null; reasons: string[]; remediation: string[]; overlaps?: string };
+type PlanItem = { resource_id: string; name: string; backend: string; location: string; classification: Classification; expected_bytes: number | null; reasons: string[]; remediation: string[]; overlaps?: string };
 export type StoragePlan = {
   action: StorageActionName; items: PlanItem[]; blocked: PlanItem[]; plan_sha256: string; expected_unique_bytes: number;
   typed_confirmation: string; irreversible: boolean; consequences: string[]; authoritative_verified: boolean;
@@ -80,6 +80,9 @@ export function parseInventory(value: unknown): { inventory: StorageInventory; c
 }
 
 async function request<T>(path: string, parse: (value: unknown) => T, init: { method?: string; body?: unknown; token?: string; signal?: AbortSignal } = {}): Promise<T> {
+  if (path.startsWith("/") || path.includes("://") || /(^|\/)\.\.(\/|$)/.test(path)) {
+    throw new ApiError("Invalid storage API path", 400);
+  }
   const headers: Record<string, string> = { Accept: "application/json" };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
   if (init.token) headers.Authorization = `Bearer ${init.token}`;
@@ -129,7 +132,7 @@ export type LifecycleStatus = {
   resources: LifecycleRecord[]; events: { identity_key: string; event: string; detail: Record<string, unknown>; recorded_at: string }[];
   unregistered_test_databases: { name: string; oid: number; bytes: number }[];
 };
-export type MaintenanceFinding = { task: string; severity: "INFO" | "WARNING" | "CRITICAL"; message: string; count?: number; bytes?: number; items?: string[] };
+type MaintenanceFinding = { task: string; severity: "INFO" | "WARNING" | "CRITICAL"; message: string; count?: number; bytes?: number; items?: string[] };
 export type MaintenanceReport = {
   run_id: string; cadence: "DAILY" | "WEEKLY" | "MONTHLY"; slot: string; state: "RUNNING" | "SUCCEEDED" | "FAILED";
   findings: MaintenanceFinding[]; alerts: number; error: string | null; started_at: string; finished_at: string | null;
@@ -242,7 +245,7 @@ export function parseOperations(value: unknown): StorageOperation[] {
 // The inventory, comparisons and operations the page starts with.
 export type StorageManagementSnapshot = { inventory: StorageInventory; comparisons: CompareStatus[]; operations: StorageOperation[] };
 
-export type MeasurementState = "PENDING" | "INCOMPLETE" | "COMPLETE" | "NOT_MEASURED";
+type MeasurementState = "PENDING" | "INCOMPLETE" | "COMPLETE" | "NOT_MEASURED";
 export const measurementLabel: Record<MeasurementState, string> = {
   PENDING: "Measuring…", INCOMPLETE: "Incomplete (lower bound)", COMPLETE: "Measured", NOT_MEASURED: "Not measured",
 };

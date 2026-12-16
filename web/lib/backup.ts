@@ -5,9 +5,9 @@ import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 // The Backup & Recovery contract (schemas/contracts/backup-status.schema.json), its labels
 // and the calls the page makes. Progress always comes from the API: nothing here estimates it.
 
-export type BackupScope = "FULL_RECOVERY" | "GOVERNED_SCOPE" | "RECOVERABLE_ONLY";
-export type BackupState = "QUEUED" | "RUNNING" | "PAUSING" | "PAUSED" | "CANCELLING" | "CANCELLED" | "FAILED" | "COMPLETED";
-export type BackupStage = "PREPARING" | "CAPTURING" | "UPLOADING" | "VERIFYING" | "RESTORING" | "FINALISING";
+type BackupScope = "FULL_RECOVERY" | "GOVERNED_SCOPE" | "RECOVERABLE_ONLY";
+type BackupState = "QUEUED" | "RUNNING" | "PAUSING" | "PAUSED" | "CANCELLING" | "CANCELLED" | "FAILED" | "COMPLETED";
+type BackupStage = "PREPARING" | "CAPTURING" | "UPLOADING" | "VERIFYING" | "RESTORING" | "FINALISING";
 
 export type BackupJob = {
   id: string; state: BackupState; stage: BackupStage; trigger: "MANUAL" | "SCHEDULED"; scope: BackupScope;
@@ -27,23 +27,23 @@ export type BackupRecord = {
   captured_at: string | null; verified_at: string | null; original_bytes: number | null; added_bytes: number | null;
   can_retry: boolean; destination?: BackupLocation | null;
 };
-export type BackupEvent = { id: number; recorded_at: string; kind: string; stage: BackupStage | null; actor: string; detail: Record<string, unknown> };
+type BackupEvent = { id: number; recorded_at: string; kind: string; stage: BackupStage | null; actor: string; detail: Record<string, unknown> };
 export type BackupSchedule = {
   enabled: boolean; frequency: "DAILY" | "WEEKLY" | "CUSTOM"; time: string; weekdays?: number[];
   interval_days?: number; anchor?: string; timezone: string;
 };
 export type BackupRetention = { enabled: boolean; keep_last: number; keep_daily: number; keep_weekly: number; keep_monthly: number };
-export type BackupLocation = {
+type BackupLocation = {
   kind?: string; bucket?: string; prefix?: string; region?: string; endpoint?: string; volume_uuid?: string;
   volume_name?: string; mount_path?: string; repository_path?: string; storage?: string;
   filesystem?: string; free_bytes?: number; capacity_bytes?: number;
 };
-export type BackupDrive = {
+type BackupDrive = {
   volume_name?: string; mount_point?: string; repository_path?: string; volume_uuid: string;
   filesystem: string; filesystem_encrypted: boolean; writable?: boolean;
   free_bytes: number; capacity_bytes: number; bus?: string; storage?: string; enrolled?: boolean;
 };
-export type DestinationCheck = {
+type DestinationCheck = {
   state?: string; message?: string; checked_at?: string; encryption?: string; destination?: BackupLocation;
   drive?: BackupDrive | null; detected_drives?: BackupDrive[];
 };
@@ -102,7 +102,7 @@ export const STATE_LABELS: Record<BackupState, string> = {
   QUEUED: "Queued", RUNNING: "Running", PAUSING: "Pausing", PAUSED: "Paused", CANCELLING: "Cancelling",
   CANCELLED: "Cancelled", FAILED: "Failed", COMPLETED: "Completed",
 };
-export const STAGE_LABELS: Record<BackupStage, string> = {
+const STAGE_LABELS: Record<BackupStage, string> = {
   PREPARING: "Checking files and space", CAPTURING: "Copying the database", UPLOADING: "Encrypting and storing",
   VERIFYING: "Reading the backup back", RESTORING: "Test restore", FINALISING: "Recording the result",
 };
@@ -242,7 +242,7 @@ export function parseBackupView(value: unknown): BackupView {
   };
 }
 
-export function parseBackupDetail(value: unknown): BackupDetail {
+function parseBackupDetail(value: unknown): BackupDetail {
   const detail = requireObject(value);
   if (!Array.isArray(detail.attempts) || !Array.isArray(detail.events)) throw new ContractError("Invalid backup detail");
   return { ...detail as unknown as BackupDetail, ...parseBackupRecord(detail), job: optional(detail.job, parseBackupJob) };

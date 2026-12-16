@@ -15,7 +15,7 @@ function statusLabel(status: string, run: SyncRun): string {
 }
 
 /** Retries one step as its provider's own sync. */
-export type StepRetry = {
+type StepRetry = {
   state: (step: FullSyncStep) => { busy: boolean; blocked: boolean; error?: string };
   start: (step: FullSyncStep) => void;
 };

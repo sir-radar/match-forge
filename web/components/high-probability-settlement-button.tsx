@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { waitForPoll } from "@/lib/poll-wait";
+import { followAsyncRun } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
 import type { HighProbabilitySettlementRun } from "@/lib/contracts";
 import { IconActionButton } from "@/components/icon-action-button";
@@ -78,43 +78,31 @@ export function useHighProbabilitySettlement(onFinished: () => void): HighProbab
       const update = (next: WatchState) => {
         if (!current.signal.aborted) setState(next);
       };
-      if (!rejoin) update({ kind: "starting" });
-      void (async () => {
-        try {
-          let run = await begin(current.signal);
-          if (run === null || current.signal.aborted) return;
-          if (runFinished(run)) {
-            if (rejoin) return;
-            update({ kind: "finished", run });
-            if (!current.signal.aborted) finished.current();
-            return;
-          }
-          update({ kind: "watching", run });
-          const deadline = Date.now() + WATCH_MS;
-          for (let attempt = 0; !runFinished(run) && Date.now() < deadline && !current.signal.aborted; attempt += 1) {
-            await waitForPoll(Math.min(4000, 1000 + attempt * 500), current.signal);
-            if (current.signal.aborted) return;
-            run = await api.highProbabilitySettlement(run.run_id, current.signal);
-            if (runFinished(run)) {
-              update({ kind: "finished", run });
-              if (!current.signal.aborted) finished.current();
-              return;
-            }
-            update({ kind: "watching", run });
-          }
-          if (!current.signal.aborted && !runFinished(run)) {
-            update({ kind: "watch_timeout", run });
-          }
-        } catch (error) {
-          if (current.signal.aborted || rejoin) return;
+      void followAsyncRun<HighProbabilitySettlementRun>({
+        signal: current.signal,
+        rejoin,
+        watchMs: WATCH_MS,
+        pollDelayMs: (attempt) => Math.min(4000, 1000 + attempt * 500),
+        begin,
+        poll: (run, signal) => api.highProbabilitySettlement(run.run_id, signal),
+        isFinished: runFinished,
+        onStart: () => update({ kind: "starting" }),
+        onWatching: (run) => update({ kind: "watching", run }),
+        onFinished: (run, fromRejoinInitial) => {
+          if (fromRejoinInitial) return;
+          update({ kind: "finished", run });
+          if (!current.signal.aborted) finished.current();
+        },
+        onTimeout: (run) => update({ kind: "watch_timeout", run }),
+        onError: (error) => {
           errorSeq.current += 1;
           update({
             kind: "error",
             message: error instanceof Error ? error.message : "High-probability settlement failed.",
             seq: errorSeq.current,
           });
-        }
-      })();
+        },
+      });
     },
     [],
   );

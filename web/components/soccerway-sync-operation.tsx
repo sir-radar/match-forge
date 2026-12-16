@@ -3,7 +3,8 @@
 import { useId, useState } from "react";
 import type { useSyncAdminState } from "@/hooks/use-sync-admin";
 import type { SyncRun } from "@/lib/contracts";
-import { countLabel, formatTime, STATUS_LABELS } from "@/lib/sync-labels";
+import { countLabel, formatTime, STATUS_LABELS, syncRunScopeLabel } from "@/lib/sync-labels";
+import { SyncRunControls } from "@/components/sync-run-controls";
 
 type Props = {
   sync: ReturnType<typeof useSyncAdminState>;
@@ -71,8 +72,9 @@ export function SoccerwaySyncOperation({ sync, type, runControls = true }: Props
       const queueNote = run.status === "QUEUED" ? (run.blocking_reason ?? reason ?? "Waiting for worker dispatch.") : undefined;
       const recoveryLabel = recoveryStatusLabel(run);
       const canRetry = ["FAILED", "CANCELLED"].includes(run.status) && !(run.sync_type === "SOCCERWAY_BACKFILL" && run.parameters.soccerway_manual !== true);
+      const scope = syncRunScopeLabel(run, run.sync_type === "SOCCERWAY_LIVE" ? "Current live window" : "Full History");
       return <div key={run.run_id}>
-        <p role="status">{STATUS_LABELS[run.status]} · {scopeLabel(run)}
+        <p role="status">{STATUS_LABELS[run.status]} · {scope}
           {run.queue_position !== undefined && ` · Position ${run.queue_position}`}
           {typeof run.summary.current_phase === "string" && ` · ${run.summary.current_phase}`}
         </p>
@@ -83,23 +85,18 @@ export function SoccerwaySyncOperation({ sync, type, runControls = true }: Props
         <RunTiming run={run} clock={sync.clock} />
         <RunCounts run={run} />
         {!live && <RichDetails run={run} />}
-        {runControls && ["RUNNING", "QUEUED"].includes(run.status) && run.parameters.soccerway_manual === true &&
-          <button type="button" disabled={sync.submitting[run.run_id] !== undefined} onClick={() => void sync.stop(run)}
-            aria-label={`Stop ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}</button>}
-        {runControls && canRetry && <button type="button"
-          disabled={sync.loading || sync.retryBlocked(run)} onClick={() => void sync.retry(run)}
-          aria-label={`Retry ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "RETRY" ? "Retrying…" : "Retry"}</button>}
-        {runControls && sync.actionErrors[run.run_id] && <p role="alert">{sync.actionErrors[run.run_id]}</p>}
+        {runControls && (
+          <SyncRunControls
+            sync={sync}
+            run={run}
+            canStop={run.parameters.soccerway_manual === true}
+            canRetry={canRetry}
+            label={`${title} (${scope})`}
+          />
+        )}
       </div>;
     })}
   </article>;
-}
-
-function scopeLabel(run: SyncRun): string {
-  const last = run.requested_date;
-  if (!last) return run.sync_type === "SOCCERWAY_LIVE" ? "Current live window" : "Full History";
-  const first = run.parameters.from_date;
-  return typeof first === "string" && first !== last ? `${first} to ${last} (UTC)` : `${last} (UTC)`;
 }
 
 function formatDuration(seconds: number): string {

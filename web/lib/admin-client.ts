@@ -1,7 +1,7 @@
 // Shared same-origin /admin/api JSON request mechanics for client admin flows.
 // Domain modules retain their own error classes, messages, and response parsers.
 
-export type AdminJsonRequestOptions<T, E extends Error> = {
+type AdminJsonRequestOptions<T, E extends Error> = {
   init?: RequestInit;
   parse: (body: unknown) => T;
   fallbackError: string | ((status: number) => string);
@@ -13,6 +13,9 @@ export async function adminJsonRequest<T, E extends Error>(
   path: string,
   options: AdminJsonRequestOptions<T, E>,
 ): Promise<T> {
+  if (path.startsWith("/") || path.includes("://") || /(^|\/)\.\.(\/|$)/.test(path)) {
+    throw options.createError("Invalid Admin API path", "invalid_request", 400);
+  }
   let response: Response;
   try {
     response = await fetch(`/admin/api/${path}`, {

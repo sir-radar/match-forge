@@ -3,7 +3,7 @@ import type { ResolutionView } from "@/lib/resolution";
 // URL state is the source of truth for tab, filters, page and the open case, so
 // reloads, history navigation and shared links show the same view.
 
-export type ResolutionTab = "identity" | "fixtures" | "external" | "missing" | "parity" | "cutover" | "history";
+type ResolutionTab = "identity" | "fixtures" | "external" | "missing" | "parity" | "cutover" | "history";
 export type ResolutionQuery = { tab: ResolutionTab; section: "results" | "files"; q: string; status: string; provider: string; kind: string; page: number; open: string; key: string };
 
 export const PRIMARY_TABS: { key: ResolutionTab; label: string }[] = [

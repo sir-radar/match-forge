@@ -11,7 +11,7 @@ export type DuplicateListing = {
   providers: string[]; has_forecasts: boolean;
 };
 
-export type DuplicateMember = {
+type DuplicateMember = {
   fixture_id: string; competition: string; kickoff_at: string; home: string; away: string;
   home_team_id: string; away_team_id: string; status: string; score: [number, number] | null;
   identity_status: string; providers: string[]; mappings: { provider: string; provider_match_id: string }[];
@@ -19,11 +19,11 @@ export type DuplicateMember = {
   resolution_status: string | null; representative_fixture_id: string | null; round: string | null;
 };
 
-export type AliasPlanEntry = { fixture_id: string; side: "home" | "away"; name: string; team_id: string; source_team_id: string; refusal?: string };
+type AliasPlanEntry = { fixture_id: string; side: "home" | "away"; name: string; team_id: string; source_team_id: string; refusal?: string };
 
 // The kickoff the surviving fixture will show, chosen from provider evidence with
 // Soccerway as the primary authority; INCONCLUSIVE keeps the survivor's kickoff.
-export type KickoffEvidence = {
+type KickoffEvidence = {
   fixture_id: string; provider: string; native: string; kickoff_at: string; status: string | null;
   observed_at: string | null; source: "OBSERVATION" | "FIXTURE_ROW"; assessment: string;
 };
@@ -32,7 +32,7 @@ export type KickoffDecision = {
   survivor_kickoff_at: string; recommended_kickoff_at: string | null; supported_by: string[];
   differs: boolean; evidence: KickoffEvidence[];
 };
-export type KickoffCorrection = {
+type KickoffCorrection = {
   status: "APPLIED" | "UNRESOLVED"; prior_kickoff_at: string; kickoff_at: string | null; authority: string;
 };
 

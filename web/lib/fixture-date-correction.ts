@@ -5,9 +5,9 @@
 import { adminJsonRequest } from "@/lib/admin-client";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
-export type DateCorrectionDisposition = "AWAITING_EVIDENCE" | "OWNER_DECISION";
+type DateCorrectionDisposition = "AWAITING_EVIDENCE" | "OWNER_DECISION";
 
-export type FixtureRelocation = {
+type FixtureRelocation = {
   fixture_id: string;
   representative_fixture_id?: string;
   home: string;
@@ -21,7 +21,7 @@ export type FixtureRelocation = {
   action: "RELOCATED" | "CONSOLIDATED";
 };
 
-export type UnresolvedDateCase = {
+type UnresolvedDateCase = {
   fixture_id: string;
   home: string;
   away: string;
@@ -31,7 +31,7 @@ export type UnresolvedDateCase = {
   reason: string;
 };
 
-export type FixtureDateCorrectionResult = {
+type FixtureDateCorrectionResult = {
   status: string;
   fixtures_examined: number;
   awaiting_results_examined: number;
