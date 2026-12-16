@@ -812,6 +812,9 @@ def build_parser() -> argparse.ArgumentParser:
             type=Path,
             default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
         )
+    club_strength = commands.add_parser("club-strength-sync")
+    club_strength.add_argument("--provider", choices=("statsultra",), default="statsultra")
+    club_strength.add_argument("--from-html-file", type=Path)
     add_provider_control_arguments(commands)
     return parser
 
@@ -832,6 +835,7 @@ def main(argv: list[str] | None = None) -> int:
         "settle-high-probability-predictions",
         "external-match-audit",
         "external-contextual-backfill",
+        "club-strength-sync",
     }:
         return {
             "external-predictions": _run_external_predictions,
@@ -840,6 +844,7 @@ def main(argv: list[str] | None = None) -> int:
             "settle-high-probability-predictions": _run_high_probability_settlement,
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
+            "club-strength-sync": _run_club_strength_sync,
         }[args.command](args)
     if args.command in {
         "refresh-competition-geography",
@@ -4121,6 +4126,20 @@ def _refresh_imported_predictz(connection: psycopg.Connection[Any], prediction_d
             )
     except (psycopg.Error, RuntimeError, ValueError):
         connection.rollback()
+
+
+def _run_club_strength_sync(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from football.product.club_strength_sync import sync_statsultra_club_strength
+
+    html: str | None = None
+    if args.from_html_file is not None:
+        html = Path(args.from_html_file).read_text(encoding="utf-8")
+    with psycopg.connect(args.database_url) as conn:
+        result = sync_statsultra_club_strength(conn, html=html)
+    print(json.dumps(asdict(result), default=str))
+    return 0 if result.status == "SUCCEEDED" else 1
 
 
 if __name__ == "__main__":
