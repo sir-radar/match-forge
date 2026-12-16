@@ -1979,3 +1979,9 @@ primary provider and its repaired mappings.
 ## Storage evolution
 
 `ImmutableRawStore` currently provides the local filesystem implementation used for development and deterministic tests. A later object-store implementation must preserve the same exclusive publication, checksum, path, manifest, retry, and attribution contracts.
+
+## BTFStats external prediction source
+
+- **Endpoint**: `GET https://www.btfstats.com/ajax/matchesData.php?date=YYYY-MM-DD&timezone=UTC` with `X-Requested-With: XMLHttpRequest`. `robots.txt` explicitly permits `/ajax/`.
+- **Data & access**: Returns JSON fixture metadata, bookmaker odds (`o`), bookmaker attribution (`b`), publication timestamp (`at`), Free/VIP tier (`tier`, `free`, `vip`), and market tips (`1X2`, `O/U`, `BTTS`, `HT`/`FT`). `btfstats.com/terms` prohibits copying, downloading, reproducing, or transmitting content without an official licence (`info@btfstats.com`).
+- **Operational gate**: Registered in `external_source_settings` with `lifecycle='ACTIVE'` and `adapter_status='ENABLED'` for local personal non-commercial use (pauseable via Admin External Sources). Shares the `btf_network` upstream family with BTFScores.

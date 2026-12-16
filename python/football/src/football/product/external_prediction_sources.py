@@ -160,6 +160,8 @@ class SourceAdapter:
     additional_page_urls: tuple[str, ...] = ()
     rolling_dates: bool = False
     archive_page: str | None = None
+    verifies_date: bool = False
+    request_headers: tuple[tuple[str, str], ...] = ()
 
 
 def _tree(value: str) -> Element:
@@ -734,7 +736,11 @@ def _collect_source(
     from football.product.external_source_http import SourceReader
 
     # Retain the custom collector's existing byte limit for public archives.
-    reader = SourceReader(source_page, max_bytes=8 * 1024 * 1024)
+    reader = SourceReader(
+        source_page,
+        max_bytes=8 * 1024 * 1024,
+        extra_headers=dict(adapter.request_headers) if adapter.request_headers else None,
+    )
 
     def read(url: str) -> str:
         if cached_pages is None:
@@ -778,16 +784,7 @@ def _collect_pages(
         )
     return replace(
         result,
-        date_verified=bool(result.rows)
-        and adapter.source_code
-        in {
-            "freepickz_com",
-            "freesupertips_eu",
-            "soccervital",
-            "predictz",
-            "statarea",
-            "eaglepredict",
-        },
+        date_verified=bool(result.rows) and adapter.verifies_date,
     )
 
 
@@ -963,7 +960,6 @@ def _parse_statarea_page(
 
     return parse_statarea(html, prediction_date, source_page, rejected)
 
-
 def _eaglepredict_page_url(target: date, today: date) -> str | None:
     from football.product.external_prediction_eaglepredict import eaglepredict_page_url
 
@@ -978,12 +974,56 @@ def _parse_eaglepredict_page(
     return parse_eaglepredict(html, prediction_date, source_page, rejected)
 
 
-from football.product.external_prediction_providers import (  # noqa: E402
-    parse_predictz,
-    parse_soccervital,
-    predictz_page_url,
-    soccervital_page_url,
-)
+def _soccervital_page_url(target: date, today: date) -> str:
+    from football.product.external_prediction_providers import soccervital_page_url
+
+    return soccervital_page_url(target, today)
+
+
+def _parse_soccervital_page(
+    body: str,
+    prediction_date: date,
+    source_page: str,
+    rejected: Counter[str],
+) -> list[ImportedPrediction]:
+    from football.product.external_prediction_providers import parse_soccervital
+
+    return parse_soccervital(body, prediction_date, source_page, rejected)
+
+
+def _predictz_page_url(target: date, today: date) -> str:
+    from football.product.external_prediction_providers import predictz_page_url
+
+    return predictz_page_url(target, today)
+
+
+def _parse_predictz_page(
+    body: str,
+    prediction_date: date,
+    source_page: str,
+    rejected: Counter[str],
+) -> list[ImportedPrediction]:
+    from football.product.external_prediction_providers import parse_predictz
+
+    return parse_predictz(body, prediction_date, source_page, rejected)
+
+
+def _btfstats_page_url(target: date, today: date) -> str:
+    from football.product.external_prediction_providers import btfstats_page_url
+
+    return btfstats_page_url(target, today)
+
+
+def _parse_btfstats_page(
+    body: str,
+    prediction_date: date,
+    source_page: str,
+    rejected: Counter[str],
+) -> list[ImportedPrediction]:
+    from football.product.external_prediction_providers import parse_btfstats
+
+    return parse_btfstats(body, prediction_date, source_page, rejected)
+
 
 _ADAPTERS = (
     SourceAdapter(
@@ -1017,6 +1057,7 @@ _ADAPTERS = (
         ),
         parse_freepickz,
         rolling_dates=True,
+        verifies_date=True,
     ),
     SourceAdapter(
         "freesupertips_eu",
@@ -1024,6 +1065,7 @@ _ADAPTERS = (
         parse_freesupertips,
         ("https://freesupertips.eu/",),
         rolling_dates=True,
+        verifies_date=True,
     ),
     SourceAdapter(
         "matchoutlook",
@@ -1039,9 +1081,23 @@ _ADAPTERS = (
         ),
         parse_matchoutlook,
     ),
-    SourceAdapter("soccervital", soccervital_page_url, parse_soccervital),
-    SourceAdapter("predictz", predictz_page_url, parse_predictz),
-    SourceAdapter("statarea", _statarea_page_url, _parse_statarea_page),
-    SourceAdapter("eaglepredict", _eaglepredict_page_url, _parse_eaglepredict_page),
+    SourceAdapter(
+        "soccervital", _soccervital_page_url, _parse_soccervital_page, verifies_date=True
+    ),
+    SourceAdapter("predictz", _predictz_page_url, _parse_predictz_page, verifies_date=True),
+    SourceAdapter("statarea", _statarea_page_url, _parse_statarea_page, verifies_date=True),
+    SourceAdapter(
+        "eaglepredict",
+        _eaglepredict_page_url,
+        _parse_eaglepredict_page,
+        verifies_date=True,
+    ),
+    SourceAdapter(
+        "btfstats",
+        _btfstats_page_url,
+        _parse_btfstats_page,
+        verifies_date=True,
+        request_headers=(("X-Requested-With", "XMLHttpRequest"),),
+    ),
 )
 _KNOWN_SOURCES = frozenset(adapter.source_code for adapter in _ADAPTERS) | {"forebet"}

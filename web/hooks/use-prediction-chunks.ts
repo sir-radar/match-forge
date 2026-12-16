@@ -15,7 +15,8 @@ import type {
 // predictions are collected. More chunks load when the reader nears the end;
 // a failed chunk keeps the loaded rows and can be retried.
 
-export type PredictionEndpoint = "overview" | "soccervital" | "predictz" | "eaglepredict" | "statarea";
+export type DedicatedPredictionSource = "soccervital" | "predictz" | "eaglepredict" | "statarea" | "btfstats";
+export type PredictionEndpoint = "overview" | DedicatedPredictionSource;
 
 const PREDICTION_CHUNK_SIZE = 100;
 const TRANSIENT_RETRY_DELAY_MS = 400;
@@ -89,15 +90,10 @@ async function fetchEndpointChunk(
   query: URLSearchParams,
   signal: AbortSignal,
 ): Promise<ExternalPredictionChunk> {
-  const fetcher = endpoint === "soccervital"
-    ? api.soccervitalPredictions
-    : endpoint === "predictz"
-      ? api.predictzPredictions
-      : endpoint === "eaglepredict"
-        ? api.eaglepredictPredictions
-        : endpoint === "statarea"
-          ? api.statareaPredictions
-        : api.overviewPredictions;
+  const fetcher = endpoint === "overview"
+    ? api.overviewPredictions
+    : (nextQuery: URLSearchParams, nextSignal?: AbortSignal) =>
+        api.externalPredictionsForSource(endpoint, nextQuery, nextSignal);
   try {
     return await fetcher(query, signal);
   } catch (error) {

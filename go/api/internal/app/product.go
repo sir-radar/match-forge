@@ -877,6 +877,10 @@ type ExternalPrediction struct {
 	ResultProvider               *string             `json:"result_provider"`
 	ResultUpdatedAt              *time.Time          `json:"result_updated_at"`
 	Rivalry                      *FixtureRivalry     `json:"rivalry"`
+	SourceOdds                   *float64            `json:"source_odds,omitempty"`
+	SourceBookmaker              *string             `json:"source_bookmaker,omitempty"`
+	SourcePublishedAt            *time.Time          `json:"source_published_at,omitempty"`
+	ProviderMetadata             json.RawMessage     `json:"provider_metadata,omitempty"`
 }
 
 // ExternalAssociation explains how a pick was linked to a MatchForge fixture.

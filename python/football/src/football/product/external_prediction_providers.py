@@ -1,10 +1,11 @@
-"""SoccerVital and PredictZ public external-prediction adapters."""
+"""SoccerVital, PredictZ, and BTFStats public external-prediction adapters."""
 
 from __future__ import annotations
 
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from urllib.parse import urljoin, urlsplit
 
@@ -500,3 +501,202 @@ def _parse_iso_utc(value: str) -> datetime | None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
     return parsed.astimezone(UTC)
+
+
+_BTFSTATS_MARKET_HINTS = {
+    0: "1X2",
+    1: "OVER_UNDER",
+    4: "BTTS",
+}
+_BTFSTATS_BTTS_SELECTIONS = {
+    "GG": "BTTS Yes",
+    "NG": "BTTS No",
+}
+
+
+def btfstats_page_url(target: date, _today: date) -> str:
+    return f"https://www.btfstats.com/ajax/matchesData.php?date={target.isoformat()}&timezone=UTC"
+
+
+def _btfstats_unix_utc(value: object) -> datetime | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if value <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(float(value), tz=UTC)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _btfstats_positive_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    parsed = float(value)
+    return parsed if parsed > 0 else None
+
+
+def _btfstats_selection_input(raw_sel: str, period: str) -> tuple[str, str]:
+    normalized = _BTFSTATS_BTTS_SELECTIONS.get(raw_sel.upper(), raw_sel)
+    original = f"{period} {raw_sel}".strip() if period and period != "FT" else raw_sel
+    if period and period != "FT" and not normalized.upper().startswith(f"{period} "):
+        normalized = f"{period} {normalized}"
+    return normalized, original
+
+
+def parse_btfstats(
+    body: str,
+    prediction_date: date,
+    source_page: str,
+    rejected: Counter[str],
+) -> list[ImportedPrediction]:
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as error:
+        raise ParserBrokenError("BTFStats payload is not valid JSON") from error
+    if not isinstance(payload, dict) or not isinstance(payload.get("fixtures"), list):
+        raise ParserBrokenError("BTFStats payload is missing fixtures list")
+
+    payload_date = payload.get("date")
+    cleaned_date = payload_date.strip() if isinstance(payload_date, str) else ""
+    if cleaned_date and cleaned_date != prediction_date.isoformat():
+        raise SourceDateMismatchError(
+            f"BTFStats returned date {cleaned_date} instead of {prediction_date.isoformat()}"
+        )
+
+    original_date_text = cleaned_date or prediction_date.isoformat()
+    rows: list[ImportedPrediction] = []
+    for fixture in payload["fixtures"]:
+        rows.extend(
+            _parse_btfstats_fixture(
+                fixture,
+                prediction_date=prediction_date,
+                original_date_text=original_date_text,
+                source_page=source_page,
+                rejected=rejected,
+            )
+        )
+    return rows
+
+
+def _parse_btfstats_fixture(
+    fixture: object,
+    *,
+    prediction_date: date,
+    original_date_text: str,
+    source_page: str,
+    rejected: Counter[str],
+) -> list[ImportedPrediction]:
+    if not isinstance(fixture, dict):
+        _rejected_row(rejected, "invalid_fixture")
+        return []
+    tips = fixture.get("tips")
+    if not tips:
+        return []
+    if not isinstance(tips, list):
+        _rejected_row(rejected, "invalid_tips")
+        return []
+
+    home = str(fixture.get("home") or "").strip()
+    away = str(fixture.get("away") or "").strip()
+    if not home or not away:
+        _rejected_row(rejected, "missing_teams")
+        return []
+
+    country = str(fixture.get("country") or "").strip()
+    league = str(fixture.get("league") or "").strip()
+    competition = f"{country}: {league}" if country and league else (league or country or "Unknown")
+
+    rows: list[ImportedPrediction] = []
+    for tip in tips:
+        parsed = _parse_btfstats_tip(
+            tip,
+            fixture=fixture,
+            competition=competition,
+            home=home,
+            away=away,
+            prediction_date=prediction_date,
+            original_date_text=original_date_text,
+            source_page=source_page,
+            rejected=rejected,
+        )
+        if parsed is not None:
+            rows.append(parsed)
+    return rows
+
+
+def _parse_btfstats_tip(
+    tip: object,
+    *,
+    fixture: dict[str, object],
+    competition: str,
+    home: str,
+    away: str,
+    prediction_date: date,
+    original_date_text: str,
+    source_page: str,
+    rejected: Counter[str],
+) -> ImportedPrediction | None:
+    if not isinstance(tip, dict):
+        _rejected_row(rejected, "invalid_tip")
+        return None
+    raw_sel = str(tip.get("sel") or "").strip()
+    if not raw_sel:
+        _rejected_row(rejected, "missing_selection")
+        return None
+    period = str(tip.get("p") or "").strip().upper()
+    sel_input, original_sel = _btfstats_selection_input(raw_sel, period)
+    type_code = tip.get("type") if isinstance(tip.get("type"), int) else None
+    market_hint = _BTFSTATS_MARKET_HINTS.get(type_code) if type_code is not None else None
+
+    mapped = _mapped_prediction(
+        source_page=source_page,
+        prediction_date=prediction_date,
+        original_date_text=original_date_text,
+        competition=competition,
+        home_team=home,
+        away_team=away,
+        raw_selection=sel_input,
+        original_selection=original_sel,
+        provider_code="btfstats",
+        market_hint=market_hint,
+    )
+    if mapped is None:
+        _rejected_row(rejected, "empty_selection")
+        return None
+
+    kickoff_at = _btfstats_unix_utc(fixture.get("ts"))
+    raw_id = fixture.get("id")
+    provider_fixture_id = str(raw_id) if raw_id is not None else None
+    bookmaker_raw = tip.get("b")
+    source_bookmaker = (
+        bookmaker_raw.strip() if isinstance(bookmaker_raw, str) and bookmaker_raw.strip() else None
+    )
+    raw_meta = {
+        "tier": tip.get("tier"),
+        "free": tip.get("free"),
+        "vip": tip.get("vip"),
+        "period": period or None,
+        "type_code": type_code,
+        "rationale": tip.get("e"),
+        "strength": tip.get("str"),
+        "model_prob_pct": tip.get("mp"),
+        "provider_result_code": tip.get("r"),
+        "target_odds": tip.get("tg"),
+        "provider_league_id": fixture.get("lid"),
+        "provider_home_id": fixture.get("hid"),
+        "provider_away_id": fixture.get("aid"),
+    }
+    provider_metadata = {k: v for k, v in raw_meta.items() if v is not None}
+
+    return replace(
+        mapped,
+        kickoff_at=kickoff_at,
+        source_timezone="UTC" if kickoff_at is not None else None,
+        provider_code="btfstats",
+        provider_fixture_id=provider_fixture_id,
+        source_odds=_btfstats_positive_float(tip.get("o")),
+        source_bookmaker=source_bookmaker,
+        source_published_at=_btfstats_unix_utc(tip.get("at")),
+        provider_metadata=provider_metadata or None,
+    )
