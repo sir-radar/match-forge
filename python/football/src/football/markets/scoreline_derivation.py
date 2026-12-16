@@ -22,6 +22,7 @@ DERIVATION_METHOD = "FULL_TIME_SCORELINE_DETERMINISTIC"
 PROVENANCE_PROVIDER_NATIVE = "PROVIDER_NATIVE"
 PROVENANCE_SCORELINE_DERIVED = "SCORELINE_DERIVED"
 
+_DERIVED_TOTAL_LINES: tuple[float, ...] = tuple(line for line in TOTAL_LINES if line >= 1.5)
 _GOAL_RANGE_BUCKETS: tuple[tuple[int, int], ...] = ((0, 1), (2, 3), (4, 6))
 _GOALS_BTTS_LINES: tuple[float, ...] = (1.5, 2.5, 3.5)
 
@@ -97,7 +98,7 @@ def _validate_goals(value: object, name: str) -> int:
 def _derive_total_and_team_markets(
     add: Callable[[str, str], None], h: int, a: int, total: int
 ) -> None:
-    for line in TOTAL_LINES:
+    for line in _DERIVED_TOTAL_LINES:
         direction = "OVER" if total > line else "UNDER"
         add("TOTAL_GOALS", f"TOTAL_{direction}_{_line_key(line)}")
 

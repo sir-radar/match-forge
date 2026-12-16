@@ -124,8 +124,8 @@ def test_derive_1_3_scoreline_markets() -> None:
     assert picks[("RESULT_1X2", "")] == "AWAY_WIN"
     assert picks[("DOUBLE_CHANCE", "")] == "DRAW_OR_AWAY"
     assert picks[("BTTS", "")] == "BTTS_YES"
+    assert ("TOTAL_GOALS", "0_5") not in picks
     for line, expected in (
-        ("0_5", "TOTAL_OVER_0_5"),
         ("1_5", "TOTAL_OVER_1_5"),
         ("2_5", "TOTAL_OVER_2_5"),
         ("3_5", "TOTAL_OVER_3_5"),
@@ -158,8 +158,8 @@ def test_derive_1_0_and_0_0_and_high_scoring_edge_cases() -> None:
     p10 = _by_market_slot(1, 0)
     assert p10[("RESULT_1X2", "")] == "HOME_WIN"
     assert p10[("BTTS", "")] == "BTTS_NO"
-    assert p10[("TOTAL_GOALS", "0_5")] == "TOTAL_OVER_0_5"
-    for line in TOTAL_LINES[1:]:
+    assert ("TOTAL_GOALS", "0_5") not in p10
+    for line in (l for l in TOTAL_LINES if l >= 1.5):
         key = str(line).replace(".", "_")
         assert p10[("TOTAL_GOALS", key)] == f"TOTAL_UNDER_{key}"
     assert p10[("CLEAN_SHEET", "HOME")] == "HOME_YES"
@@ -175,7 +175,8 @@ def test_derive_1_0_and_0_0_and_high_scoring_edge_cases() -> None:
     assert p00[("RESULT_1X2", "")] == "DRAW"
     assert ("DOUBLE_CHANCE", "") not in p00
     assert p00[("BTTS", "")] == "BTTS_NO"
-    assert p00[("TOTAL_GOALS", "0_5")] == "TOTAL_UNDER_0_5"
+    assert ("TOTAL_GOALS", "0_5") not in p00
+    assert p00[("TOTAL_GOALS", "1_5")] == "TOTAL_UNDER_1_5"
     assert p00[("CLEAN_SHEET", "HOME")] == "HOME_YES"
     assert p00[("CLEAN_SHEET", "AWAY")] == "AWAY_YES"
     assert p00[("TEAM_TO_SCORE", "HOME")] == "HOME_NO"

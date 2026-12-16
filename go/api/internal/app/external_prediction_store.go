@@ -16,6 +16,8 @@ const externalAgreementSQL = `COALESCE(convert_from(comparison.record_bytes,'UTF
 
 const externalProbabilitySQL = `(CASE WHEN jsonb_typeof(convert_from(comparison.record_bytes,'UTF8')::jsonb->'matchforge_probability')='number' THEN (convert_from(comparison.record_bytes,'UTF8')::jsonb->>'matchforge_probability')::double precision END)`
 
+const externalNativeOnlySQL = `coalesce(raw_ep.provider_metadata->>'provenance','PROVIDER_NATIVE')<>'SCORELINE_DERIVED'`
+
 // A contextual association counts prospectively only when it was made by the
 // outcome-blind policy, or reviewed before kickoff.
 const externalEligibleSQL = `(pf.identity_status='VERIFIED' AND (ep.effective_match_status='MATCHED'
@@ -519,7 +521,7 @@ func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any)
         ` + externalAgreementSQL + ` AS agreement ` + query + `
         AND ` + externalEligibleSQL + ` AND eps.public_predictions
         AND ep.effective_fixture_id IS NOT NULL AND ep.market<>'UNMAPPED'
-        AND coalesce(raw_ep.provider_metadata->>'provenance','PROVIDER_NATIVE')<>'SCORELINE_DERIVED'
+        AND ` + externalNativeOnlySQL + `
     ), source_picks AS (
         SELECT fixture_id,market,line,source_code,min(selection) AS selection,
             count(DISTINCT selection) AS picks,
@@ -706,7 +708,7 @@ func readExternalSourceAggregates(ctx context.Context, reader externalSourceRead
         ((binding.evidence->>'method'='REVIEWED_VERIFIED_PROVIDER_ID' AND binding.decided_at>=pf.kickoff_at)
           OR (ep.effective_match_status='CONTEXTUAL' AND context.basis='REVIEW' AND context.decided_at>=pf.kickoff_at)) AS reviewed_late,
         CASE WHEN ` + externalResultFixtureSQL + ` THEN result.settlement_state END AS settlement_state,
-        ` + externalAgreementSQL + ` AS agreement ` + query + `)
+        ` + externalAgreementSQL + ` AS agreement ` + query + ` AND ` + externalNativeOnlySQL + `)
     SELECT source_code,count(*)::int,
         count(*) FILTER(WHERE prospective AND settlement_state IN ('WON','LOST'))::int,
         count(*) FILTER(WHERE prospective AND settlement_state='WON')::int,
