@@ -567,3 +567,83 @@ def test_a_finished_copy_may_be_served_by_an_awarded_one_but_not_by_an_unfinishe
     scores = _classify_pair(_pair(absorbed_in_history=False, survivor_status="AWARDED",
                                   survivor_home=0))  # fmt: skip
     assert scores.failures == (f"SCORE_CONFLICT:{UUID(int=100)}",)
+
+
+def test_prefer_served_final_keeps_finished_copy_over_stale_scheduled_copy() -> None:
+    outcome = _classify_pair(
+        _pair(
+            absorbed_in_history=False,
+            survivor_in_history=False,
+            survivor_status="SCHEDULED",
+            survivor_home=None,
+            survivor_away=None,
+            absorbed_status="FINISHED",
+            absorbed_home=3,
+            absorbed_away=1,
+            absorbed_lineage=(UUID(int=300), True, True),
+            survivor_lineage=(UUID(int=300), True, True),
+        )
+    )
+    assert outcome.record["representative_fixture_id"] == str(UUID(int=100))
+    assert outcome.record["member_fixture_id"] == str(UUID(int=200))
+    assert outcome.failures == (f"UNSCORED_PAIR:{UUID(int=100)}",)
+
+
+def test_preview_excuses_unscored_pair_when_seasons_are_proven(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    season_dt = datetime(2025, 10, 1, 15, 0, tzinfo=UTC)
+    pairs = [
+        _pair(
+            absorbed_fixture=UUID(int=100 + n),
+            survivor_fixture=UUID(int=200 + n),
+            kickoff_at=season_dt + timedelta(days=n * 7),
+            same_kickoff=True,
+        )
+        for n in range(5)
+    ]
+    pairs.append(
+        _pair(
+            absorbed_fixture=UUID(int=199),
+            survivor_fixture=UUID(int=299),
+            kickoff_at=datetime(2026, 12, 5, 15, 0, tzinfo=UTC),
+            same_kickoff=True,
+            absorbed_in_history=False,
+            survivor_in_history=False,
+            survivor_status="SCHEDULED",
+            survivor_home=None,
+            survivor_away=None,
+            absorbed_status="FINISHED",
+            absorbed_home=3,
+            absorbed_away=1,
+            absorbed_lineage=(UUID(int=300), True, True),
+            survivor_lineage=(UUID(int=300), True, True),
+        )
+    )
+    monkeypatch.setattr(team_merge, "_pair_fixtures", lambda *_args: pairs)
+    monkeypatch.setattr(
+        team_merge,
+        "_season_rows",
+        lambda *_args: [
+            {
+                "competition_id": str(COMPETITION),
+                "season": "2025-26",
+                "survivor_fixtures": 6,
+                "absorbed_fixtures": 6,
+            }
+        ],
+    )
+    monkeypatch.setattr(team_merge, "_providers", lambda *_args: {})
+    monkeypatch.setattr(team_merge, "_settled_representatives", lambda *_args: {})
+    monkeypatch.setattr(team_merge, "_unpaired_same_date", lambda *_args: [])
+    monkeypatch.setattr(team_merge, "_impact", lambda *_args: {})
+    monkeypatch.setattr(team_merge, "_team_names", lambda *_args: {})
+    connection = FakeConnection(
+        [
+            ("product_fixtures", [(0,)]),
+            ("product_result_quarantines", []),
+        ]
+    )
+    result = team_merge.preview(_c(connection), SURVIVOR, ABSORBED, 5)
+    assert result["evidence"]["gate"]["passed"] is True
+    assert result["evidence"]["gate"]["failures"] == []
