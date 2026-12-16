@@ -11,7 +11,7 @@ const THRESHOLD = 300;
 const OVERSCAN = 30;
 const NEAR_END = 30;
 
-export type RowWindow = { start: number; end: number; before: number; after: number; windowed: boolean };
+type RowWindow = { start: number; end: number; before: number; after: number; windowed: boolean };
 
 export function useWindowedRows(count: number, body: RefObject<HTMLTableSectionElement | null>, showAll: boolean, onNearEnd: () => void): RowWindow {
   const windowed = !showAll && count > THRESHOLD;

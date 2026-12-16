@@ -2,8 +2,8 @@
 
 import { useId, useState } from "react";
 import type { useSyncAdminState } from "@/hooks/use-sync-admin";
-import type { SyncRun } from "@/lib/contracts";
-import { formatTime, STATUS_LABELS } from "@/lib/sync-labels";
+import { formatTime, STATUS_LABELS, syncRunScopeLabel } from "@/lib/sync-labels";
+import { SyncRunControls } from "@/components/sync-run-controls";
 
 type Props = {
   sync: ReturnType<typeof useSyncAdminState>;
@@ -91,26 +91,14 @@ export function SoccerVitalSyncOperation({ sync, type, runControls = true }: Pro
     </dl>
     {showing.map((run) => {
       const canRetry = ["FAILED", "CANCELLED"].includes(run.status);
+      const scope = syncRunScopeLabel(run, run.sync_type === "SOCCERVITAL_LIVE" ? "Current live window" : "Default window");
       return <div key={run.run_id}>
-        <p role="status">{STATUS_LABELS[run.status]} · {scopeLabel(run)}
+        <p role="status">{STATUS_LABELS[run.status]} · {scope}
           {run.queue_position !== undefined && ` · Position ${run.queue_position}`}
         </p>
         {run.error_message && <p role="alert">{run.error_message}</p>}
-        {runControls && ["RUNNING", "QUEUED"].includes(run.status) &&
-          <button type="button" disabled={sync.submitting[run.run_id] !== undefined} onClick={() => void sync.stop(run)}
-            aria-label={`Stop ${title}`}>{sync.submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}</button>}
-        {runControls && canRetry && <button type="button"
-          disabled={sync.loading || sync.retryBlocked(run)} onClick={() => void sync.retry(run)}
-          aria-label={`Retry ${title}`}>{sync.submitting[run.run_id] === "RETRY" ? "Retrying…" : "Retry"}</button>}
-        {runControls && sync.actionErrors[run.run_id] && <p role="alert">{sync.actionErrors[run.run_id]}</p>}
+        {runControls && <SyncRunControls sync={sync} run={run} canRetry={canRetry} label={title} />}
       </div>;
     })}
   </article>;
-}
-
-function scopeLabel(run: SyncRun): string {
-  const last = run.requested_date;
-  if (!last) return run.sync_type === "SOCCERVITAL_LIVE" ? "Current live window" : "Default window";
-  const first = run.parameters.from_date;
-  return typeof first === "string" && first !== last ? `${first} to ${last} (UTC)` : `${last} (UTC)`;
 }

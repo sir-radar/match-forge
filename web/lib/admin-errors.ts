@@ -1,7 +1,7 @@
 // Shared by server rendering and browser islands: one plain-language reading of
 // every Admin API failure, keyed by the stable codes the Go API returns.
 
-export type AdminFailureKind =
+type AdminFailureKind =
   | "invalid" | "not_found" | "conflict" | "stale" | "unsupported" | "unauthorized"
   | "busy" | "timeout" | "unavailable" | "server" | "incompatible" | "network" | "cancelled";
 

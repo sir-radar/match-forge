@@ -3,12 +3,12 @@
 // Scores arrive through the fixture-day live events; this contract reports the job,
 // its safe progress and how it ended. Provider diagnostics are never part of it.
 
-export type ScoreRefreshState = "VERIFIED" | "UNRESOLVED" | "CONFLICTING" | "TEMPORARILY_UNAVAILABLE" | "IN_PROGRESS" | "UPCOMING" | "NOT_PLAYED";
+type ScoreRefreshState = "VERIFIED" | "UNRESOLVED" | "CONFLICTING" | "TEMPORARILY_UNAVAILABLE" | "IN_PROGRESS" | "UPCOMING" | "NOT_PLAYED";
 
-export type ScoreRefreshExecutionStatus = "SUCCEEDED" | "PARTIAL" | "FAILED";
-export type ScoreRefreshCoverageStatus = "COMPLETE" | "INCOMPLETE" | "BLOCKED";
+type ScoreRefreshExecutionStatus = "SUCCEEDED" | "PARTIAL" | "FAILED";
+type ScoreRefreshCoverageStatus = "COMPLETE" | "INCOMPLETE" | "BLOCKED";
 
-export type ScoreRefreshAffectedFixture = {
+type ScoreRefreshAffectedFixture = {
   fixture_id: string;
   fixture_name: string;
   competition_name?: string;
@@ -26,7 +26,7 @@ export type ScoreRefreshRepair = {
   affected_fixtures?: ScoreRefreshAffectedFixture[];
 };
 
-export type ScoreRefreshFixtureOutcome = {
+type ScoreRefreshFixtureOutcome = {
   disposition: string;
   fixture_name?: string;
   reason?: string;
@@ -35,21 +35,21 @@ export type ScoreRefreshFixtureOutcome = {
   repair_status?: string;
 };
 
-export type ScoreRefreshProblemFixture = {
+type ScoreRefreshProblemFixture = {
   fixture_id: string;
   fixture_name: string;
   disposition: string;
   reason?: string;
 };
 
-export type ScoreRefreshProgress = {
+type ScoreRefreshProgress = {
   phase?: "EVIDENCE" | "PROVIDERS" | "SUMMARY";
   fixtures_in_scope?: number;
   providers_total?: number;
   providers_completed?: number;
 };
 
-export type ScoreRefreshResult = {
+type ScoreRefreshResult = {
   outcome?: "COMPLETE" | "PARTIAL" | "FAILED";
   execution_status?: ScoreRefreshExecutionStatus;
   coverage_status?: ScoreRefreshCoverageStatus;
@@ -111,6 +111,40 @@ function counts<T extends Record<string, unknown>>(value: unknown, enumKey: stri
   return Object.keys(parsed).length ? (parsed as T) : undefined;
 }
 
+function parseStateCounts(states: unknown): Partial<Record<ScoreRefreshState, number>> {
+  const stateCounts: Partial<Record<ScoreRefreshState, number>> = {};
+  if (typeof states === "object" && states !== null) {
+    for (const [key, count] of Object.entries(states)) {
+      if (typeof count === "number") stateCounts[key as ScoreRefreshState] = count;
+    }
+  }
+  return stateCounts;
+}
+
+function parseRepairs(repairs: unknown): ScoreRefreshRepair[] | undefined {
+  if (!Array.isArray(repairs)) return undefined;
+  const valid = repairs.filter((r): r is ScoreRefreshRepair =>
+    typeof r === "object" && r !== null && typeof (r as ScoreRefreshRepair).worker === "string" && typeof (r as ScoreRefreshRepair).status === "string");
+  return valid.length > 0 ? valid : undefined;
+}
+
+function parseFixtureOutcomes(fixtureOutcomes: unknown): Record<string, ScoreRefreshFixtureOutcome> | undefined {
+  if (typeof fixtureOutcomes !== "object" || fixtureOutcomes === null) return undefined;
+  const entries = Object.entries(fixtureOutcomes).filter(
+    ([, v]) => typeof v === "object" && v !== null && typeof (v as ScoreRefreshFixtureOutcome).disposition === "string",
+  ) as [string, ScoreRefreshFixtureOutcome][];
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function parseProblemFixtures(problemFixtures: unknown): ScoreRefreshProblemFixture[] | undefined {
+  if (!Array.isArray(problemFixtures)) return undefined;
+  const valid = problemFixtures.filter(
+    (p): p is ScoreRefreshProblemFixture =>
+      typeof p === "object" && p !== null && typeof (p as ScoreRefreshProblemFixture).fixture_name === "string",
+  );
+  return valid.length > 0 ? valid : undefined;
+}
+
 export function parseScoreRefresh(value: unknown): ScoreRefresh {
   if (typeof value !== "object" || value === null) throw new Error("invalid score refresh");
   const record = value as Record<string, unknown>;
@@ -120,44 +154,26 @@ export function parseScoreRefresh(value: unknown): ScoreRefresh {
     coverage_status: covStatus, repairs, fixture_outcomes: fixtureOutcomes, problem_fixtures: problemFixtures,
   } = record;
   if (typeof runId !== "string" || typeof status !== "string" || !STATUSES.has(status) || typeof date !== "string" || typeof timezone !== "string") throw new Error("invalid score refresh");
-  const stateCounts: Partial<Record<ScoreRefreshState, number>> = {};
-  if (typeof states === "object" && states !== null) {
-    for (const [key, count] of Object.entries(states)) if (typeof count === "number") stateCounts[key as ScoreRefreshState] = count;
-  }
   const parsedProgress = counts<ScoreRefreshProgress>(progress, "phase", PHASES);
   const parsedResult = counts<ScoreRefreshResult>(result, "outcome", OUTCOMES);
   const parsedExec = typeof execStatus === "string" && EXECUTION_STATUSES.has(execStatus as ScoreRefreshExecutionStatus)
     ? (execStatus as ScoreRefreshExecutionStatus) : parsedResult?.execution_status;
   const parsedCov = typeof covStatus === "string" && COVERAGE_STATUSES.has(covStatus as ScoreRefreshCoverageStatus)
     ? (covStatus as ScoreRefreshCoverageStatus) : parsedResult?.coverage_status;
-  const parsedRepairs: ScoreRefreshRepair[] | undefined = Array.isArray(repairs)
-    ? repairs.filter((r): r is ScoreRefreshRepair => typeof r === "object" && r !== null && typeof (r as ScoreRefreshRepair).worker === "string" && typeof (r as ScoreRefreshRepair).status === "string")
-    : undefined;
-  const parsedOutcomes: Record<string, ScoreRefreshFixtureOutcome> | undefined =
-    typeof fixtureOutcomes === "object" && fixtureOutcomes !== null
-      ? Object.fromEntries(
-          Object.entries(fixtureOutcomes).filter(
-            ([, v]) => typeof v === "object" && v !== null && typeof (v as ScoreRefreshFixtureOutcome).disposition === "string"
-          ) as [string, ScoreRefreshFixtureOutcome][]
-        )
-      : undefined;
-  const parsedProblems: ScoreRefreshProblemFixture[] | undefined = Array.isArray(problemFixtures)
-    ? problemFixtures.filter(
-        (p): p is ScoreRefreshProblemFixture =>
-          typeof p === "object" && p !== null && typeof (p as ScoreRefreshProblemFixture).fixture_name === "string"
-      )
-    : undefined;
+  const parsedRepairs = parseRepairs(repairs);
+  const parsedOutcomes = parseFixtureOutcomes(fixtureOutcomes);
+  const parsedProblems = parseProblemFixtures(problemFixtures);
   return {
     run_id: runId, status: status as ScoreRefresh["status"], date, timezone,
     ...(typeof competitionId === "string" && competitionId ? { competition_id: competitionId } : {}),
-    reused: reused === true, recovered: typeof recovered === "number" ? recovered : undefined, states: stateCounts,
+    reused: reused === true, recovered: typeof recovered === "number" ? recovered : undefined, states: parseStateCounts(states),
     ...(parsedExec ? { execution_status: parsedExec } : {}),
     ...(parsedCov ? { coverage_status: parsedCov } : {}),
     ...(parsedProgress ? { progress: parsedProgress } : {}),
     ...(parsedResult ? { result: parsedResult } : {}),
-    ...(parsedRepairs && parsedRepairs.length > 0 ? { repairs: parsedRepairs } : {}),
-    ...(parsedOutcomes && Object.keys(parsedOutcomes).length > 0 ? { fixture_outcomes: parsedOutcomes } : {}),
-    ...(parsedProblems && parsedProblems.length > 0 ? { problem_fixtures: parsedProblems } : {}),
+    ...(parsedRepairs ? { repairs: parsedRepairs } : {}),
+    ...(parsedOutcomes ? { fixture_outcomes: parsedOutcomes } : {}),
+    ...(parsedProblems ? { problem_fixtures: parsedProblems } : {}),
   };
 }
 
@@ -165,7 +181,7 @@ export function scoreRefreshFinished(refresh: ScoreRefresh): boolean {
   return refresh.status === "SUCCEEDED" || refresh.status === "FAILED" || refresh.status === "CANCELLED";
 }
 
-export type ScoreRefreshScope = { date: string; competitionName?: string };
+type ScoreRefreshScope = { date: string; competitionName?: string };
 
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -275,7 +291,7 @@ export function scoreRefreshHasWarnings(refresh: ScoreRefresh): boolean {
 }
 
 // Polling backs off: quick feedback first, then little load while providers run.
-export const SCORE_REFRESH_POLL_SCHEDULE_MS = [2000, 3000, 5000, 8000];
+const SCORE_REFRESH_POLL_SCHEDULE_MS = [2000, 3000, 5000, 8000];
 export function scoreRefreshPollDelay(attempt: number): number {
   return SCORE_REFRESH_POLL_SCHEDULE_MS[Math.min(attempt, SCORE_REFRESH_POLL_SCHEDULE_MS.length - 1)];
 }

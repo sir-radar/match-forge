@@ -38,6 +38,9 @@ export class ApiError extends Error {
 }
 
 function fetchResponse(path: string, options: RequestOptions, signal?: AbortSignal) {
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://")) {
+    throw new ApiError("Invalid API path", 400);
+  }
   return fetch(`${API_BASE}${path}`, {
     method: options.method ?? "GET", signal,
     headers: { Accept: "application/json", ...(options.origin ? { Origin: options.origin } : {}), ...(options.method === "POST" ? { "Content-Type": "application/json" } : {}) },

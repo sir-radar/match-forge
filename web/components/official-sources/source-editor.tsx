@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ActionButton } from "@/components/external-sources/owner-actions";
+import { CompetitionLookupField } from "@/components/official-sources/competition-lookup-field";
 import { Input } from "@/components/ui/input";
 import { postEdit, type OfficialEditPlan } from "@/lib/official-source-actions";
 import type { OfficialResourceLink, OfficialSourceState, OfficialWorkspace } from "@/lib/official-sources";
-import { formatCompetitionDisplayName } from "@/lib/competition-display";
 
 // Edit an existing official source. Preview asks the API for the diff, the
 // checks and the effect on status and schedule without writing; Save applies
@@ -216,48 +216,18 @@ export function PlanReview({ plan, blocking, warnings }: { plan: OfficialEditPla
   </section>;
 }
 
-type Competition = { competition_id: string; name: string; country: string; season_label: string };
-
 function CompetitionPicker({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [query, setQuery] = useState("");
-  const [options, setOptions] = useState<Competition[]>([]);
-  const [error, setError] = useState("");
-  const [searching, setSearching] = useState(false);
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
-  async function search() {
-    controller.current?.abort();
-    const next = new AbortController();
-    controller.current = next;
-    setError("");
-    setSearching(true);
-    try {
-      const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store", signal: next.signal });
-      const body = await response.json().catch(() => ({}));
-      if (next.signal.aborted) return;
-      if (!response.ok || !Array.isArray(body.competitions)) { setError(typeof body.error === "string" ? body.error : "Search failed"); return; }
-      setOptions(body.competitions as Competition[]);
-    } catch (cause) {
-      if (next.signal.aborted) return;
-      setError(cause instanceof Error ? cause.message : "Search failed");
-    } finally {
-      if (!next.signal.aborted) setSearching(false);
-    }
-  }
-  return <div className="grid gap-2 sm:col-span-2">
-    <div className="flex flex-wrap items-end gap-2">
-      <label className="grid gap-1 text-sm">Find a MatchForge competition<Input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={100}
-        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!searching && query.trim().length >= 2) void search(); } }} /></label>
-      <button type="button" className="mf-button" disabled={searching || query.trim().length < 2} onClick={() => void search()}>{searching ? "Searching…" : "Search"}</button>
+  return (
+    <div className="grid gap-2 sm:col-span-2">
+      <CompetitionLookupField
+        value={value}
+        onChange={onChange}
+        searchLabel="Find a MatchForge competition"
+        selectLabel="Mapped competition"
+        fallbackOptionLabel={value ? `Current mapping (${value.slice(0, 8)}…)` : undefined}
+      />
     </div>
-    {error && <span role="alert" className="text-sm text-mf-error">{error}</span>}
-    <label className="grid gap-1 text-sm">Mapped competition
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
-        <option value="">Not mapped</option>
-        {value && !options.some((item) => item.competition_id === value) && <option value={value}>Current mapping ({value.slice(0, 8)}…)</option>}
-        {options.map((item) => <option key={item.competition_id} value={item.competition_id}>{formatCompetitionDisplayName(item.country, item.name)} · {item.season_label}</option>)}
-      </select></label>
-  </div>;
+  );
 }
 
 // Guided mapping for the HTML/PDF table adapters: pick a detected table and

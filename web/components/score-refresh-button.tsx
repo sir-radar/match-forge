@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { waitForPoll } from "@/lib/poll-wait";
+import { followAsyncRun } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
 import { IconActionButton } from "@/components/icon-action-button";
@@ -65,44 +65,33 @@ export function useScoreRefresh(
     controller.current = current;
     const key = scoreRefreshScopeKey(date);
     const update = (state: WatchState) => { if (!current.signal.aborted) setWatch({ date, state }); };
-    if (!rejoin) update({ kind: "starting" });
-    void (async () => {
-      try {
-        let refresh = await begin(current.signal);
-        if (refresh === null || current.signal.aborted) return;
-        if (scoreRefreshFinished(refresh)) {
-          writeStoredScoreRefresh(key, null);
-          const notification = buildScoreRefreshRepairFailureNotification(refresh);
-          if (notification) reportOperationalNotification(notification);
-          if (rejoin) return;
-          update({ kind: "finished", refresh });
-          if (!current.signal.aborted) finished.current();
-          return;
-        }
-        writeStoredScoreRefresh(key, refresh.run_id);
+    void followAsyncRun<ScoreRefresh>({
+      signal: current.signal,
+      rejoin,
+      watchMs: WATCH_MS,
+      pollDelayMs: scoreRefreshPollDelay,
+      begin,
+      poll: (refresh, signal) => api.scoreRefresh(refresh.run_id, signal),
+      isFinished: scoreRefreshFinished,
+      onStart: () => update({ kind: "starting" }),
+      onWatching: (refresh, initial) => {
+        if (initial) writeStoredScoreRefresh(key, refresh.run_id);
         update({ kind: "watching", refresh });
-        const deadline = Date.now() + WATCH_MS;
-        for (let attempt = 0; !scoreRefreshFinished(refresh) && Date.now() < deadline && !current.signal.aborted; attempt += 1) {
-          await waitForPoll(scoreRefreshPollDelay(attempt), current.signal);
-          if (current.signal.aborted) return;
-          refresh = await api.scoreRefresh(refresh.run_id, current.signal);
-          if (scoreRefreshFinished(refresh)) {
-            writeStoredScoreRefresh(key, null);
-            const notification = buildScoreRefreshRepairFailureNotification(refresh);
-            if (notification) reportOperationalNotification(notification);
-            update({ kind: "finished", refresh });
-            if (!current.signal.aborted) finished.current();
-            return;
-          }
-          update({ kind: "watching", refresh });
-        }
-        if (!current.signal.aborted && !scoreRefreshFinished(refresh)) update({ kind: "watch_timeout", refresh });
-      } catch (error) {
-        if (current.signal.aborted || rejoin) return;
+      },
+      onFinished: (refresh, fromRejoinInitial) => {
+        writeStoredScoreRefresh(key, null);
+        const notification = buildScoreRefreshRepairFailureNotification(refresh);
+        if (notification) reportOperationalNotification(notification);
+        if (fromRejoinInitial) return;
+        update({ kind: "finished", refresh });
+        if (!current.signal.aborted) finished.current();
+      },
+      onTimeout: (refresh) => update({ kind: "watch_timeout", refresh }),
+      onError: (error) => {
         errorSeq.current += 1;
         update({ kind: "error", message: error instanceof Error ? error.message : "Score refresh failed.", seq: errorSeq.current });
-      }
-    })();
+      },
+    });
   }, [date]);
 
   // Rejoin this day's running refresh: the one this browser started, else any the server reports.

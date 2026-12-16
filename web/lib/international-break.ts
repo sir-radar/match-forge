@@ -2,7 +2,7 @@ import { validDay } from "@/lib/display-date";
 
 // GET /v1/international-break. The API decides the reminder from FIFA's senior
 // men's calendar and men's league fixtures; the web only renders it.
-export type ReturningCompetition = { competitionId: string; name: string; country: string; fixtures: number };
+type ReturningCompetition = { competitionId: string; name: string; country: string; fixtures: number };
 export type InternationalBreakReminder = {
   windowId: string;
   showFrom: string;

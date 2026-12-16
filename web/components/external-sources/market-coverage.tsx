@@ -2,7 +2,7 @@ import Link from "next/link";
 import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
 
-export interface ProviderMarketCoverage {
+interface ProviderMarketCoverage {
   source_code: string;
   total: number;
   recognized: number;
@@ -14,7 +14,7 @@ export interface ProviderMarketCoverage {
   distinct_market_count: number;
 }
 
-export interface UnknownAliasEntry {
+interface UnknownAliasEntry {
   source_code: string;
   raw_label: string;
   occurrences: number;

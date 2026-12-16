@@ -2,10 +2,12 @@
 
 import type { Competition, LeagueIntelligenceRow, Performance, PerformancePage as PerformancePageData } from "@/lib/contracts";
 import {
+  filterIntelligenceLeagues,
   formatBrier,
   formatFreshness,
   formatPercent,
   formatSkill,
+  sortIntelligenceLeagues,
   type ExplorerSort,
   type QuickFilter,
 } from "@/lib/league-intelligence";
@@ -79,52 +81,19 @@ export function LeagueExplorer({
   // otherwise use the backend-driven paginated `/v1/performance` response directly.
   const baseRows: Performance[] = performanceData?.performance ?? [];
   const filteredIntelRows = clientFilteringActive
-    ? intelligenceRows.filter((row) => {
-        if (filters.continent && row.continent !== filters.continent) return false;
-        if (filters.country && row.country !== filters.country) return false;
-        if (filters.competition && row.competition_id !== filters.competition) return false;
-        if (filters.rating && row.rating !== filters.rating) return false;
-        const minF = Number(filters.minimum_forecasts) || 0;
-        if (row.forecasts < minF) return false;
-        const q = search.trim().toLowerCase();
-        if (q && !row.league.toLowerCase().includes(q) && !row.country.toLowerCase().includes(q)) return false;
-        switch (quickFilter) {
-          case "best_prediction":
-            return row.forecasts >= 50 && (row.rating === "STRONG" || row.rating === "GOOD");
-          case "improving":
-            return row.trend.direction === "IMPROVING";
-          case "declining":
-            return row.trend.direction === "DECLINING";
-          case "most_entertaining":
-            return row.entertainment.verified_matches >= 20 && (row.entertainment.avg_goals ?? 0) >= 2.5;
-          case "best_coverage":
-            return row.coverage.total_fixtures >= 10 && row.coverage.coverage_score >= 0.6;
-          case "attention":
-            return row.rating === "WATCH" || row.report_status === "FAILED" || row.coverage.is_stale || row.trend.direction === "DECLINING";
-          default:
-            return true;
-        }
-      })
+    ? sortIntelligenceLeagues(
+        filterIntelligenceLeagues(intelligenceRows, {
+          search,
+          quickFilter,
+          continent: filters.continent,
+          country: filters.country,
+          competition: filters.competition,
+          rating: filters.rating,
+          minForecasts: Number(filters.minimum_forecasts) || 0,
+        }),
+        sortBy,
+      )
     : [];
-
-  if (clientFilteringActive && sortBy !== "default") {
-    filteredIntelRows.sort((a, b) => {
-      switch (sortBy) {
-        case "brier_skill":
-          return (b.brier_skill ?? -Infinity) - (a.brier_skill ?? -Infinity) || b.forecasts - a.forecasts;
-        case "hit_rate":
-          return (b.outcome_hit_rate ?? -Infinity) - (a.outcome_hit_rate ?? -Infinity) || b.forecasts - a.forecasts;
-        case "forecasts":
-          return b.forecasts - a.forecasts;
-        case "avg_goals":
-          return (b.entertainment.avg_goals ?? -Infinity) - (a.entertainment.avg_goals ?? -Infinity);
-        case "coverage":
-          return b.coverage.coverage_score - a.coverage.coverage_score;
-        default:
-          return 0;
-      }
-    });
-  }
 
   const pagination = performanceData?.pagination;
   const page = pagination?.page ?? 1;
@@ -268,27 +237,7 @@ export function LeagueExplorer({
                 <tbody>
                   {filteredIntelRows.map((item) => (
                     <tr key={item.competition_id}>
-                      <th scope="row">
-                        <small>{item.continent}</small>
-                        <br />
-                        <button
-                          type="button"
-                          onClick={() => onSelectLeague(item.competition_id)}
-                          className="text-left hover:text-[var(--primary)] hover:underline"
-                        >
-                          {formatCompetitionDisplayName(item.country, item.league)}
-                        </button>
-                      </th>
-                      <td>
-                        <span className={`rating ${item.rating.toLowerCase()}`}>
-                          {item.report_status === "PENDING"
-                            ? "Report pending"
-                            : item.report_status === "FAILED"
-                              ? "Report failed; retry scheduled"
-                              : item.rating}
-                        </span>
-                      </td>
-                      <td>{item.forecasts}</td>
+                      <LeagueIdentityCells item={item} onSelectLeague={onSelectLeague} />
                       <td>{formatPercent(item.outcome_hit_rate)}</td>
                       <td>{formatSkill(item.brier_skill)}</td>
                       <td>{formatBrier(item.brier)}</td>
@@ -326,27 +275,7 @@ export function LeagueExplorer({
                   const intel = intelById.get(item.competition_id);
                   return (
                     <tr key={item.competition_id}>
-                      <th scope="row">
-                        <small>{item.continent}</small>
-                        <br />
-                        <button
-                          type="button"
-                          onClick={() => onSelectLeague(item.competition_id)}
-                          className="text-left hover:text-[var(--primary)] hover:underline"
-                        >
-                          {formatCompetitionDisplayName(item.country, item.league)}
-                        </button>
-                      </th>
-                      <td>
-                        <span className={`rating ${item.rating.toLowerCase()}`}>
-                          {item.report_status === "PENDING"
-                            ? "Report pending"
-                            : item.report_status === "FAILED"
-                              ? "Report failed; retry scheduled"
-                              : item.rating}
-                        </span>
-                      </td>
-                      <td>{item.forecasts}</td>
+                      <LeagueIdentityCells item={item} onSelectLeague={onSelectLeague} />
                       <td>{metric(item.outcome_hit_rate, true)}</td>
                       <td>{metric(item.top_three_score_rate, true)}</td>
                       <td>{metric(item.top_five_score_rate, true)}</td>
@@ -387,4 +316,38 @@ export function LeagueExplorer({
 
 function metric(value: number | null, percentage = false) {
   return value === null ? "—" : percentage ? `${(value * 100).toFixed(1)}%` : value.toFixed(3);
+}
+
+function LeagueIdentityCells({
+  item,
+  onSelectLeague,
+}: {
+  item: Pick<Performance, "competition_id" | "continent" | "country" | "league" | "rating" | "forecasts"> & { report_status?: string };
+  onSelectLeague: (competitionId: string) => void;
+}) {
+  return (
+    <>
+      <th scope="row">
+        <small>{item.continent}</small>
+        <br />
+        <button
+          type="button"
+          onClick={() => onSelectLeague(item.competition_id)}
+          className="text-left hover:text-[var(--primary)] hover:underline"
+        >
+          {formatCompetitionDisplayName(item.country, item.league)}
+        </button>
+      </th>
+      <td>
+        <span className={`rating ${item.rating.toLowerCase()}`}>
+          {item.report_status === "PENDING"
+            ? "Report pending"
+            : item.report_status === "FAILED"
+              ? "Report failed; retry scheduled"
+              : item.rating}
+        </span>
+      </td>
+      <td>{item.forecasts}</td>
+    </>
+  );
 }

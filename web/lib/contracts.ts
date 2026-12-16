@@ -1,4 +1,4 @@
-export type Availability = {
+type Availability = {
   fixtures: boolean;
   results: boolean;
   standings: boolean;
@@ -21,13 +21,13 @@ export type Competition = {
   sources: Record<string, string[]>;
 };
 
-export type Team = {
+type Team = {
   id: string;
   name: string;
   crest_url: string | null;
 };
 
-export type ForecastSummary = {
+type ForecastSummary = {
   id: string;
   expected_home_goals: number;
   expected_away_goals: number;
@@ -76,7 +76,7 @@ const rivalryTypes = ["SAME_CITY", "REGIONAL", "HISTORIC", "CULTURAL_OR_POLITICA
 
 export type HighProbabilityMarketOutcome = "WON" | "LOST" | "VOID" | "PENDING";
 
-export type FixtureHighProbabilityOutcomeSummary = {
+type FixtureHighProbabilityOutcomeSummary = {
   status: "SETTLED";
   won_count: number;
   eligible_count: number;
@@ -84,13 +84,13 @@ export type FixtureHighProbabilityOutcomeSummary = {
   pending_count?: number;
 };
 
-export type HighProbabilitySettlementFailedFixture = {
+type HighProbabilitySettlementFailedFixture = {
   fixture_id: string;
   label: string;
   reason: string;
 };
 
-export type HighProbabilitySettlementSummary = {
+type HighProbabilitySettlementSummary = {
   enqueued: number;
   fixtures_scanned: number;
   fixtures_settled: number;
@@ -122,12 +122,12 @@ export type FixtureHighProbabilitySummary = {
   outcome?: FixtureHighProbabilityOutcomeSummary | null;
 };
 
-export type BookmakerOddsInfo = {
+type BookmakerOddsInfo = {
   bookmaker: string;
   decimal_odds: number;
 };
 
-export type QualifyingMarketEntry = {
+type QualifyingMarketEntry = {
   market_id: string;
   market_name: string;
   category: string;
@@ -156,7 +156,7 @@ export type FixtureHighProbabilityMarkets = {
   markets: QualifyingMarketEntry[];
 };
 
-export type GlobalThresholdSetting = {
+type GlobalThresholdSetting = {
   default_threshold_pct: number;
   version: number;
   updated_at: string;
@@ -220,11 +220,11 @@ export type FixtureRivalry = {
 const fixtureLifecycles = ["UPCOMING", "LIVE", "AWAITING_RESULT", "RECOVERY_IN_PROGRESS", "RECOVERY_BLOCKED", "FINISHED", "NOT_PLAYED"] as const;
 export type FixtureLifecycle = (typeof fixtureLifecycles)[number];
 const recoveryBlockers = ["IDENTITY_BLOCKED", "SOURCE_UNAVAILABLE", "CONFLICTING_EVIDENCE", "PROVIDER_RESTRICTED", "EVIDENCE_UNQUALIFIED", "RESULT_UNAVAILABLE"] as const;
-export type RecoveryBlocker = (typeof recoveryBlockers)[number];
+type RecoveryBlocker = (typeof recoveryBlockers)[number];
 
 export type FixtureGroup = { competition: Competition; fixtures: Fixture[] };
 
-export type LiveEvent = {
+type LiveEvent = {
   id: string;
   type: string;
   team_id: string | null;
@@ -240,7 +240,7 @@ export type LiveEvent = {
   provider: string;
 };
 
-export type LiveStatistic = {
+type LiveStatistic = {
   metric: string;
   label: string;
   period: string;
@@ -251,7 +251,7 @@ export type LiveStatistic = {
   available: boolean;
 };
 
-export type LiveSource = { source_updated_at?: string | null; ordering_basis?: "UNKNOWN" | "MATCH_CLOCK" | "PROVIDER_TIMESTAMP"; freshness?: "UNKNOWN" | "FRESH" | "STALE"; provider: string; provider_match_id: string; observed_at: string; last_fetched_at: string; stale: boolean };
+type LiveSource = { source_updated_at?: string | null; ordering_basis?: "UNKNOWN" | "MATCH_CLOCK" | "PROVIDER_TIMESTAMP"; freshness?: "UNKNOWN" | "FRESH" | "STALE"; provider: string; provider_match_id: string; observed_at: string; last_fetched_at: string; stale: boolean };
 
 export type LiveMatch = {
   score_conflict?: boolean;
@@ -334,7 +334,7 @@ export type FormWindow = {
   oldest_kickoff_at: string | null;
 };
 
-export type FormContext = {
+type FormContext = {
   policy_version: string;
   order: "NEWEST_FIRST";
   default_window: string;
@@ -342,7 +342,7 @@ export type FormContext = {
   away: Record<string, FormWindow>;
 };
 
-export type H2HMatch = {
+type H2HMatch = {
   kickoff_at: string;
   home_team: string;
   away_team: string;
@@ -352,7 +352,7 @@ export type H2HMatch = {
   away_xg: number | null;
 };
 
-export type TeamStatistics = {
+type TeamStatistics = {
   recent_matches: number;
   goals_for: number;
   goals_against: number;
@@ -360,7 +360,7 @@ export type TeamStatistics = {
   average_goals_against: number;
 };
 
-export type Standing = {
+type Standing = {
   position: number;
   team_id: string;
   team: string;
@@ -452,7 +452,7 @@ export type PerformanceDistribution = {
   max_brier_skill: number | null;
 };
 
-export type PerformanceSeason = {
+type PerformanceSeason = {
   season: string;
   forecasts: number;
   outcome_hit_rate: number;
@@ -473,7 +473,7 @@ export type PerformanceTrend = {
   recent_forecasts: number;
 };
 
-export type EntertainmentProfile = {
+type EntertainmentProfile = {
   verified_matches: number;
   avg_goals: number | null;
   over_1_5_rate: number | null;
@@ -487,7 +487,7 @@ export type EntertainmentProfile = {
   goalless_rate: number | null;
 };
 
-export type CoverageProfile = {
+type CoverageProfile = {
   total_fixtures: number;
   finished_verified: number;
   scheduled_fixtures: number;
@@ -771,8 +771,8 @@ export type ExternalSource = {
 };
 
 export type SyncType = "MVP_SYNC" | "OPENFOOTBALL" | "FOOTBALL_DATA_UK" | "HISTORY_BACKFILL" | "FORECAST_REFRESH" | "CONTEXT_REPORTS" | "PUBLIC_REPORTS" | "EXTERNAL_PREDICTIONS" | "EXTERNAL_PREDICTION_SETTLEMENT" | "EXTERNAL_MATCH_RECOVERY" | "FOTMOB_SYNC" | "PITCHAPI_SYNC" | "ALL_DATA" | "MANUAL_BACKUP" | "STORAGE_LIFECYCLE" | "RESULT_RECOVERY" | "RIVALRY_MAINTENANCE" | "OFFICIAL_SOURCES" | "SOCCERWAY_LIVE" | "SOCCERWAY_BACKFILL" | "SOCCERWAY_FIXTURES" | "STATISTICS_RECOVERY" | "PROVIDER_INTEGRITY" | "PROVIDER_COVERAGE_AUDIT" | "COVERAGE_GAP_REPAIR" | "RETRY_RECOVERABLE_MAPPINGS" | "SOCCERVITAL_SYNC" | "SOCCERVITAL_LIVE";
-export type SyncStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
-export type HistoryQueueProgress = {
+type SyncStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
+type HistoryQueueProgress = {
   total: number;
   pending: number;
   running: number;
@@ -953,7 +953,7 @@ export type ProviderConfiguration = {
   soccervital_live_enabled?: boolean;
   soccervital_sync_interval_seconds?: number;
 };
-export type ProviderHistoryProgress = {
+type ProviderHistoryProgress = {
   provider: "fotmob" | "pitchapi";
   pending: number; running: number; completed: number; failed: number; deferred: number;
   oldest_pending_observed_at: string | null;
@@ -967,8 +967,8 @@ export type ProviderHistoryProgress = {
 export type CoverageStatus = "CURRENT" | "REFRESHING" | "COMPUTING";
 // Every non-backup run requested in the last 24 hours, counted by the backend.
 export type SyncOperationCounts = { window_hours: number; since: string; queued: number; running: number; succeeded: number; failed: number; cancelled: number };
-export type SyncLaneClaim = { lane: string; run_id: string; sync_type: string; status: string };
-export type SyncOperationEligibility = { lanes: string[]; conflicts: SyncLaneClaim[]; eligible: boolean; queues: boolean; reason?: string };
+type SyncLaneClaim = { lane: string; run_id: string; sync_type: string; status: string };
+type SyncOperationEligibility = { lanes: string[]; conflicts: SyncLaneClaim[]; eligible: boolean; queues: boolean; reason?: string };
 export type SyncEligibility = { operations: Record<string, SyncOperationEligibility>; claims: SyncLaneClaim[] };
 export type SyncRunsResponse = {
   eligibility?: SyncEligibility;
@@ -1807,7 +1807,7 @@ function parseProviderMatchdayCoverage(value: unknown): ProviderMatchdayCoverage
   };
 }
 
-export type ProviderCapabilitySummary = {
+type ProviderCapabilitySummary = {
   code: string;
   name: string;
   source_type: string;
@@ -1817,7 +1817,7 @@ export type ProviderCapabilitySummary = {
   capabilities: Record<string, boolean>;
 };
 
-export type ProviderCoverageOverviewRow = {
+type ProviderCoverageOverviewRow = {
   provider: string;
   name: string;
   permitted: boolean;
@@ -1844,7 +1844,7 @@ export type ProviderCoverageOverviewRow = {
   last_duration_seconds: number | null;
 };
 
-export type AllProvidersCoverageSummary = {
+type AllProvidersCoverageSummary = {
   reference_canonical_count: number;
   any_provider_mapped_count: number;
   unmapped_canonical_count: number;
@@ -1854,7 +1854,7 @@ export type AllProvidersCoverageSummary = {
   recovered_count: number;
 };
 
-export type ProviderCoverageGapItem = {
+type ProviderCoverageGapItem = {
   gap_id: string;
   provider_code: string;
   gap_key: string;
@@ -1880,7 +1880,7 @@ export type ProviderCoverageGapItem = {
   resolved_at: string | null;
 };
 
-export type ProviderCoverageKnowledgeItem = {
+type ProviderCoverageKnowledgeItem = {
   knowledge_id: string;
   provider_code: string;
   kind: string;
@@ -2050,7 +2050,7 @@ export function parseSyncRunHistory(value: unknown): SyncRunHistory {
 }
 
 // P05-02 provider monitoring. A null metric is unknown, never zero.
-export type LiveProviderCode = "fotmob" | "pitchapi" | "soccerway" | "soccervital" | "api_football";
+type LiveProviderCode = "fotmob" | "pitchapi" | "soccerway" | "soccervital" | "api_football";
 export type LiveProvider = {
   provider: LiveProviderCode;
   refresh: { tracked_resources: number; last_attempt_at: string | null; last_success_at: string | null; next_attempt_at: string | null; failing_resources: number; cooling_down: number } | null;
@@ -2079,12 +2079,12 @@ export type PostMatchCycle = {
     statistics_stored: number | null; backlog: number | null; expired_matches: number | null;
   } | null;
 };
-export type LiveSessionMetrics = {
+type LiveSessionMetrics = {
   max_discovery_candidates: number | null; newly_mapped: number | null;
   sessions: number; session_seconds: number; change_requests: number; failed_requests: number; listing_rereads: number;
   canonical_updates: number; max_covered_fixtures: number | null; change_lag_p50_seconds: number | null; change_lag_p95_seconds: number | null;
 };
-export type LiveSnapshotMetrics = {
+type LiveSnapshotMetrics = {
   runs: number; requests: number; successful: number; accepted: number; refused: number; canonical_updates: number;
   rate_limited: number; failed: number; stale_snapshots: number; max_snapshot_age_seconds: number | null;
   // Fallback mode: matches left to a fresh primary (FotMob or Soccerway), and matches polled because neither was.
@@ -2518,7 +2518,7 @@ function stringArrayRecord(value: unknown, field: string): Record<string, string
   return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, array(entry, `${field}.${key}`).map((item) => text(item, `${field}.${key}`))]));
 }
 
-export type ForecastRevision = {
+type ForecastRevision = {
   forecast_id: string; fixture_id: string; issued_at: string; football_cutoff: string; knowledge_cutoff: string;
   forecast_horizon: string; supersedes_forecast_id: string | null; model_id: string; artifact_sha256: string;
   predictive_input_snapshot_sha256: string; context_snapshot_sha256: string; payload_sha256: string;
@@ -2562,8 +2562,8 @@ function parseComparisonStatus(value: unknown): ExternalPrediction["comparison_s
 }
 
 export type ExternalConsensus = { id: string; fixture: string; market: string; kickoff: string; selection: string; count: number; total: number; agreement: ExternalPrediction["agreement"]; conflicting_sources: number };
-export type ExternalPredictionArchive = { predictions: ExternalPrediction[]; consensus: ExternalConsensus[]; checkpoint?: string };
-export type ExternalPredictionPage = ExternalPredictionArchive & { pagination: Pagination };
+type ExternalPredictionArchive = { predictions: ExternalPrediction[]; consensus: ExternalConsensus[]; checkpoint?: string };
+type ExternalPredictionPage = ExternalPredictionArchive & { pagination: Pagination };
 
 function parseAgreement(value: unknown): ExternalPrediction["agreement"] {
   const agreement = text(value, "agreement");
@@ -2645,7 +2645,7 @@ function parseExternalIdentity(item: Record<string, unknown>) {
 export const MARKET_STATUSES = ["SUPPORTED", "SHADOW", "ENGINEERING_READY", "RESEARCH_REQUIRED", "DATA_COLLECTION_REQUIRED", "INSUFFICIENT_HISTORY", "INSUFFICIENT_PLAYER_DATA", "SEMANTIC_MISMATCH", "BLOCKED"] as const;
 export const MARKET_GROUPS = ["GOALS", "PERIODS", "CORNERS", "CARDS", "TEAM_STATISTICS", "PLAYERS", "JOINT"] as const;
 export type MarketScope = { competition_id: string; season_id: string; knowledge_cutoff: string };
-export type MarketDiagnostic = {
+type MarketDiagnostic = {
   market_id: string; group: typeof MARKET_GROUPS[number]; semantic_version: string; definition_sha256: string;
   status: typeof MARKET_STATUSES[number]; unavailable_reason: string | null; next_action: string;
   source_compatibility: string; unqualified_inputs: string[];
@@ -2712,18 +2712,18 @@ export function parseMarketCapabilitySummary(value: unknown): MarketCapabilitySu
 // Admin review of the rivalry registry (GET /v1/admin/rivalries).
 export type RivalryStatus = "VERIFIED" | "CANDIDATE" | "REJECTED" | "DISABLED";
 const rivalryStatuses: readonly RivalryStatus[] = ["VERIFIED", "CANDIDATE", "REJECTED", "DISABLED"];
-export type RivalryClub = { key: string; name: string; country: string; bound_teams: number };
+type RivalryClub = { key: string; name: string; country: string; bound_teams: number };
 export type AdminRivalry = {
   id: string; name: string; kind: FixtureRivalry["kind"]; types: FixtureRivalry["types"]; geographic_scope: string;
   competition_scope: string[]; valid_from: string; valid_to: string | null; status: RivalryStatus; origin: string;
   summary: string; clubs: RivalryClub[]; reviewed_by: string | null; reviewed_at: string | null; updated_at: string; revision: number;
   review_hint: string | null; dedicated_source: boolean;
 };
-export type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
-export type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
-export type RivalryEvent = { id: number; action: string; actor: string; reason: string | null; created_at: string };
+type RivalryReference = { kind: string; url: string | null; detail: string | null; retrieved_at: string | null };
+type RivalryBinding = { club_key: string; team_id: string; team_name: string; country: string | null; status: "ACTIVE" | "REJECTED"; method: string; decided_by: string; decided_at: string };
+type RivalryEvent = { id: number; action: string; actor: string; reason: string | null; created_at: string };
 // events holds the latest audit events; event_count is the total recorded.
-export type AdminRivalryDetail = AdminRivalry & { notes: string | null; source_references: RivalryReference[]; bindings: RivalryBinding[]; events: RivalryEvent[]; event_count: number };
+type AdminRivalryDetail = AdminRivalry & { notes: string | null; source_references: RivalryReference[]; bindings: RivalryBinding[]; events: RivalryEvent[]; event_count: number };
 export type RivalryTeam = { team_id: string; name: string; country: string | null; bound_club: string | null };
 
 function parseAdminRivalry(value: unknown): AdminRivalry {
@@ -2794,12 +2794,12 @@ export function parseRivalryTeams(value: unknown): RivalryTeam[] {
 }
 
 export type RivalryRun = { status: string; at: string; detail: Record<string, unknown> };
-export type RivalryOverview = {
+type RivalryOverview = {
   needs_review: number; missing_team_links: number; link_suggestions: number; verified: number; disabled: number;
   rejected: number; labelled_upcoming_fixtures: number; maintenance: RivalryRun | null; discovery: RivalryRun | null; study: RivalryRun | null;
 };
-export type RivalryLinkSuggestion = { team_id: string; team_name: string; country: string | null; reason: string; explanation: string };
-export type RivalryMissingClub = { club_key: string; name: string; country: string; rivalries: string[]; suggestions: RivalryLinkSuggestion[] };
+type RivalryLinkSuggestion = { team_id: string; team_name: string; country: string | null; reason: string; explanation: string };
+type RivalryMissingClub = { club_key: string; name: string; country: string; rivalries: string[]; suggestions: RivalryLinkSuggestion[] };
 
 function parseRivalryRun(value: unknown, field: string): RivalryRun | null {
   if (value === null || value === undefined) return null;
@@ -2836,7 +2836,7 @@ export function parseRivalryLinkQueue(value: unknown): { clubs: RivalryMissingCl
 }
 
 const SCORE_AVAILABILITY = ["AVAILABLE", "AWAITING_PROVIDER_UPDATE", "SOURCE_NOT_COVERED", "IDENTITY_REVIEW_REQUIRED", "SOURCE_FRESHNESS_UNKNOWN"] as const;
-export type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
+type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
 
 const FIXTURE_VISIBILITY = ["DUPLICATE_UNCONSOLIDATED", "PROVISIONAL_UNMAPPED"] as const;
 export type FixtureVisibility = (typeof FIXTURE_VISIBILITY)[number];
@@ -2900,7 +2900,7 @@ function parseHighProbabilityOutcomeSummary(value: unknown, field: string): Fixt
   };
 }
 
-export function parseHighProbabilitySummary(value: unknown): FixtureHighProbabilitySummary | null {
+function parseHighProbabilitySummary(value: unknown): FixtureHighProbabilitySummary | null {
   if (value === undefined || value === null) return null;
   const item = object(value, "high_probability_markets");
   const outcome = parseHighProbabilityOutcomeSummary(item.outcome, "high_probability_markets.outcome");

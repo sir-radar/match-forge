@@ -62,23 +62,11 @@ function Facts({ detail }: { detail: CaseDetail }) {
   const review = detail.latest_review as Record<string, unknown> | null;
   const candidates = distinctCandidates(Array.isArray(detail.candidates) ? detail.candidates as Record<string, unknown>[] : []);
   const external = detail.case_key.startsWith("external_prediction:");
-  const source = external ? detail.source as Record<string, unknown> | undefined : undefined;
-  const decision = external ? detail.decision as Record<string, unknown> | undefined : undefined;
   const sameEvent = detail.same_event as Record<string, unknown> | null | undefined;
   return <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
     <dt className="mf-muted">Status</dt><dd>{plainLabel(detail.status)}</dd>
-    {detail.case_key.startsWith("fixture_discovery:") && <>
-      <dt className="mf-muted">Last attempt</dt><dd>{typeof detail.last_attempt_at === "string" ? associationTime(detail.last_attempt_at) : "Unavailable"}</dd>
-      <dt className="mf-muted">Next eligible retry</dt><dd>{typeof detail.next_attempt_at === "string" ? associationTime(detail.next_attempt_at) : "None scheduled"}</dd>
-      <dt className="mf-muted">Retained source snapshot</dt><dd className="break-all">{typeof detail.source_snapshot_id === "string" ? detail.source_snapshot_id : "Unavailable"}</dd>
-      <dt className="mf-muted">Candidate Soccerway IDs</dt><dd>{Array.isArray(detail.candidate_provider_match_ids) && detail.candidate_provider_match_ids.length ? detail.candidate_provider_match_ids.join(", ") : "None verified"}</dd>
-    </>}
-    {source && <>
-      <dt className="mf-muted">Source fixture</dt><dd>{String(source.home_team_text)} vs {String(source.away_team_text)} · {String(source.competition_text)} · {String(source.prediction_date)}</dd>
-      <dt className="mf-muted">Refresh</dt><dd>{associationRefresh(source.refresh_pending === true, detail.status === "NOT_EVALUATED" ? null : externalBasis(detail))}</dd>
-      {typeof decision?.policy_version === "string" && <><dt className="mf-muted">Policy</dt><dd className="break-all">{decision.policy_version}</dd></>}
-      {typeof detail.last_evaluated_at === "string" && <><dt className="mf-muted">Last evaluation</dt><dd>{associationTime(detail.last_evaluated_at)}</dd></>}
-    </>}
+    {detail.case_key.startsWith("fixture_discovery:") && <DiscoveryFacts detail={detail} />}
+    {external && detail.source ? <ExternalFacts detail={detail} /> : null}
     {review && <><dt className="mf-muted">Last decision</dt><dd>{plainLabel(String(review.action))} — {String(review.reason)} ({new Date(String(review.recorded_at)).toLocaleString("en-GB", { timeZone: DISPLAY_TIME_ZONE })})</dd></>}
     {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul className="space-y-2">{(external ? candidates : candidates.slice(0, 10)).map((item, index) => <li key={index}>{external ? <ExternalCaseCandidate item={item} /> : candidateLabel(item)}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
@@ -89,6 +77,26 @@ function Facts({ detail }: { detail: CaseDetail }) {
     {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
     {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB", { timeZone: DISPLAY_TIME_ZONE })}` : ""}</li>)}</ul></dd></>}
   </dl>;
+}
+
+function DiscoveryFacts({ detail }: { detail: CaseDetail }) {
+  return <>
+    <dt className="mf-muted">Last attempt</dt><dd>{typeof detail.last_attempt_at === "string" ? associationTime(detail.last_attempt_at) : "Unavailable"}</dd>
+    <dt className="mf-muted">Next eligible retry</dt><dd>{typeof detail.next_attempt_at === "string" ? associationTime(detail.next_attempt_at) : "None scheduled"}</dd>
+    <dt className="mf-muted">Retained source snapshot</dt><dd className="break-all">{typeof detail.source_snapshot_id === "string" ? detail.source_snapshot_id : "Unavailable"}</dd>
+    <dt className="mf-muted">Candidate Soccerway IDs</dt><dd>{Array.isArray(detail.candidate_provider_match_ids) && detail.candidate_provider_match_ids.length ? detail.candidate_provider_match_ids.join(", ") : "None verified"}</dd>
+  </>;
+}
+
+function ExternalFacts({ detail }: { detail: CaseDetail }) {
+  const source = detail.source as Record<string, unknown>;
+  const decision = detail.decision as Record<string, unknown> | undefined;
+  return <>
+    <dt className="mf-muted">Source fixture</dt><dd>{String(source.home_team_text)} vs {String(source.away_team_text)} · {String(source.competition_text)} · {String(source.prediction_date)}</dd>
+    <dt className="mf-muted">Refresh</dt><dd>{associationRefresh(source.refresh_pending === true, detail.status === "NOT_EVALUATED" ? null : externalBasis(detail))}</dd>
+    {typeof decision?.policy_version === "string" && <><dt className="mf-muted">Policy</dt><dd className="break-all">{decision.policy_version}</dd></>}
+    {typeof detail.last_evaluated_at === "string" && <><dt className="mf-muted">Last evaluation</dt><dd>{associationTime(detail.last_evaluated_at)}</dd></>}
+  </>;
 }
 
 // The fixtures recording this real match, which one is served and why (Issue #496).
@@ -216,15 +224,50 @@ function ActionPanel({ caseKey, actions, recommended, onApplied }: { caseKey: st
       <button type="submit" className="mf-button mf-button-primary" disabled={busy || !reason.trim() || missing}>{busy && !prepared ? "Checking evidence…" : "Preview the change"}</button>
     </fieldset>
     {failure && <SectionFailure failure={failure} what={action.label} />}
-    {prepared && <section aria-label="Approval preview" className="grid gap-2 border-t border-mf-high pt-3">
+    {prepared && (
+      <ApprovalPreviewSection
+        prepared={prepared}
+        action={action}
+        token={token}
+        approved={approved}
+        busy={busy}
+        onTokenChange={setToken}
+        onApprovedChange={setApproved}
+        onApply={() => void apply()}
+      />
+    )}
+  </form>;
+}
+
+function ApprovalPreviewSection({
+  prepared,
+  action,
+  token,
+  approved,
+  busy,
+  onTokenChange,
+  onApprovedChange,
+  onApply,
+}: {
+  prepared: Prepared;
+  action: GuidedAction;
+  token: string;
+  approved: boolean;
+  busy: boolean;
+  onTokenChange: (value: string) => void;
+  onApprovedChange: (value: boolean) => void;
+  onApply: () => void;
+}) {
+  return (
+    <section aria-label="Approval preview" className="grid gap-2 border-t border-mf-high pt-3">
       <h4 className="font-semibold">{prepared.allowed ? "Ready to apply" : "Blocked"}: {plainLabel(String(prepared.qualification.reason ?? "")).split(";")[0]}</h4>
       <p className="text-sm">{action.effect} Earlier forecasts, evidence and knowledge cutoffs stay unchanged.</p>
       <details><summary>Exact evidence and impact</summary><pre className="resolution-json">{JSON.stringify(prepared.qualification, null, 2)}</pre></details>
       {prepared.allowed && action.approval_required && <>
-        <label>Owner credential<input type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => setToken(event.target.value)} /></label>
-        <label className="flex-row items-center gap-2"><input type="checkbox" checked={approved} disabled={busy} onChange={(event) => setApproved(event.target.checked)} />I approve this exact change.</label>
-        <button type="button" className="mf-button mf-button-primary" disabled={busy || !approved || !token} onClick={() => void apply()}>{busy ? "Applying…" : `Apply: ${action.label}`}</button>
+        <label>Owner credential<input type="password" autoComplete="off" value={token} disabled={busy} onChange={(event) => onTokenChange(event.target.value)} /></label>
+        <label className="flex-row items-center gap-2"><input type="checkbox" checked={approved} disabled={busy} onChange={(event) => onApprovedChange(event.target.checked)} />I approve this exact change.</label>
+        <button type="button" className="mf-button mf-button-primary" disabled={busy || !approved || !token} onClick={onApply}>{busy ? "Applying…" : `Apply: ${action.label}`}</button>
       </>}
-    </section>}
-  </form>;
+    </section>
+  );
 }

@@ -13,7 +13,7 @@ import { useResource } from "@/hooks/use-resource";
 // navigation in this tab, so fixtures from different days and competitions can be
 // reported together. The API checks the owner on every write.
 
-export type DuplicateCandidate = { id: string; label: string; kickoff_at: string; competition: string };
+type DuplicateCandidate = { id: string; label: string; kickoff_at: string; competition: string };
 
 type Selection = {
   items: DuplicateCandidate[]; open: boolean; setOpen: (open: boolean) => void;
@@ -294,27 +294,8 @@ function Comparison() {
   const verdict = assessment.status === "QUALIFIED" ? "Ready to merge" : assessment.status === "ALREADY_RESOLVED" ? "Already merged" : "Cannot be merged safely";
   return <div aria-label="Duplicate comparison" className="space-y-2">
     <h3 className="text-sm font-semibold">Comparison · <span data-testid="duplicate-verdict">{verdict}</span></h3>
-    <div className="overflow-x-auto"><table className="text-xs">
-      <thead><tr><th>Keep</th><th>Fixture</th><th>Competition</th><th>Kickoff</th><th>Status</th><th>Identity</th><th>Providers</th><th>Forecasts</th><th>External</th><th>History</th><th>Shown</th></tr></thead>
-      <tbody>{assessment.members.map((member) => <tr key={member.fixture_id}>
-        <td><input type="radio" name="survivor" aria-label={`Keep ${member.home} vs ${member.away}`} checked={assessment.survivor_id === member.fixture_id}
-          onChange={() => setPreferred(member.fixture_id)} />{assessment.recommended_survivor_id === member.fixture_id && <span> recommended</span>}</td>
-        <td>{member.home} vs {member.away}<br /><code className="break-all">{member.fixture_id}</code></td>
-        <td>{member.competition}{member.round ? ` · ${member.round}` : ""}</td>
-        <td>{formatWhen(member.kickoff_at)}</td>
-        <td>{member.status}{member.score ? ` ${member.score[0]}–${member.score[1]}` : ""}</td>
-        <td>{member.identity_status}{member.resolution_status ? ` · ${member.resolution_status}` : ""}</td>
-        <td>{member.mappings.map((mapping) => `${mapping.provider} ${mapping.provider_match_id}`).join(", ") || "—"}</td>
-        <td>{member.forecasts}</td><td>{member.external_prediction_ids.length}</td><td>{member.has_history ? "Yes" : "No"}</td><td>{member.served ? "Yes" : "No"}</td>
-      </tr>)}</tbody>
-    </table></div>
-    {assessment.recommendation_reasons && assessment.recommendation_reasons.length > 0 && <p className="text-xs mf-muted" data-testid="duplicate-recommendation-reason">Recommended survivor reason: {assessment.recommendation_reasons.map(explainReason).join(", ")}.</p>}
-    {assessment.added_fixtures && assessment.added_fixtures.length > 0 && <div data-testid="duplicate-added"><b className="text-sm">Added by MatchForge:</b><ul className="text-sm list-disc pl-5">{assessment.added_fixtures.map((item) => <li key={item.fixture_id}><code>{item.fixture_id}</code> · {explainReason(item.reason)}</li>)}</ul></div>}
-    {assessment.kickoff_proof && assessment.kickoff_proof.length > 0 && <p className="text-sm">Same match confirmed: {assessment.kickoff_proof.map(explainReason).join("; ")}</p>}
-    {assessment.kickoff && assessment.kickoff.differs && <KickoffView kickoff={assessment.kickoff} />}
-    {assessment.alias_candidates && assessment.alias_candidates.length > 0 && <p className="text-sm">Team names sent to team review instead of stored as aliases: {assessment.alias_candidates.map((entry) => entry.name).join(", ")}</p>}
-    {assessment.blockers.length > 0 && <div role="alert"><b className="text-sm">Blocked:</b><ul className="text-sm list-disc pl-5">{assessment.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul></div>}
-    {assessment.warnings.length > 0 && <div><b className="text-sm">Check before confirming:</b><ul className="text-sm list-disc pl-5">{assessment.warnings.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul></div>}
+    <ComparisonTable assessment={assessment} onSelectSurvivor={setPreferred} />
+    <AssessmentNotices assessment={assessment} />
     {assessment.status === "QUALIFIED" && <div className="space-y-2">
       <label className="flex flex-col text-sm">Reason<textarea required maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} className="border rounded p-1" /></label>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />These fixtures are the same real match</label>
@@ -324,6 +305,70 @@ function Comparison() {
     {error && <p role="alert" className="text-sm">{error}</p>}
     {outcome && outcome.status !== "QUEUED" && <OutcomeView outcome={outcome} />}
   </div>;
+}
+
+function ComparisonTable({
+  assessment,
+  onSelectSurvivor,
+}: {
+  assessment: DuplicateAssessment;
+  onSelectSurvivor: (fixtureId: string) => void;
+}) {
+  return (
+    <div className="overflow-x-auto"><table className="text-xs">
+      <thead><tr><th>Keep</th><th>Fixture</th><th>Competition</th><th>Kickoff</th><th>Status</th><th>Identity</th><th>Providers</th><th>Forecasts</th><th>External</th><th>History</th><th>Shown</th></tr></thead>
+      <tbody>{assessment.members.map((member) => <tr key={member.fixture_id}>
+        <td><input type="radio" name="survivor" aria-label={`Keep ${member.home} vs ${member.away}`} checked={assessment.survivor_id === member.fixture_id}
+          onChange={() => onSelectSurvivor(member.fixture_id)} />{assessment.recommended_survivor_id === member.fixture_id && <span> recommended</span>}</td>
+        <td>{member.home} vs {member.away}<br /><code className="break-all">{member.fixture_id}</code></td>
+        <td>{member.competition}{member.round ? ` · ${member.round}` : ""}</td>
+        <td>{formatWhen(member.kickoff_at)}</td>
+        <td>{member.status}{member.score ? ` ${member.score[0]}–${member.score[1]}` : ""}</td>
+        <td>{member.identity_status}{member.resolution_status ? ` · ${member.resolution_status}` : ""}</td>
+        <td>{member.mappings.map((mapping) => `${mapping.provider} ${mapping.provider_match_id}`).join(", ") || "—"}</td>
+        <td>{member.forecasts}</td><td>{member.external_prediction_ids.length}</td><td>{member.has_history ? "Yes" : "No"}</td><td>{member.served ? "Yes" : "No"}</td>
+      </tr>)}</tbody>
+    </table></div>
+  );
+}
+
+function AssessmentNotices({ assessment }: { assessment: DuplicateAssessment }) {
+  return (
+    <>
+      {assessment.recommendation_reasons && assessment.recommendation_reasons.length > 0 && (
+        <p className="text-xs mf-muted" data-testid="duplicate-recommendation-reason">
+          Recommended survivor reason: {assessment.recommendation_reasons.map(explainReason).join(", ")}.
+        </p>
+      )}
+      {assessment.added_fixtures && assessment.added_fixtures.length > 0 && (
+        <div data-testid="duplicate-added">
+          <b className="text-sm">Added by MatchForge:</b>
+          <ul className="text-sm list-disc pl-5">
+            {assessment.added_fixtures.map((item) => <li key={item.fixture_id}><code>{item.fixture_id}</code> · {explainReason(item.reason)}</li>)}
+          </ul>
+        </div>
+      )}
+      {assessment.kickoff_proof && assessment.kickoff_proof.length > 0 && (
+        <p className="text-sm">Same match confirmed: {assessment.kickoff_proof.map(explainReason).join("; ")}</p>
+      )}
+      {assessment.kickoff && assessment.kickoff.differs && <KickoffView kickoff={assessment.kickoff} />}
+      {assessment.alias_candidates && assessment.alias_candidates.length > 0 && (
+        <p className="text-sm">Team names sent to team review instead of stored as aliases: {assessment.alias_candidates.map((entry) => entry.name).join(", ")}</p>
+      )}
+      {assessment.blockers.length > 0 && (
+        <div role="alert">
+          <b className="text-sm">Blocked:</b>
+          <ul className="text-sm list-disc pl-5">{assessment.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul>
+        </div>
+      )}
+      {assessment.warnings.length > 0 && (
+        <div>
+          <b className="text-sm">Check before confirming:</b>
+          <ul className="text-sm list-disc pl-5">{assessment.warnings.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul>
+        </div>
+      )}
+    </>
+  );
 }
 
 function KickoffView({ kickoff }: { kickoff: KickoffDecision }) {

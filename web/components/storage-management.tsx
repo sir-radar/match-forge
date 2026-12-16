@@ -122,23 +122,7 @@ export function StorageManagement({ initial }: { initial?: Partial<StorageManage
     <div role="status" aria-live="polite">{notice}</div>
     {error && <p role="alert" className="text-mf-error">{error}</p>}
     {plan && <PlanPanel key={plan.plan_sha256} plan={plan} onClose={() => setPlan(null)} onDone={async (message) => { setPlan(null); setSelected(new Set()); setNotice(message); setTab("operations"); await load(); }} />}
-    <div role="tablist" aria-label="Storage views" className="flex flex-wrap gap-2">
-      {STORAGE_TABS.map((name, index) => <button key={name} ref={(node) => { tabRefs.current[name] = node; }} type="button" role="tab" id={`tab-${name}`}
-        aria-selected={tab === name} aria-controls={`panel-${name}`} tabIndex={tab === name ? 0 : -1} className={`${button} ${tab === name ? "bg-mf-high" : ""}`}
-        onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
-          let nextIndex: number | null = null;
-          if (event.key === "ArrowRight") nextIndex = (index + 1) % STORAGE_TABS.length;
-          else if (event.key === "ArrowLeft") nextIndex = (index - 1 + STORAGE_TABS.length) % STORAGE_TABS.length;
-          else if (event.key === "Home") nextIndex = 0;
-          else if (event.key === "End") nextIndex = STORAGE_TABS.length - 1;
-          if (nextIndex === null) return;
-          event.preventDefault();
-          const nextTab = STORAGE_TABS[nextIndex];
-          setTab(nextTab);
-          tabRefs.current[nextTab]?.focus();
-        }}
-        onClick={() => setTab(name)}>{name === "operations" ? `Operations (${operations.length})` : tabLabel[name]}</button>)}
-    </div>
+    <StorageTabs tab={tab} operationsCount={operations.length} tabRefs={tabRefs} onSelect={setTab} />
     <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
       {tab === "lifecycle" ? <LifecyclePanel /> : tab === "maintenance" ? <MaintenancePanel /> : tab === "operations"
         ? <OperationsTable operations={operations} onCancel={(batch) => void run(async () => { await storageManagement.cancel(batch); await load(); })} />
@@ -147,6 +131,55 @@ export function StorageManagement({ initial }: { initial?: Partial<StorageManage
           onPreview={preview} onCompare={compare} onChanged={() => load()} />}
     </div>
   </section>;
+}
+
+function nextTabIndex(key: string, index: number): number | null {
+  if (key === "ArrowRight") return (index + 1) % STORAGE_TABS.length;
+  if (key === "ArrowLeft") return (index - 1 + STORAGE_TABS.length) % STORAGE_TABS.length;
+  if (key === "Home") return 0;
+  if (key === "End") return STORAGE_TABS.length - 1;
+  return null;
+}
+
+function StorageTabs({
+  tab,
+  operationsCount,
+  tabRefs,
+  onSelect,
+}: {
+  tab: Tab;
+  operationsCount: number;
+  tabRefs: React.MutableRefObject<Partial<Record<Tab, HTMLButtonElement | null>>>;
+  onSelect: (tab: Tab) => void;
+}) {
+  return (
+    <div role="tablist" aria-label="Storage views" className="flex flex-wrap gap-2">
+      {STORAGE_TABS.map((name, index) => (
+        <button
+          key={name}
+          ref={(node) => { tabRefs.current[name] = node; }}
+          type="button"
+          role="tab"
+          id={`tab-${name}`}
+          aria-selected={tab === name}
+          aria-controls={`panel-${name}`}
+          tabIndex={tab === name ? 0 : -1}
+          className={`${button} ${tab === name ? "bg-mf-high" : ""}`}
+          onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+            const nextIndex = nextTabIndex(event.key, index);
+            if (nextIndex === null) return;
+            event.preventDefault();
+            const nextTab = STORAGE_TABS[nextIndex];
+            onSelect(nextTab);
+            tabRefs.current[nextTab]?.focus();
+          }}
+          onClick={() => onSelect(name)}
+        >
+          {name === "operations" ? `Operations (${operationsCount})` : tabLabel[name]}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function Overview({ inventory }: { inventory: StorageInventory }) {
