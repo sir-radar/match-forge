@@ -73,13 +73,33 @@ def test_opta_power_rankings_strength_migration() -> None:
         )
         conn.execute(
             """
+            INSERT INTO football.opta_men_club_rankings (
+                observed_date, contestant_id, opta_id, club_name, global_rank,
+                current_rating, raw_payload_sha256
+            ) VALUES ('2026-12-17', 'men-unnamed', 179, NULL, 2, 99.0, %s)
+            """,
+            (sha,),
+        )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                """
+                INSERT INTO football.opta_men_club_rankings (
+                    observed_date, contestant_id, opta_id, club_name, global_rank,
+                    current_rating, raw_payload_sha256
+                ) VALUES ('2026-12-17', 'men-blank', 180, '   ', 3, 98.0, %s)
+                """,
+                (sha,),
+            )
+
+        conn.execute(
+            """
             INSERT INTO football.opta_power_rankings_sync_runs (
                 dataset_scope, gender, status, freshness_status, observed_date,
                 retrieved_count, parsed_count, accepted_count, rejected_count,
-                raw_payload_sha256
+                rejection_diagnostics, raw_payload_sha256
             ) VALUES (
                 'WOMEN_CLUBS', 'WOMEN', 'SUCCEEDED', 'CURRENT', '2026-12-17',
-                2567, 2567, 2567, 0, %s
+                2567, 2567, 2567, 0, '[]'::jsonb, %s
             )
             """,
             (sha,),

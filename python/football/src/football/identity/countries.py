@@ -23,6 +23,8 @@ _COUNTRY_SYNONYMS = {
     "northmacedonia": "macedonia",
     "turkiye": "turkey",
     "peoplesrepublicofchina": "china",
+    "chinapr": "china",
+    "republicofireland": "ireland",
 }
 # Clubs that play in a neighbouring country's league, which is the only country
 # evidence some of their teams have (Toronto FC in MLS, Wellington Phoenix in the A-League).

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Literal
 from uuid import UUID
@@ -11,8 +12,15 @@ from uuid import UUID
 import psycopg
 
 from football.identity.countries import club_country_keys, country_keys
-from football.identity.names import normalize_team_name, team_category
+from football.identity.names import _spelling_variants, fold, normalize_team_name, team_category
 from football.identity.resolver import IdentityResolver
+from football.product.competition_identity import (
+    competition_alias_key,
+    competition_alias_keys,
+    competition_markers,
+    country_slug,
+)
+from football.product.competition_identity_aliases import CompetitionAliases
 from football.providers.opta_power_rankings import (
     OPTA_PROVIDER_CODE,
     FreshnessStatus,
@@ -66,6 +74,7 @@ class OptaDatasetSyncResult:
     missing_count: int
     rating_source: str | None = None
     raw_payload_sha256: str | None = None
+    rejection_diagnostics: tuple[dict[str, object], ...] = ()
     error_message: str | None = None
 
 
@@ -90,14 +99,24 @@ class _GenderedTeamIndex:
     by_native_id: dict[str, UUID]
     team_genders: dict[UUID, str]
     by_gender_name_country: dict[tuple[str, str, str], tuple[UUID, ...]]
+    by_gender_comp_name: dict[tuple[str, UUID, str], tuple[UUID, ...]] = field(default_factory=dict)
+    by_gender_variant_country: dict[tuple[str, str, str], tuple[UUID, ...]] = field(
+        default_factory=dict
+    )
+    exact_folded_names: dict[UUID, frozenset[str]] = field(default_factory=dict)
+    team_categories: dict[UUID, frozenset[str]] = field(default_factory=dict)
+    live_synced_roots: frozenset[UUID] = field(default_factory=frozenset)
+    mapped_roots: frozenset[UUID] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True, slots=True)
 class _GenderedCompetitionIndex:
     by_native_id: dict[str, UUID]
     comp_genders: dict[UUID, str]
-    by_gender_name_country: dict[tuple[str, str, str], tuple[UUID, ...]]
-    by_gender_name: dict[tuple[str, str], tuple[UUID, ...]]
+    by_gender_key_country: dict[tuple[str, str, str], tuple[UUID, ...]]
+    by_gender_key: dict[tuple[str, str], tuple[UUID, ...]]
+    comp_markers: dict[UUID, frozenset[str]]
+    live_synced_roots: frozenset[UUID]
 
 
 def sync_opta_power_rankings(
@@ -332,13 +351,15 @@ def persist_opta_club_snapshot(
         upsert_params: list[tuple[object, ...]] = []
 
         for club in snapshot.clubs:
-            team_id, mapping_status = resolve_opta_club_identity(club, team_index)
             comp_id, _ = _resolve_competition_by_name(
                 club.league_id,
                 club.league_name or "",
                 club.country_name,
                 club.gender,
                 comp_index,
+            )
+            team_id, mapping_status = resolve_opta_club_identity(
+                club, team_index, competition_id=comp_id
             )
             if mapping_status == "MATCHED":
                 matched += 1
@@ -422,6 +443,7 @@ def persist_opta_club_snapshot(
             ambiguous_count=ambiguous,
             missing_count=missing_count,
             raw_payload_sha256=snapshot.raw_payload_sha256,
+            rejection_diagnostics=tuple(r.to_json_dict() for r in snapshot.rejections),
         )
         _insert_opta_sync_run(conn, result, scheduled_for=scheduled_for)
         return result
@@ -619,13 +641,45 @@ def persist_opta_league_snapshot(
             missing_count=0,
             rating_source=snapshot.rating_source,
             raw_payload_sha256=snapshot.raw_payload_sha256,
+            rejection_diagnostics=tuple(r.to_json_dict() for r in snapshot.rejections),
         )
         _insert_opta_sync_run(conn, result, scheduled_for=scheduled_for)
         return result
 
 
+_LIVE_SYNC_PROVIDERS = frozenset({"fotmob", "api_football", "pitchapi", "soccerway"})
+_WOMEN_LEAGUE_KEYWORDS = re.compile(
+    r"\b(?:damallsvenskan|elitettan|toppserien|premiere\s+ligue|we\s+league|"
+    r"nadeshiko|kvindeliga|kansallinen\s+liiga|frauenliga|wsl|usl\s+super\s+league|"
+    r"nwsl|liga\s+f|femenil|femenina|feminino|frauen|vrouwen|dames)\b"
+)
+_WOMEN_STRIP_TOKENS = re.compile(
+    r"\b(?:w|wfc|fcw|women|womens|ladies|fem|feminin[oa]?|femenin[oa]?|femenil|"
+    r"feminine|frauen|damen|dames|vrouwen|kvinner|dam|damer|naiset|kobiety|donne|femminile)\b"
+)
+
+
+def _normalize_women_club_name(name: str) -> str:
+    """Strip women's squad markers inside the isolated WOMEN cohort while keeping youth/reserve."""
+    folded = fold(name)
+    stripped = _WOMEN_STRIP_TOKENS.sub(" ", folded)
+    cleaned = " ".join(stripped.split())
+    return normalize_team_name(cleaned) if cleaned else ""
+
+
+def _club_candidate_names(club: OptaClubRating) -> tuple[str, ...]:
+    names: list[str] = []
+    for raw in (club.club_name, club.full_club_name, club.short_name):
+        if raw and raw.strip() and raw.strip() not in names:
+            names.append(raw.strip())
+    return tuple(names)
+
+
 def resolve_opta_club_identity(
-    club: OptaClubRating, index: _GenderedTeamIndex
+    club: OptaClubRating,
+    index: _GenderedTeamIndex,
+    *,
+    competition_id: UUID | None = None,
 ) -> tuple[UUID | None, MappingStatus]:
     """Resolve an Opta club strictly within its gender cohort; quarantine conflicts."""
     for key in (club.contestant_id, str(club.opta_id) if club.opta_id is not None else ""):
@@ -636,30 +690,155 @@ def resolve_opta_club_identity(
                 return None, "AMBIGUOUS"
             return mapped_id, "MATCHED"
 
+    raw_names = _club_candidate_names(club)
+    if not raw_names:
+        return None, "UNMATCHED"
+
+    if competition_id is not None:
+        for raw_name in raw_names:
+            norm_candidates = _norm_forms_for_gender(raw_name, club.gender)
+            for norm_name in norm_candidates:
+                comp_cands = set(
+                    index.by_gender_comp_name.get((club.gender, competition_id, norm_name), ())
+                )
+                if len(comp_cands) == 1:
+                    return next(iter(comp_cands)), "MATCHED"
+
     if not club.country_name:
         return None, "UNMATCHED"
-    c_keys = country_keys(club.country_name)
-    return _resolve_club_by_names(club, c_keys, index)
+    c_keys = club_country_keys(club.country_name)
+    return _resolve_club_by_names(club, raw_names, c_keys, index)
+
+
+def _norm_forms_for_gender(raw_name: str, gender: OptaGender) -> tuple[str, ...]:
+    forms: list[str] = []
+    if primary := normalize_team_name(raw_name):
+        forms.append(primary)
+    if (
+        gender == "WOMEN"
+        and (w_norm := _normalize_women_club_name(raw_name))
+        and w_norm not in forms
+    ):
+        forms.append(w_norm)
+    return tuple(forms)
+
+
+def _disambiguate_team_candidates(
+    candidates: set[UUID],
+    raw_names: tuple[str, ...],
+    index: _GenderedTeamIndex,
+) -> tuple[UUID | None, MappingStatus]:
+    if not candidates:
+        return None, "UNMATCHED"
+    if len(candidates) == 1:
+        return next(iter(candidates)), "MATCHED"
+
+    live = candidates & index.live_synced_roots
+    if len(live) == 1:
+        return next(iter(live)), "MATCHED"
+    pool = live if live else (candidates & index.mapped_roots)
+    if len(pool) == 1:
+        return next(iter(pool)), "MATCHED"
+    search_pool = pool if pool else candidates
+
+    folded_raws = {" ".join(fold(n).split()) for n in raw_names if n}
+    exact_matches = {
+        tid
+        for tid in search_pool
+        if index.exact_folded_names.get(tid, frozenset()) & folded_raws
+    }
+    if len(exact_matches) == 1:
+        return next(iter(exact_matches)), "MATCHED"
+
+    return None, "AMBIGUOUS"
 
 
 def _resolve_club_by_names(
-    club: OptaClubRating, c_keys: tuple[str, ...], index: _GenderedTeamIndex
+    club: OptaClubRating,
+    raw_names: tuple[str, ...],
+    c_keys: tuple[str, ...],
+    index: _GenderedTeamIndex,
 ) -> tuple[UUID | None, MappingStatus]:
-    for raw_name in (club.club_name, club.full_club_name, club.short_name):
-        if not raw_name:
-            continue
-        norm_name = normalize_team_name(raw_name)
-        if not norm_name:
-            continue
-        candidates = {
-            tid
-            for c_key in c_keys
-            for tid in index.by_gender_name_country.get((club.gender, norm_name, c_key), ())
+    saw_ambiguous = False
+    for raw_name in raw_names:
+        for norm_name in _norm_forms_for_gender(raw_name, club.gender):
+            candidates = {
+                tid
+                for c_key in c_keys
+                for tid in index.by_gender_name_country.get((club.gender, norm_name, c_key), ())
+            }
+            if candidates:
+                resolved, status = _disambiguate_team_candidates(candidates, raw_names, index)
+                if status == "MATCHED":
+                    return resolved, "MATCHED"
+                saw_ambiguous = True
+
+    if saw_ambiguous:
+        return None, "AMBIGUOUS"
+
+    return _resolve_club_by_variants(club, raw_names, c_keys, index)
+
+
+def _resolve_club_by_variants(
+    club: OptaClubRating,
+    raw_names: tuple[str, ...],
+    c_keys: tuple[str, ...],
+    index: _GenderedTeamIndex,
+) -> tuple[UUID | None, MappingStatus]:
+    saw_ambiguous = False
+    ignore_cat = {"women"} if club.gender == "WOMEN" else set()
+    for raw_name in raw_names:
+        raw_cat = team_category(raw_name) - ignore_cat
+        for norm_name in _norm_forms_for_gender(raw_name, club.gender):
+            for variant in _spelling_variants(norm_name):
+                candidates = {
+                    tid
+                    for c_key in c_keys
+                    for tid in index.by_gender_variant_country.get(
+                        (club.gender, variant, c_key), ()
+                    )
+                    if (index.team_categories.get(tid, frozenset()) - ignore_cat) == raw_cat
+                }
+                if candidates:
+                    resolved, status = _disambiguate_team_candidates(candidates, raw_names, index)
+                    if status == "MATCHED":
+                        return resolved, "MATCHED"
+                    saw_ambiguous = True
+    return (None, "AMBIGUOUS") if saw_ambiguous else (None, "UNMATCHED")
+
+
+def _competition_keys_for_lookup(
+    cleaned: str, country_name: str | None, gender: OptaGender
+) -> tuple[frozenset[str] | tuple[str, ...], str, str, frozenset[str]]:
+    c_slug = country_slug(country_name) if country_name else ""
+    exact_key = competition_alias_key(cleaned)
+    keys = competition_alias_keys(cleaned, c_slug) or (cleaned.casefold(),)
+    if gender == "WOMEN":
+        women_stripped = " ".join(_WOMEN_STRIP_TOKENS.sub(" ", fold(cleaned)).split())
+        if women_stripped:
+            keys = frozenset(keys) | competition_alias_keys(women_stripped, c_slug)
+    return keys, c_slug, exact_key, competition_markers(cleaned)
+
+
+def _narrow_competition_candidates(
+    candidates: set[UUID],
+    req_markers: frozenset[str],
+    index: _GenderedCompetitionIndex,
+) -> tuple[UUID | None, MappingStatus]:
+    if len(candidates) > 1:
+        marker_filtered = {
+            cid for cid in candidates if index.comp_markers.get(cid, frozenset()) == req_markers
         }
-        if len(candidates) == 1:
-            return next(iter(candidates)), "MATCHED"
-        if len(candidates) > 1:
-            return None, "AMBIGUOUS"
+        if marker_filtered:
+            candidates = marker_filtered
+    if len(candidates) > 1:
+        live = candidates & index.live_synced_roots
+        if live:
+            candidates = live
+    if len(candidates) == 1:
+        return next(iter(candidates)), "MATCHED"
+    if len(candidates) > 1:
+        return None, "AMBIGUOUS"
     return None, "UNMATCHED"
 
 
@@ -677,22 +856,38 @@ def _resolve_competition_by_name(
             return None, "AMBIGUOUS"
         return mapped_id, "MATCHED"
 
-    norm = comp_name.strip().casefold()
-    if not norm:
+    cleaned = comp_name.strip()
+    if not cleaned:
         return None, "UNMATCHED"
 
-    candidates: set[UUID] = set()
-    if country_name:
-        for c_key in country_keys(country_name):
-            candidates.update(index.by_gender_name_country.get((gender, norm, c_key), ()))
-    if not candidates:
-        candidates.update(index.by_gender_name.get((gender, norm), ()))
+    keys, c_slug, exact_key, req_markers = _competition_keys_for_lookup(
+        cleaned, country_name, gender
+    )
+    c_options = (
+        {c_slug, *(country_slug(k) for k in country_keys(country_name or ""))}
+        - {""}
+        if c_slug
+        else set()
+    )
+    if c_options and exact_key:
+        exact_cands = {
+            cid
+            for ck in c_options
+            for cid in index.by_gender_key_country.get((gender, exact_key, ck), ())
+        }
+        if len(exact_cands) == 1:
+            return next(iter(exact_cands)), "MATCHED"
 
-    if len(candidates) == 1:
-        return next(iter(candidates)), "MATCHED"
-    if len(candidates) > 1:
-        return None, "AMBIGUOUS"
-    return None, "UNMATCHED"
+    candidates: set[UUID] = set()
+    if c_options:
+        for key in keys:
+            for ck in c_options:
+                candidates.update(index.by_gender_key_country.get((gender, key, ck), ()))
+    else:
+        for key in keys:
+            candidates.update(index.by_gender_key.get((gender, key), ()))
+
+    return _narrow_competition_candidates(candidates, req_markers, index)
 
 
 def _classify_team_gender(name: str, observed_genders: set[str]) -> str:
@@ -704,6 +899,68 @@ def _classify_team_gender(name: str, observed_genders: set[str]) -> str:
     if "MEN" in upper or "MALE" in upper:
         return "MEN"
     return "MEN"
+
+
+def _index_team_aliases(
+    alias_rows: list[tuple[UUID, str, str, UUID | None, str, str, str]],
+    *,
+    provider_code: str,
+    roots: dict[UUID, UUID],
+    comp_roots: dict[UUID, UUID],
+    team_genders: dict[UUID, str],
+    root_countries: dict[UUID, set[str]],
+    exact_folded: dict[UUID, set[str]],
+    by_gnc: dict[tuple[str, str, str], set[UUID]],
+    by_gcn: dict[tuple[str, UUID, str], set[UUID]],
+    by_gvc: dict[tuple[str, str, str], set[UUID]],
+) -> None:
+    for tid, alias_name, alias_country, comp_id, _cat, scope, alias_provider in alias_rows:
+        if alias_provider and alias_provider.casefold() != provider_code:
+            continue
+        root_id = roots.get(tid, tid)
+        alias_str = str(alias_name).strip()
+        if root_id not in team_genders or not alias_str:
+            continue
+        g_bucket = team_genders[root_id]
+        if folded_alias := " ".join(fold(alias_str).split()):
+            exact_folded.setdefault(root_id, set()).add(folded_alias)
+        forms = _norm_forms_for_gender(alias_str, g_bucket)  # type: ignore[arg-type]
+        if scope == "COMPETITION" and comp_id is not None:
+            comp_root = comp_roots.get(comp_id, comp_id)
+            for form in forms:
+                by_gcn.setdefault((g_bucket, comp_root, form), set()).add(root_id)
+            continue
+        c_keys = (
+            club_country_keys(str(alias_country))
+            if scope == "COUNTRY" and alias_country
+            else (root_countries.get(root_id, set()) if scope == "GLOBAL" else ())
+        )
+        for c_key in c_keys:
+            for form in forms:
+                by_gnc.setdefault((g_bucket, form, c_key), set()).add(root_id)
+                for variant in _spelling_variants(form):
+                    by_gvc.setdefault((g_bucket, variant, c_key), set()).add(root_id)
+
+
+def _populate_team_name_buckets(
+    root_countries: dict[UUID, set[str]],
+    team_genders: dict[UUID, str],
+    root_primary_names: dict[UUID, set[str]],
+    known_names: dict[UUID, frozenset[str]],
+    by_gnc: dict[tuple[str, str, str], set[UUID]],
+    by_gvc: dict[tuple[str, str, str], set[UUID]],
+) -> None:
+    for root_id, c_keys in root_countries.items():
+        g_bucket = team_genders.get(root_id, "MEN")
+        kn_set = known_names.get(root_id, frozenset())
+        forms = set(root_primary_names.get(root_id, ())) | set(kn_set)
+        if g_bucket == "WOMEN":
+            forms |= {w for kn in kn_set if (w := _normalize_women_club_name(kn))}
+        for form in forms:
+            for c_key in c_keys:
+                by_gnc.setdefault((g_bucket, form, c_key), set()).add(root_id)
+                for variant in _spelling_variants(form):
+                    by_gvc.setdefault((g_bucket, variant, c_key), set()).add(root_id)
 
 
 def _load_gendered_team_index(
@@ -722,6 +979,14 @@ def _load_gendered_team_index(
             (provider_code,),
         ).fetchall()
     ]
+    active_mapping_rows = conn.execute(
+        """
+        SELECT tpm.team_id, p.code
+        FROM football.team_provider_mappings tpm
+        JOIN football.providers p ON p.id = tpm.provider_id
+        WHERE tpm.valid_to IS NULL
+        """
+    ).fetchall()
     club_rows = conn.execute(
         """
         SELECT t.id, pt.name,
@@ -740,107 +1005,544 @@ def _load_gendered_team_index(
         WHERE gender IS NOT NULL AND btrim(gender) <> ''
         """
     ).fetchall()
+    alias_rows = conn.execute(
+        """
+        SELECT team_id, alias_name, COALESCE(country, ''), competition_id,
+               COALESCE(team_category, ''), scope, COALESCE(provider_code, '')
+        FROM football.canonical_team_aliases
+        WHERE active
+          AND (valid_from IS NULL OR valid_from <= CURRENT_DATE)
+          AND (valid_to IS NULL OR valid_to >= CURRENT_DATE)
+        """
+    ).fetchall()
 
-    all_ids = {tid for _, tid in raw_native} | {r[0] for r in club_rows}
+    all_ids = (
+        {tid for _, tid in raw_native}
+        | {r[0] for r in club_rows}
+        | {r[0] for r in active_mapping_rows}
+        | {r[0] for r in alias_rows}
+    )
     roots = resolver.teams(all_ids) if all_ids else {}
+    comp_ids = {r[3] for r in alias_rows if r[3] is not None}
+    comp_roots = resolver.competitions(comp_ids) if comp_ids else {}
 
+    live_synced_roots = {
+        roots.get(tid, tid)
+        for tid, pcode in active_mapping_rows
+        if str(pcode) in _LIVE_SYNC_PROVIDERS
+    }
+    mapped_roots = {roots.get(tid, tid) for tid, _ in active_mapping_rows}
     obs_genders: dict[UUID, set[str]] = {}
     for tid, g in gender_rows:
         obs_genders.setdefault(roots.get(tid, tid), set()).add(str(g))
 
-    by_native = {nid: roots.get(tid, tid) for nid, tid in raw_native}
     root_countries: dict[UUID, set[str]] = {}
     root_primary_names: dict[UUID, set[str]] = {}
+    exact_folded: dict[UUID, set[str]] = {}
+    root_categories: dict[UUID, frozenset[str]] = {}
     team_genders: dict[UUID, str] = {}
 
     for tid, name, country in club_rows:
         root_id = roots.get(tid, tid)
+        cname = str(name).strip()
         for c_key in club_country_keys(str(country)):
             root_countries.setdefault(root_id, set()).add(c_key)
-        if norm := normalize_team_name(str(name)):
-            root_primary_names.setdefault(root_id, set()).add(norm)
-        team_genders[root_id] = _classify_team_gender(
-            str(name), obs_genders.get(root_id, set())
-        )
+        g_bucket = _classify_team_gender(cname, obs_genders.get(root_id, set()))
+        team_genders[root_id] = g_bucket
+        root_categories.setdefault(root_id, team_category(cname))
+        if folded_name := " ".join(fold(cname).split()):
+            exact_folded.setdefault(root_id, set()).add(folded_name)
+        for form in _norm_forms_for_gender(cname, g_bucket):  # type: ignore[arg-type]
+            root_primary_names.setdefault(root_id, set()).add(form)
 
-    unique_roots = set(root_countries)
-    known_names = resolver.team_names(unique_roots) if unique_roots else {}
-    canonical_aliases = resolver.canonical_team_aliases(unique_roots) if unique_roots else {}
-
+    known_names = resolver.team_names(set(root_countries)) if root_countries else {}
     by_gnc: dict[tuple[str, str, str], set[UUID]] = {}
-    for root_id, c_keys in root_countries.items():
-        g_bucket = team_genders.get(root_id, "MEN")
-        forms = (
-            set(root_primary_names.get(root_id, ()))
-            | set(known_names.get(root_id, ()))
-            | set(canonical_aliases.get(root_id, ()))
-        )
-        for form in forms:
-            for c_key in c_keys:
-                by_gnc.setdefault((g_bucket, form, c_key), set()).add(root_id)
+    by_gcn: dict[tuple[str, UUID, str], set[UUID]] = {}
+    by_gvc: dict[tuple[str, str, str], set[UUID]] = {}
+    _populate_team_name_buckets(
+        root_countries, team_genders, root_primary_names, known_names, by_gnc, by_gvc
+    )
+
+    _index_team_aliases(
+        alias_rows,
+        provider_code=provider_code,
+        roots=roots,
+        comp_roots=comp_roots,
+        team_genders=team_genders,
+        root_countries=root_countries,
+        exact_folded=exact_folded,
+        by_gnc=by_gnc,
+        by_gcn=by_gcn,
+        by_gvc=by_gvc,
+    )
 
     return _GenderedTeamIndex(
-        by_native_id=by_native,
+        by_native_id={nid: roots.get(tid, tid) for nid, tid in raw_native},
         team_genders=team_genders,
         by_gender_name_country={k: tuple(sorted(v, key=str)) for k, v in by_gnc.items()},
+        by_gender_comp_name={k: tuple(sorted(v, key=str)) for k, v in by_gcn.items()},
+        by_gender_variant_country={k: tuple(sorted(v, key=str)) for k, v in by_gvc.items()},
+        exact_folded_names={k: frozenset(v) for k, v in exact_folded.items()},
+        team_categories=root_categories,
+        live_synced_roots=frozenset(live_synced_roots),
+        mapped_roots=frozenset(mapped_roots),
     )
+
+
+def _index_competition_row(
+    root_cid: UUID,
+    cname: str,
+    country: str | None,
+    comp_genders: dict[UUID, str],
+    comp_markers_map: dict[UUID, frozenset[str]],
+    by_gkc: dict[tuple[str, str, str], set[UUID]],
+    by_gk: dict[tuple[str, str], set[UUID]],
+) -> None:
+    g_bucket = comp_genders.get(root_cid)
+    if g_bucket is None:
+        is_women = "women" in team_category(cname) or bool(
+            _WOMEN_LEAGUE_KEYWORDS.search(fold(cname))
+        )
+        g_bucket = "WOMEN" if is_women else "MEN"
+        comp_genders[root_cid] = g_bucket
+    comp_markers_map.setdefault(root_cid, competition_markers(cname))
+    c_slug = country_slug(str(country)) if country else ""
+    keys = competition_alias_keys(cname, c_slug) or (cname.casefold(),)
+    if g_bucket == "WOMEN":
+        women_stripped = " ".join(_WOMEN_STRIP_TOKENS.sub(" ", fold(cname)).split())
+        if women_stripped:
+            keys = frozenset(keys) | competition_alias_keys(women_stripped, c_slug)
+    c_slugs = (
+        {c_slug, *(ck for c_key in country_keys(str(country)) if (ck := country_slug(c_key)))}
+        if c_slug
+        else set()
+    )
+    for key in keys:
+        by_gk.setdefault((g_bucket, key), set()).add(root_cid)
+        for ck in c_slugs:
+            by_gkc.setdefault((g_bucket, key, ck), set()).add(root_cid)
 
 
 def _load_gendered_competition_index(
     conn: psycopg.Connection, provider_code: str
 ) -> _GenderedCompetitionIndex:
-    by_native: dict[str, UUID] = {}
-    for nid, cid in conn.execute(
+    resolver = IdentityResolver(conn)
+    raw_native = [
+        (str(nid), cid)
+        for nid, cid in conn.execute(
+            """
+            SELECT cpm.provider_competition_id, cpm.competition_id
+            FROM football.competition_provider_mappings cpm
+            JOIN football.providers p ON p.id = cpm.provider_id
+            WHERE p.code = %s AND cpm.valid_to IS NULL
+            """,
+            (provider_code,),
+        ).fetchall()
+    ]
+    active_comp_mappings = conn.execute(
         """
-        SELECT cpm.provider_competition_id, cpm.competition_id
+        SELECT cpm.competition_id, p.code
         FROM football.competition_provider_mappings cpm
         JOIN football.providers p ON p.id = cpm.provider_id
-        WHERE p.code = %s AND cpm.valid_to IS NULL
-        """,
-        (provider_code,),
-    ).fetchall():
-        by_native[str(nid)] = cid
-
-    comp_genders: dict[UUID, str] = {}
-    for cid, g in conn.execute(
+        WHERE cpm.valid_to IS NULL
+        """
+    ).fetchall()
+    gender_obs_rows = conn.execute(
         """
         SELECT competition_id, gender
         FROM football.competition_observations
         WHERE gender IS NOT NULL AND btrim(gender) <> ''
         """
-    ).fetchall():
-        upper = str(g).strip().upper()
-        if "WOMEN" in upper or "FEMALE" in upper:
-            comp_genders[cid] = "WOMEN"
-        elif cid not in comp_genders:
-            comp_genders[cid] = "MEN"
-
-    by_gnc: dict[tuple[str, str, str], set[UUID]] = {}
-    by_gn: dict[tuple[str, str], set[UUID]] = {}
-    for cid, name, country in conn.execute(
+    ).fetchall()
+    comp_rows = conn.execute(
         """
         SELECT competition_id, name, country
         FROM football.product_competitions
         WHERE name IS NOT NULL AND btrim(name) <> ''
         """
-    ).fetchall():
-        cname = str(name).strip()
-        g_bucket = comp_genders.get(cid)
-        if g_bucket is None:
-            g_bucket = "WOMEN" if "women" in team_category(cname) else "MEN"
-            comp_genders[cid] = g_bucket
-        norm = cname.casefold()
-        by_gn.setdefault((g_bucket, norm), set()).add(cid)
-        if country:
-            for c_key in country_keys(str(country)):
-                by_gnc.setdefault((g_bucket, norm, c_key), set()).add(cid)
+    ).fetchall()
+
+    all_cids = (
+        {cid for _, cid in raw_native}
+        | {r[0] for r in active_comp_mappings}
+        | {r[0] for r in gender_obs_rows}
+        | {r[0] for r in comp_rows}
+    )
+    comp_roots = resolver.competitions(all_cids) if all_cids else {}
+    live_synced_roots = {
+        comp_roots.get(cid, cid)
+        for cid, pcode in active_comp_mappings
+        if str(pcode) in _LIVE_SYNC_PROVIDERS
+    }
+    comp_genders: dict[UUID, str] = {}
+    for cid, g in gender_obs_rows:
+        root_cid = comp_roots.get(cid, cid)
+        upper = str(g).strip().upper()
+        if "WOMEN" in upper or "FEMALE" in upper:
+            comp_genders[root_cid] = "WOMEN"
+        elif root_cid not in comp_genders:
+            comp_genders[root_cid] = "MEN"
+
+    by_gkc: dict[tuple[str, str, str], set[UUID]] = {}
+    by_gk: dict[tuple[str, str], set[UUID]] = {}
+    comp_markers_map: dict[UUID, frozenset[str]] = {}
+    for cid, name, country in comp_rows:
+        _index_competition_row(
+            comp_roots.get(cid, cid),
+            str(name).strip(),
+            country,
+            comp_genders,
+            comp_markers_map,
+            by_gkc,
+            by_gk,
+        )
+
+    aliases = CompetitionAliases.load(conn)
+    for (c_slug_alias, alias_key), owners in aliases.entries.items():
+        for owner, root_cid in owners.items():
+            if owner not in ("", provider_code):
+                continue
+            resolved_root = comp_roots.get(root_cid, root_cid)
+            g_bucket = comp_genders.get(resolved_root, "MEN")
+            by_gk.setdefault((g_bucket, alias_key), set()).add(resolved_root)
+            if c_slug_alias:
+                by_gkc.setdefault((g_bucket, alias_key, c_slug_alias), set()).add(resolved_root)
 
     return _GenderedCompetitionIndex(
-        by_native_id=by_native,
+        by_native_id={nid: comp_roots.get(cid, cid) for nid, cid in raw_native},
         comp_genders=comp_genders,
-        by_gender_name_country={k: tuple(sorted(v, key=str)) for k, v in by_gnc.items()},
-        by_gender_name={k: tuple(sorted(v, key=str)) for k, v in by_gn.items()},
+        by_gender_key_country={k: tuple(sorted(v, key=str)) for k, v in by_gkc.items()},
+        by_gender_key={k: tuple(sorted(v, key=str)) for k, v in by_gk.items()},
+        comp_markers=comp_markers_map,
+        live_synced_roots=frozenset(live_synced_roots),
     )
+
+
+def _reconcile_club_table(
+    conn: psycopg.Connection,
+    *,
+    table: str,
+    gender: OptaGender,
+    team_idx: _GenderedTeamIndex,
+    comp_idx: _GenderedCompetitionIndex,
+    provider_id: UUID | None,
+    write_provider_mappings: bool,
+    source_snapshot_id: UUID | None,
+    batch_size: int,
+) -> dict[str, int]:
+    rows = conn.execute(
+        f"""
+        SELECT id, contestant_id, opta_id, club_name, short_name, full_club_name, club_code,
+               country_id, country_name, confederation_id, confederation_name,
+               league_id, league_name, global_rank, current_rating,
+               canonical_team_id, canonical_competition_id, mapping_status
+        FROM {table}
+        ORDER BY global_rank ASC, id ASC
+        """
+    ).fetchall()
+    stats = {
+        "total": len(rows),
+        "matched": 0,
+        "unmatched": 0,
+        "ambiguous": 0,
+        "newly_matched": 0,
+        "rows_updated": 0,
+        "mappings_created": 0,
+        "mappings_reused": 0,
+    }
+    updates: list[tuple[UUID | None, UUID | None, str, UUID]] = []
+    team_bindings: dict[str, UUID] = {}
+
+    for r in rows:
+        club = OptaClubRating(
+            contestant_id=r[1],
+            opta_id=r[2],
+            club_name=r[3],
+            short_name=r[4],
+            full_club_name=r[5],
+            club_code=r[6],
+            gender=gender,
+            country_id=r[7],
+            country_name=r[8],
+            confederation_id=r[9],
+            confederation_name=r[10],
+            league_id=r[11],
+            league_name=r[12],
+            global_rank=r[13],
+            confederation_rank=None,
+            league_global_rank=None,
+            league_confederation_rank=None,
+            current_rating=r[14],
+            highest_season_rating=None,
+            lowest_season_rating=None,
+            season_average_rating=None,
+            last_week_rating=None,
+            last_week_global_rank=None,
+            last_week_confederation_rank=None,
+            rank_7d_delta=None,
+            rating_7d_delta=None,
+            tournaments=(),
+            source_url=None,
+        )
+        comp_id, _ = _resolve_competition_by_name(
+            club.league_id, club.league_name or "", club.country_name, gender, comp_idx
+        )
+        team_id, new_status = resolve_opta_club_identity(
+            club, team_idx, competition_id=comp_id
+        )
+        stats[new_status.lower()] += 1
+        if new_status == "MATCHED" and r[17] != "MATCHED":
+            stats["newly_matched"] += 1
+        if team_id != r[15] or comp_id != r[16] or new_status != r[17]:
+            updates.append((team_id, comp_id, new_status, r[0]))
+        if new_status == "MATCHED" and team_id is not None:
+            team_bindings.setdefault(club.contestant_id, team_id)
+
+    with conn.transaction():
+        for i in range(0, len(updates), batch_size):
+            with conn.cursor() as cur:
+                cur.executemany(
+                    f"""
+                    UPDATE {table}
+                    SET canonical_team_id = %s,
+                        canonical_competition_id = %s,
+                        mapping_status = %s
+                    WHERE id = %s
+                    """,
+                    updates[i : i + batch_size],
+                )
+        stats["rows_updated"] = len(updates)
+        if (
+            write_provider_mappings
+            and source_snapshot_id is not None
+            and provider_id is not None
+            and team_bindings
+        ):
+            created, reused = _upsert_opta_team_provider_mappings(
+                conn,
+                provider_id=provider_id,
+                source_snapshot_id=source_snapshot_id,
+                bindings=team_bindings,
+            )
+            stats["mappings_created"] = created
+            stats["mappings_reused"] = reused
+    return stats
+
+
+def _reconcile_league_table(
+    conn: psycopg.Connection,
+    *,
+    table: str,
+    gender: OptaGender,
+    comp_idx: _GenderedCompetitionIndex,
+    provider_id: UUID | None,
+    write_provider_mappings: bool,
+    source_snapshot_id: UUID | None,
+    batch_size: int,
+) -> dict[str, int]:
+    rows = conn.execute(
+        f"""
+        SELECT id, league_id, league_name, country_name,
+               canonical_competition_id, mapping_status
+        FROM {table}
+        ORDER BY global_rank ASC NULLS LAST, id ASC
+        """
+    ).fetchall()
+    stats = {
+        "total": len(rows),
+        "matched": 0,
+        "unmatched": 0,
+        "ambiguous": 0,
+        "newly_matched": 0,
+        "rows_updated": 0,
+        "mappings_created": 0,
+        "mappings_reused": 0,
+    }
+    updates: list[tuple[UUID | None, str, UUID]] = []
+    comp_bindings: dict[str, UUID] = {}
+
+    for row_id, lid, lname, cname, prev_comp, prev_status in rows:
+        comp_id, new_status = _resolve_competition_by_name(lid, lname, cname, gender, comp_idx)
+        stats[new_status.lower()] += 1
+        if new_status == "MATCHED" and prev_status != "MATCHED":
+            stats["newly_matched"] += 1
+        if comp_id != prev_comp or new_status != prev_status:
+            updates.append((comp_id, new_status, row_id))
+        if new_status == "MATCHED" and comp_id is not None:
+            comp_bindings.setdefault(str(lid), comp_id)
+
+    with conn.transaction():
+        for i in range(0, len(updates), batch_size):
+            with conn.cursor() as cur:
+                cur.executemany(
+                    f"""
+                    UPDATE {table}
+                    SET canonical_competition_id = %s,
+                        mapping_status = %s
+                    WHERE id = %s
+                    """,
+                    updates[i : i + batch_size],
+                )
+        stats["rows_updated"] = len(updates)
+        if (
+            write_provider_mappings
+            and source_snapshot_id is not None
+            and provider_id is not None
+            and comp_bindings
+        ):
+            created, reused = _upsert_opta_competition_provider_mappings(
+                conn,
+                provider_id=provider_id,
+                source_snapshot_id=source_snapshot_id,
+                bindings=comp_bindings,
+            )
+            stats["mappings_created"] = created
+            stats["mappings_reused"] = reused
+    return stats
+
+
+def reconcile_opta_identities(
+    conn: psycopg.Connection,
+    *,
+    write_provider_mappings: bool = False,
+    source_snapshot_id: UUID | None = None,
+    batch_size: int = 500,
+) -> dict[str, object]:
+    """Idempotently re-resolve all 4 Opta tables and optionally persist provider mappings."""
+    team_idx = _load_gendered_team_index(conn, OPTA_PROVIDER_CODE)
+    comp_idx = _load_gendered_competition_index(conn, OPTA_PROVIDER_CODE)
+    provider_row = conn.execute(
+        "SELECT id FROM football.providers WHERE code = %s", (OPTA_PROVIDER_CODE,)
+    ).fetchone()
+    provider_id: UUID | None = provider_row[0] if provider_row else None
+
+    datasets_audit: dict[str, dict[str, int]] = {
+        label: _reconcile_club_table(
+            conn,
+            table=table,
+            gender=gender,  # type: ignore[arg-type]
+            team_idx=team_idx,
+            comp_idx=comp_idx,
+            provider_id=provider_id,
+            write_provider_mappings=write_provider_mappings,
+            source_snapshot_id=source_snapshot_id,
+            batch_size=batch_size,
+        )
+        for label, table, gender in (
+            ("men_clubs", "football.opta_men_club_rankings", "MEN"),
+            ("women_clubs", "football.opta_women_club_rankings", "WOMEN"),
+        )
+    }
+    for label, table, gender in (
+        ("men_leagues", "football.opta_men_league_rankings", "MEN"),
+        ("women_leagues", "football.opta_women_league_rankings", "WOMEN"),
+    ):
+        datasets_audit[label] = _reconcile_league_table(
+            conn,
+            table=table,
+            gender=gender,  # type: ignore[arg-type]
+            comp_idx=comp_idx,
+            provider_id=provider_id,
+            write_provider_mappings=write_provider_mappings,
+            source_snapshot_id=source_snapshot_id,
+            batch_size=batch_size,
+        )
+
+    return {"provider_code": OPTA_PROVIDER_CODE, "datasets": datasets_audit}
+
+
+def _upsert_opta_team_provider_mappings(
+    conn: psycopg.Connection,
+    *,
+    provider_id: UUID,
+    source_snapshot_id: UUID,
+    bindings: dict[str, UUID],
+) -> tuple[int, int]:
+    existing = {
+        str(r[0]): r[1]
+        for r in conn.execute(
+            """
+            SELECT provider_team_id, team_id
+            FROM football.team_provider_mappings
+            WHERE provider_id = %s AND valid_to IS NULL
+            """,
+            (provider_id,),
+        ).fetchall()
+    }
+    created = 0
+    reused = 0
+    to_insert: list[tuple[UUID, UUID, str, UUID]] = []
+    for native_id, team_id in bindings.items():
+        if native_id in existing:
+            reused += 1
+            continue
+        to_insert.append((team_id, provider_id, native_id, source_snapshot_id))
+    if to_insert:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO football.team_provider_mappings (
+                    team_id, provider_id, provider_team_id,
+                    first_seen_at, last_seen_at,
+                    mapping_method, mapping_confidence, source_snapshot_id
+                ) VALUES (
+                    %s, %s, %s,
+                    clock_timestamp(), clock_timestamp(),
+                    'deterministic', 0.95, %s
+                )
+                ON CONFLICT DO NOTHING
+                """,
+                to_insert,
+            )
+        created = len(to_insert)
+    return created, reused
+
+
+def _upsert_opta_competition_provider_mappings(
+    conn: psycopg.Connection,
+    *,
+    provider_id: UUID,
+    source_snapshot_id: UUID,
+    bindings: dict[str, UUID],
+) -> tuple[int, int]:
+    existing = {
+        str(r[0]): r[1]
+        for r in conn.execute(
+            """
+            SELECT provider_competition_id, competition_id
+            FROM football.competition_provider_mappings
+            WHERE provider_id = %s AND valid_to IS NULL
+            """,
+            (provider_id,),
+        ).fetchall()
+    }
+    created = 0
+    reused = 0
+    to_insert: list[tuple[UUID, UUID, str, UUID]] = []
+    for native_id, comp_id in bindings.items():
+        if native_id in existing:
+            reused += 1
+            continue
+        to_insert.append((comp_id, provider_id, native_id, source_snapshot_id))
+    if to_insert:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO football.competition_provider_mappings (
+                    competition_id, provider_id, provider_competition_id,
+                    provider_competition_scope, first_seen_at, last_seen_at,
+                    mapping_method, mapping_confidence, source_snapshot_id
+                ) VALUES (
+                    %s, %s, %s,
+                    '', clock_timestamp(), clock_timestamp(),
+                    'deterministic', 0.95, %s
+                )
+                ON CONFLICT DO NOTHING
+                """,
+                to_insert,
+            )
+        created = len(to_insert)
+    return created, reused
 
 
 def build_opta_coverage_report(conn: psycopg.Connection) -> dict[str, object]:
@@ -1226,14 +1928,14 @@ def _insert_opta_sync_run(
             retrieved_count, parsed_count, accepted_count, rejected_count,
             imported_count, updated_count, unchanged_count,
             matched_count, unmatched_count, ambiguous_count, missing_count,
-            rating_source, raw_payload_sha256, finished_at
+            rating_source, raw_payload_sha256, rejection_diagnostics, finished_at
         ) VALUES (
             %s, %s, %s, %s, %s,
             %s, %s, %s, %s,
             %s, %s, %s, %s,
             %s, %s, %s,
             %s, %s, %s, %s,
-            %s, %s, clock_timestamp()
+            %s, %s, %s::jsonb, clock_timestamp()
         )
         """,
         (
@@ -1259,6 +1961,7 @@ def _insert_opta_sync_run(
             result.missing_count,
             result.rating_source,
             result.raw_payload_sha256,
+            json.dumps(list(result.rejection_diagnostics)),
         ),
     )
 

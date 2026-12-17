@@ -334,7 +334,7 @@ func queryOptaClubRankings(ctx context.Context, pool *pgxpool.Pool, filter clubS
 
 	rows, err := pool.Query(ctx, `
 		SELECT provider_code, gender, observed_date, source_published_date, source_updated_at,
-		       contestant_id, club_name, club_code, coalesce(league_name, ''), coalesce(country_name, ''),
+		       contestant_id, coalesce(club_name, ''), club_code, coalesce(league_name, ''), coalesce(country_name, ''),
 		       confederation_name, canonical_team_id::text, canonical_competition_id::text,
 		       mapping_status, current_rating, global_rank, rank_7d_delta, rating_7d_delta
 		FROM `+table+`

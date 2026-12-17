@@ -25,9 +25,12 @@ from football.forecasting.pitchapi_v3 import (
     TransferableParametersV1,
 )
 from football.product.opta_power_rankings_sync import (
+    _GenderedCompetitionIndex,
     _GenderedTeamIndex,
+    _resolve_competition_by_name,
     build_opta_coverage_report,
     compare_opta_and_statsultra,
+    reconcile_opta_identities,
     resolve_opta_club_identity,
     sync_opta_power_rankings,
 )
@@ -530,3 +533,169 @@ def _run_opta_db_sync_assertions(conn: psycopg.Connection) -> None:
     assert cov["provider_code"] == OPTA_PROVIDER_CODE
     assert len(cov["latest_sync_by_scope"]) == 4
     assert isinstance(compare_opta_and_statsultra(conn), list)
+
+    rec1 = reconcile_opta_identities(conn)
+    rec2 = reconcile_opta_identities(conn)
+    assert all(st["rows_updated"] == 0 for st in rec2["datasets"].values())
+    assert set(rec1["datasets"].keys()) == {
+        "men_clubs",
+        "women_clubs",
+        "men_leagues",
+        "women_leagues",
+    }
+
+
+def test_parse_club_recovers_missing_name_and_captures_rejection_diagnostics() -> None:
+    payload = {
+        "source_published_date": "2026-12-17",
+        "clubs": [
+            {
+                "contestantId": "valid-unnamed-1",
+                "optaId": 13671,
+                "rank": 1013,
+                "currentRating": 74.08,
+                "country": "Romania",
+                "league": "Romania Liga I",
+            },
+            {
+                "contestantId": "bad-rating-row",
+                "contestantName": "Bad Rating FC",
+                "rank": 1014,
+                "currentRating": 150.0,
+            },
+            {
+                "contestantName": "Missing Id FC",
+                "rank": 1015,
+                "currentRating": 50.0,
+            },
+        ],
+    }
+    snap = parse_opta_club_rankings(payload, gender="MEN")
+    assert snap.accepted_count == 1
+    assert snap.rejected_count == 2
+    assert snap.clubs[0].contestant_id == "valid-unnamed-1"
+    assert snap.clubs[0].club_name is None
+    assert len(snap.rejections) == 2
+    assert snap.rejections[0].reason_code == "RATING_OUT_OF_RANGE"
+    assert snap.rejections[0].contestant_id == "bad-rating-row"
+    assert snap.rejections[1].reason_code == "MISSING_REQUIRED_FIELD"
+
+
+def test_gendered_resolution_uses_scoped_aliases_women_tokens_and_disambiguation() -> None:
+    live_arsenal = uuid4()
+    orphan_arsenal = uuid4()
+    comp_id = uuid4()
+    comp_team = uuid4()
+    women_lyon = uuid4()
+
+    idx = _GenderedTeamIndex(
+        by_native_id={},
+        team_genders={
+            live_arsenal: "MEN",
+            orphan_arsenal: "MEN",
+            comp_team: "MEN",
+            women_lyon: "WOMEN",
+        },
+        by_gender_name_country={
+            ("MEN", "arsenal", "england"): (live_arsenal, orphan_arsenal),
+            ("WOMEN", "lyon", "france"): (women_lyon,),
+        },
+        by_gender_comp_name={
+            ("MEN", comp_id, "special"): (comp_team,),
+        },
+        by_gender_variant_country={},
+        exact_folded_names={
+            live_arsenal: frozenset({"arsenal"}),
+            orphan_arsenal: frozenset({"arsenal"}),
+            women_lyon: frozenset({"lyon w"}),
+        },
+        team_categories={
+            live_arsenal: frozenset(),
+            orphan_arsenal: frozenset(),
+            comp_team: frozenset(),
+            women_lyon: frozenset({"women"}),
+        },
+        live_synced_roots=frozenset({live_arsenal}),
+        mapped_roots=frozenset({live_arsenal}),
+    )
+
+    def _club(name: str | None, *, gender: str = "MEN", country: str = "England") -> OptaClubRating:
+        return OptaClubRating(
+            contestant_id="c1",
+            opta_id=1,
+            club_name=name,
+            short_name=None,
+            full_club_name=None,
+            club_code=None,
+            gender=gender,  # type: ignore[arg-type]
+            country_id=None,
+            country_name=country,
+            confederation_id=None,
+            confederation_name=None,
+            league_id=None,
+            league_name=None,
+            global_rank=1,
+            confederation_rank=None,
+            league_global_rank=None,
+            league_confederation_rank=None,
+            current_rating=90.0,
+            highest_season_rating=None,
+            lowest_season_rating=None,
+            season_average_rating=None,
+            last_week_rating=None,
+            last_week_global_rank=None,
+            last_week_confederation_rank=None,
+            rank_7d_delta=None,
+            rating_7d_delta=None,
+            tournaments=(),
+            source_url=None,
+        )
+
+    # Prefers live-synced root over orphan duplicate
+    tid, st = resolve_opta_club_identity(_club("Arsenal"), idx)
+    assert (tid, st) == (live_arsenal, "MATCHED")
+
+    # Competition-scoped alias resolves when country name lookup alone wouldn't
+    tid_c, st_c = resolve_opta_club_identity(_club("Special FC"), idx, competition_id=comp_id)
+    assert (tid_c, st_c) == (comp_team, "MATCHED")
+
+    # Women's cohort strips WFC/W without crossing into MEN
+    tid_w, st_w = resolve_opta_club_identity(
+        _club("Lyon WFC", gender="WOMEN", country="France"), idx
+    )
+    assert (tid_w, st_w) == (women_lyon, "MATCHED")
+    tid_cross, st_cross = resolve_opta_club_identity(
+        _club("Lyon", gender="MEN", country="France"), idx
+    )
+    assert (tid_cross, st_cross) == (None, "UNMATCHED")
+
+
+def test_competition_resolution_respects_country_demonym_and_gender() -> None:
+    la_liga = uuid4()
+    wsl_2 = uuid4()
+    comp_idx = _GenderedCompetitionIndex(
+        by_native_id={},
+        comp_genders={la_liga: "MEN", wsl_2: "WOMEN"},
+        by_gender_key_country={
+            ("MEN", "la liga", "spain"): (la_liga,),
+            ("WOMEN", "wsl 2", "england"): (wsl_2,),
+        },
+        by_gender_key={
+            ("MEN", "la liga"): (la_liga,),
+            ("WOMEN", "wsl 2"): (wsl_2,),
+        },
+        comp_markers={la_liga: frozenset(), wsl_2: frozenset()},
+        live_synced_roots=frozenset({la_liga, wsl_2}),
+    )
+    assert _resolve_competition_by_name(None, "Spanish La Liga", "Spain", "MEN", comp_idx) == (
+        la_liga,
+        "MATCHED",
+    )
+    assert _resolve_competition_by_name(None, "English WSL 2", "England", "WOMEN", comp_idx) == (
+        wsl_2,
+        "MATCHED",
+    )
+    assert _resolve_competition_by_name(None, "English WSL 2", "England", "MEN", comp_idx) == (
+        None,
+        "UNMATCHED",
+    )

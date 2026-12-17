@@ -128,10 +128,32 @@ class OptaPowerRankingsConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class OptaRejectionDiagnostic:
+    index: int
+    contestant_id: str | None
+    opta_id: int | None
+    league_id: str | None
+    reason_code: str
+    reason_detail: str
+    raw_summary: dict[str, object]
+
+    def to_json_dict(self) -> dict[str, object]:
+        return {
+            "index": self.index,
+            "contestant_id": self.contestant_id,
+            "opta_id": self.opta_id,
+            "league_id": self.league_id,
+            "reason_code": self.reason_code,
+            "reason_detail": self.reason_detail,
+            "raw_summary": self.raw_summary,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class OptaClubRating:
     contestant_id: str
     opta_id: int | None
-    club_name: str
+    club_name: str | None
     short_name: str | None
     full_club_name: str | None
     club_code: str | None
@@ -173,6 +195,7 @@ class OptaClubSnapshot:
     expected_club_count: int | None
     raw_payload_sha256: str
     clubs: tuple[OptaClubRating, ...]
+    rejections: tuple[OptaRejectionDiagnostic, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +239,7 @@ class OptaLeagueSnapshot:
     rating_source: OptaRatingSource
     raw_payload_sha256: str
     leagues: tuple[OptaLeagueRating, ...]
+    rejections: tuple[OptaRejectionDiagnostic, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,19 +420,29 @@ def parse_opta_club_rankings(
 
     seen_ids: set[str] = set()
     clubs: list[OptaClubRating] = []
-    rejected_count = 0
+    rejections: list[OptaRejectionDiagnostic] = []
 
-    for item in raw_clubs:
+    for idx, item in enumerate(raw_clubs):
         if not isinstance(item, Mapping):
-            rejected_count += 1
+            rejections.append(
+                OptaRejectionDiagnostic(
+                    index=idx,
+                    contestant_id=None,
+                    opta_id=None,
+                    league_id=None,
+                    reason_code="NON_MAPPING_ROW",
+                    reason_detail=f"Expected mapping row, got {type(item).__name__}",
+                    raw_summary={"type": type(item).__name__},
+                )
+            )
             continue
         try:
             row_gender = _clean_opt(item.get("gender"))
             if row_gender is not None and row_gender.upper() != gender:
                 raise OptaParseError(f"Mismatched gender {row_gender!r}")
             club = _parse_club_row(item, gender=gender, source_url=source_url)
-        except OptaParseError:
-            rejected_count += 1
+        except OptaParseError as err:
+            rejections.append(_build_rejection_diagnostic(idx, item, err))
             continue
 
         if club.contestant_id in seen_ids:
@@ -418,6 +452,7 @@ def parse_opta_club_rankings(
         seen_ids.add(club.contestant_id)
         clubs.append(club)
 
+    rejected_count = len(rejections)
     accepted_count = len(clubs)
     if accepted_count == 0:
         raise OptaIncompleteSnapshotError(
@@ -445,6 +480,7 @@ def parse_opta_club_rankings(
         expected_club_count=expected_count,
         raw_payload_sha256=payload_sha,
         clubs=tuple(clubs),
+        rejections=tuple(rejections),
     )
 
 
@@ -472,19 +508,29 @@ def parse_opta_league_rankings(
 
     seen_ids: set[str] = set()
     leagues: list[OptaLeagueRating] = []
-    rejected_count = 0
+    rejections: list[OptaRejectionDiagnostic] = []
 
-    for item in raw_leagues:
+    for idx, item in enumerate(raw_leagues):
         if not isinstance(item, Mapping):
-            rejected_count += 1
+            rejections.append(
+                OptaRejectionDiagnostic(
+                    index=idx,
+                    contestant_id=None,
+                    opta_id=None,
+                    league_id=None,
+                    reason_code="NON_MAPPING_ROW",
+                    reason_detail=f"Expected mapping row, got {type(item).__name__}",
+                    raw_summary={"type": type(item).__name__},
+                )
+            )
             continue
         try:
             row_gender = _clean_opt(item.get("gender"))
             if row_gender is not None and row_gender.upper() != gender:
                 raise OptaParseError(f"Mismatched gender {row_gender!r}")
             league = _parse_league_row(item, gender=gender, source_url=source_url)
-        except OptaParseError:
-            rejected_count += 1
+        except OptaParseError as err:
+            rejections.append(_build_rejection_diagnostic(idx, item, err))
             continue
 
         if league.league_id in seen_ids:
@@ -494,6 +540,7 @@ def parse_opta_league_rankings(
         seen_ids.add(league.league_id)
         leagues.append(league)
 
+    rejected_count = len(rejections)
     accepted_count = len(leagues)
     if accepted_count == 0:
         raise OptaIncompleteSnapshotError(
@@ -522,6 +569,7 @@ def parse_opta_league_rankings(
         rating_source="source_reported",
         raw_payload_sha256=payload_sha,
         leagues=tuple(leagues),
+        rejections=tuple(rejections),
     )
 
 
@@ -679,9 +727,12 @@ def _parse_club_row(
         item.get("contestantId") or item.get("opta_team_id") or item.get("id"),
         "contestantId",
     )
-    club_name = _require_str(
-        item.get("contestantName") or item.get("club_name") or item.get("name"),
-        "contestantName",
+    club_name = _clean_opt(
+        item.get("contestantName")
+        or item.get("contestantClubName")
+        or item.get("contestantShortName")
+        or item.get("club_name")
+        or item.get("name")
     )
     raw_rating = item.get("currentRating")
     if raw_rating is None:
@@ -927,6 +978,69 @@ def _parse_iso_date(value: object) -> date | None:
         return date.fromisoformat(text[:10])
     except ValueError:
         return None
+
+
+def _build_rejection_diagnostic(
+    index: int, item: Mapping[str, object], err: OptaParseError
+) -> OptaRejectionDiagnostic:
+    detail = str(err)
+    reason_code = "VALIDATION_ERROR"
+    if "Mismatched gender" in detail:
+        reason_code = "GENDER_MISMATCH"
+    elif "Missing required Opta field" in detail:
+        reason_code = "MISSING_REQUIRED_FIELD"
+    elif (
+        "Missing required numeric" in detail
+        or "Invalid numeric" in detail
+        or "Non-finite" in detail
+    ):
+        reason_code = "INVALID_RATING"
+    elif "below minimum" in detail or "above maximum" in detail:
+        reason_code = "RATING_OUT_OF_RANGE"
+    elif (
+        "Missing required integer" in detail
+        or "Invalid integer" in detail
+        or "must be positive" in detail
+    ):
+        reason_code = "INVALID_RANK_OR_INT"
+
+    opta_id: int | None = None
+    try:
+        opta_id = _parse_optional_int(item.get("optaId"))
+    except OptaParseError:
+        opta_id = None
+
+    summary: dict[str, object] = {}
+    for key in (
+        "contestantId",
+        "optaId",
+        "contestantName",
+        "leagueId",
+        "league",
+        "leagueName",
+        "country",
+        "countryName",
+        "rank",
+        "currentGlobalRank",
+        "currentRating",
+        "seasonAverageRating",
+    ):
+        if key in item and item[key] is not None:
+            summary[key] = item[key]
+
+    return OptaRejectionDiagnostic(
+        index=index,
+        contestant_id=_clean_opt(
+            item.get("contestantId") or item.get("opta_team_id") or item.get("id")
+        ),
+        opta_id=opta_id,
+        league_id=_clean_opt(
+            item.get("leagueId") or item.get("opta_competition_id") or item.get("id")
+        ),
+        reason_code=reason_code,
+        reason_detail=detail,
+        raw_summary=summary,
+    )
 
 
 def _canonical_sha256(obj: object) -> str:

@@ -312,6 +312,60 @@ CURATED_COMPETITION_ALIASES: tuple[CuratedCompetition, ...] = (
         },
         _WIKI + "EFL_Cup",
     ),
+    CuratedCompetition(
+        "Switzerland",
+        ("Super League",),
+        {"SPONSOR_NAME": ("Brack Super League", "Credit Suisse Super League")},
+        _WIKI + "Swiss_Super_League",
+    ),
+    CuratedCompetition(
+        "Switzerland",
+        ("Challenge League",),
+        {"SPONSOR_NAME": ("dieci Challenge League",)},
+        _WIKI + "Swiss_Challenge_League",
+    ),
+    CuratedCompetition(
+        "Uruguay",
+        ("Primera División", "Liga AUF Uruguaya"),
+        {"RENAME": ("Liga AUF", "Liga AUF Uruguaya")},
+        _WIKI + "Uruguayan_Primera_Divisi%C3%B3n",
+    ),
+    CuratedCompetition(
+        "England",
+        ("Women's Championship", "WSL 2"),
+        {"RENAME": ("WSL 2", "Women's Super League 2", "English WSL 2")},
+        _WIKI + "Women%27s_Championship_(England)",
+    ),
+    CuratedCompetition(
+        "Germany",
+        ("2. Bundesliga",),
+        {"PROVIDER_LABEL": ("Bundesliga Zwei", "German Bundesliga Zwei")},
+        _WIKI + "2._Bundesliga",
+    ),
+    CuratedCompetition(
+        "Germany",
+        ("3. Liga",),
+        {"PROVIDER_LABEL": ("3rd Liga", "German 3rd Liga")},
+        _WIKI + "3._Liga",
+    ),
+    CuratedCompetition(
+        "Mexico",
+        ("Liga MX",),
+        {"PROVIDER_LABEL": ("Mexican Primera",)},
+        _WIKI + "Liga_MX",
+    ),
+    CuratedCompetition(
+        "England",
+        ("Championship",),
+        {"PROVIDER_LABEL": ("English Football League - Championship",)},
+        _WIKI + "EFL_Championship",
+    ),
+    CuratedCompetition(
+        "England",
+        ("League One",),
+        {"PROVIDER_LABEL": ("English Football League - League One",)},
+        _WIKI + "EFL_League_One",
+    ),
 )
 
 
