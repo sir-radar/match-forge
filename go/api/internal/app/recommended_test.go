@@ -164,11 +164,11 @@ func TestRecommendedInheritsThresholdAndSelectsTopTwoHighestOdds(t *testing.T) {
 	if len(sels) != 2 {
 		t.Fatalf("expected max 2 selections, got %d", len(sels))
 	}
-	if sels[0].MarketID != "RESULT_1X2" || sels[0].DecimalOdds != 2.20 {
-		t.Fatalf("expected rank 1 RESULT_1X2 @ 2.20, got %s @ %.2f", sels[0].MarketID, sels[0].DecimalOdds)
+	if sels[0].MarketID != "TOTAL_GOALS_1_5" || sels[0].ProbabilityPct != 93.0 {
+		t.Fatalf("expected rank 1 TOTAL_GOALS_1_5 @ 93.0%%, got %s @ %.1f%%", sels[0].MarketID, sels[0].ProbabilityPct)
 	}
-	if sels[1].MarketID != "BTTS" || sels[1].DecimalOdds != 1.95 {
-		t.Fatalf("expected rank 2 BTTS @ 1.95, got %s @ %.2f", sels[1].MarketID, sels[1].DecimalOdds)
+	if sels[1].MarketID != "DOUBLE_CHANCE" || sels[1].ProbabilityPct != 93.0 {
+		t.Fatalf("expected rank 2 DOUBLE_CHANCE @ 93.0%%, got %s @ %.1f%%", sels[1].MarketID, sels[1].ProbabilityPct)
 	}
 	if sels[0].RankPosition != 1 || sels[0].EligibleMarketCount != count80 {
 		t.Fatalf("unexpected rank metadata: %+v", sels[0])
@@ -177,18 +177,18 @@ func TestRecommendedInheritsThresholdAndSelectsTopTwoHighestOdds(t *testing.T) {
 		t.Fatalf("expected explanation reasons and comparison note, got %+v", sels[0])
 	}
 
-	// Now raise threshold to 86% -> RESULT_1X2 (82%) and BTTS (85%) drop out; Over 2.5 (87%, 1.85) becomes #1!
-	policy86 := ThresholdPolicy{GlobalDefaultPct: 86.0, PolicyVersion: 2}
-	entries86, count86 := EvaluateHighProbabilityMarkets(forecasts, policy86, catalogue)
-	input86 := input80
-	input86.GlobalDefaultThresholdPct = 86.0
-	input86.PolicyVersion = 2
-	input86.Fixtures[0].QualifyingCount = count86
-	input86.Fixtures[0].Markets = entries86
+	// Now raise threshold to 91% -> only O1.5 (93%) and Home or Draw (93%) qualify!
+	policy91 := ThresholdPolicy{GlobalDefaultPct: 91.0, PolicyVersion: 2}
+	entries91, count91 := EvaluateHighProbabilityMarkets(forecasts, policy91, catalogue)
+	input91 := input80
+	input91.GlobalDefaultThresholdPct = 91.0
+	input91.PolicyVersion = 2
+	input91.Fixtures[0].QualifyingCount = count91
+	input91.Fixtures[0].Markets = entries91
 
-	resp86 := BuildRecommendedDay(input86, snap, nil, now, 6*time.Hour)
-	if resp86.Fixtures[0].Selections[0].MarketID != "TOTAL_GOALS_2_5" || resp86.Fixtures[0].Selections[0].DecimalOdds != 1.85 {
-		t.Fatalf("expected threshold change to promote TOTAL_GOALS_2_5 @ 1.85, got %+v", resp86.Fixtures[0].Selections[0])
+	resp91 := BuildRecommendedDay(input91, snap, nil, now, 6*time.Hour)
+	if len(resp91.Fixtures[0].Selections) != 2 || resp91.Fixtures[0].Selections[0].MarketID != "TOTAL_GOALS_1_5" {
+		t.Fatalf("expected threshold change to keep 93%% selections, got %+v", resp91.Fixtures[0].Selections)
 	}
 }
 
@@ -264,10 +264,10 @@ func TestRecommendedCorrelationSafeguardAndSingleSelection(t *testing.T) {
 	if len(resp.Fixtures) != 2 {
 		t.Fatalf("expected 2 fixtures, got %d", len(resp.Fixtures))
 	}
-	// f-corr has Over 2.5 (1.90) #1; Over 1.5 (1.60) shares TOTAL_OVER correlation group, and BTTS (1.55) is >= 1.60*0.85 (1.36) -> BTTS chosen as #2!
+	// f-corr has Over 1.5 (92%) #1; Over 2.5 (84%) shares TOTAL_OVER correlation group, and BTTS (81% >= 84%-5%) is chosen as #2!
 	corrSels := resp.Fixtures[0].Selections
-	if len(corrSels) != 2 || corrSels[0].MarketID != "TOTAL_GOALS_2_5" || corrSels[1].MarketID != "BTTS" {
-		t.Fatalf("expected correlation safeguard to pick BTTS as #2, got %+v", corrSels)
+	if len(corrSels) != 2 || corrSels[0].MarketID != "TOTAL_GOALS_1_5" || corrSels[1].MarketID != "BTTS" {
+		t.Fatalf("expected correlation safeguard to pick Over 1.5 #1 and BTTS #2, got %+v", corrSels)
 	}
 	// f-one has only 1 eligible selection -> must return 1, never fabricate a 2nd.
 	if len(resp.Fixtures[1].Selections) != 1 {
