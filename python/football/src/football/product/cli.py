@@ -880,6 +880,10 @@ def build_parser() -> argparse.ArgumentParser:
     club_strength = commands.add_parser("club-strength-sync")
     club_strength.add_argument("--provider", choices=("statsultra",), default="statsultra")
     club_strength.add_argument("--from-html-file", type=Path)
+    club_strength_eval = commands.add_parser("club-strength-evaluate")
+    club_strength_eval.add_argument("--provider", choices=("statsultra",), default="statsultra")
+    club_strength_eval.add_argument("--season-start", default="2026-07-01T00:00:00+00:00")
+    club_strength_eval.add_argument("--min-eval-matches", type=int, default=100)
     add_provider_control_arguments(commands)
     return parser
 
@@ -901,6 +905,7 @@ def main(argv: list[str] | None = None) -> int:
         "external-match-audit",
         "external-contextual-backfill",
         "club-strength-sync",
+        "club-strength-evaluate",
     }:
         return {
             "external-predictions": _run_external_predictions,
@@ -910,6 +915,7 @@ def main(argv: list[str] | None = None) -> int:
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
             "club-strength-sync": _run_club_strength_sync,
+            "club-strength-evaluate": _run_club_strength_evaluate,
         }[args.command](args)
     if args.command in {
         "refresh-competition-geography",
@@ -4393,6 +4399,25 @@ def _run_club_strength_sync(args: argparse.Namespace) -> int:
         result = sync_statsultra_club_strength(conn, html=html)
     print(json.dumps(asdict(result), default=str))
     return 0 if result.status == "SUCCEEDED" else 1
+
+
+def _run_club_strength_evaluate(args: argparse.Namespace) -> int:
+    from football.forecasting.club_strength_evaluation import (
+        evaluate_current_season_club_strength,
+    )
+    from football.product.domain import MODEL_ARTIFACT_PATH
+
+    season_start = datetime.fromisoformat(args.season_start)
+    with psycopg.connect(args.database_url) as conn:
+        report = evaluate_current_season_club_strength(
+            conn,
+            season_start=season_start,
+            artifact_path=MODEL_ARTIFACT_PATH,
+            provider_code=args.provider,
+            min_eval_matches=args.min_eval_matches,
+        )
+    print(json.dumps(report, default=str))
+    return 0
 
 
 if __name__ == "__main__":

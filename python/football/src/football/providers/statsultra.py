@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from football.contracts.observations import (
@@ -77,15 +79,34 @@ class StatsUltraSnapshot:
 
 
 def fetch_statsultra_html(
-    url: str = STATSULTRA_CLUB_STRENGTH_URL, *, timeout_seconds: float = 20.0
+    url: str = STATSULTRA_CLUB_STRENGTH_URL,
+    *,
+    timeout_seconds: float = 20.0,
+    max_attempts: int = 3,
+    backoff_seconds: float = 1.0,
 ) -> str:
-    """Fetch the StatsUltra club-strength page with a bounded timeout."""
-    req = Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "text/html"})
-    with urlopen(req, timeout=timeout_seconds) as resp:
-        status = getattr(resp, "status", 200)
-        if not 200 <= status < 300:
-            raise OSError(f"StatsUltra returned HTTP {status}")
-        return bytes(resp.read()).decode("utf-8", "replace")
+    """Fetch the StatsUltra club-strength page with bounded timeout and transient retries."""
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be >= 1")
+    last_error: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        req = Request(url, headers={"User-Agent": _USER_AGENT, "Accept": "text/html"})
+        try:
+            with urlopen(req, timeout=timeout_seconds) as resp:
+                status = getattr(resp, "status", 200)
+                if not 200 <= status < 300:
+                    raise OSError(f"StatsUltra returned HTTP {status}")
+                return bytes(resp.read()).decode("utf-8", "replace")
+        except HTTPError as exc:
+            last_error = exc
+            if exc.code < 500 and exc.code != 429:
+                raise
+        except (OSError, TimeoutError) as exc:
+            last_error = exc
+        if attempt < max_attempts and backoff_seconds > 0:
+            time.sleep(backoff_seconds * (2 ** (attempt - 1)))
+    assert last_error is not None
+    raise last_error
 
 
 def parse_statsultra_club_strength(
@@ -263,9 +284,7 @@ def _parse_clubs(
 
         series_raw = row[16] if isinstance(row[16], list) else []
         series = tuple(int(v) for v in series_raw)
-        rating_90d_delta = (
-            round((series[-1] - series[0]) / 10.0, 1) if len(series) >= 2 else None
-        )
+        rating_90d_delta = round((series[-1] - series[0]) / 10.0, 1) if len(series) >= 2 else None
         raw_url = pages.get(club_key)
         club_url = str(raw_url).strip() if isinstance(raw_url, str) and raw_url.strip() else None
 

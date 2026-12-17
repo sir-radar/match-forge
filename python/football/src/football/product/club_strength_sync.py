@@ -11,6 +11,7 @@ import psycopg
 
 from football.identity.countries import club_country_keys, country_keys
 from football.identity.names import normalize_team_name
+from football.identity.resolver import IdentityResolver
 from football.providers.statsultra import (
     STATSULTRA_CLUB_STRENGTH_URL,
     StatsUltraClubRating,
@@ -18,6 +19,8 @@ from football.providers.statsultra import (
     fetch_statsultra_html,
     parse_statsultra_club_strength,
 )
+
+_UNRESOLVED_SAMPLE_LIMIT = 25
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +38,7 @@ class ClubStrengthSyncResult:
     missing_club_count: int
     raw_payload_sha256: str | None
     error_message: str | None = None
+    unresolved_sample: tuple[str, ...] = ()
 
 
 def sync_statsultra_club_strength(
@@ -74,13 +78,26 @@ def persist_statsultra_snapshot(
 ) -> ClubStrengthSyncResult:
     """Persist a validated StatsUltraSnapshot transactionally without touching team_elo_history."""
     with conn.transaction():
-        previous_sha = _latest_succeeded_sha(conn, "statsultra", snapshot.observed_date)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('club_strength_sync:statsultra'))")
+        previous_sha, previous_updated_at = _latest_succeeded_meta(
+            conn, "statsultra", snapshot.observed_date
+        )
         previous_keys = _previous_snapshot_keys(conn, "statsultra", snapshot.observed_date)
         current_keys = {club.club_key for club in snapshot.clubs}
         missing_count = len(previous_keys - current_keys) if previous_keys else 0
 
-        if previous_sha == snapshot.raw_payload_sha256:
+        same_timestamp = (
+            snapshot.source_updated_at is not None
+            and previous_updated_at is not None
+            and snapshot.source_updated_at == previous_updated_at
+        )
+        if previous_sha == snapshot.raw_payload_sha256 and (
+            snapshot.source_updated_at is None or previous_updated_at is None or same_timestamp
+        ):
             resolved_count = _count_existing_resolved(conn, "statsultra", snapshot.observed_date)
+            unresolved_keys = _load_existing_unresolved_sample(
+                conn, "statsultra", snapshot.observed_date
+            )
             total = len(snapshot.clubs)
             result = ClubStrengthSyncResult(
                 provider_code="statsultra",
@@ -95,6 +112,7 @@ def persist_statsultra_snapshot(
                 unresolved_club_count=total - resolved_count,
                 missing_club_count=missing_count,
                 raw_payload_sha256=snapshot.raw_payload_sha256,
+                unresolved_sample=unresolved_keys,
             )
             _insert_sync_run(conn, snapshot, result)
             return result
@@ -106,11 +124,14 @@ def persist_statsultra_snapshot(
         updated = 0
         unchanged = 0
         resolved = 0
+        unresolved_keys: list[str] = []
 
         for club in snapshot.clubs:
             team_id = resolve_canonical_club_id(club, team_index)
             if team_id is not None:
                 resolved += 1
+            elif len(unresolved_keys) < _UNRESOLVED_SAMPLE_LIMIT:
+                unresolved_keys.append(club.club_key)
 
             prev = existing_rows.get(club.club_key)
             if prev is None:
@@ -136,6 +157,7 @@ def persist_statsultra_snapshot(
             unresolved_club_count=total - resolved,
             missing_club_count=missing_count,
             raw_payload_sha256=snapshot.raw_payload_sha256,
+            unresolved_sample=tuple(unresolved_keys),
         )
         _insert_sync_run(conn, snapshot, result)
         return result
@@ -165,47 +187,75 @@ def resolve_canonical_club_id(
     return None
 
 
-def _load_canonical_team_index(
-    conn: psycopg.Connection, provider_code: str
-) -> _CanonicalTeamIndex:
-    by_native: dict[str, UUID] = {}
+def _load_canonical_team_index(conn: psycopg.Connection, provider_code: str) -> _CanonicalTeamIndex:
+    resolver = IdentityResolver(conn)
+    raw_native: list[tuple[str, UUID]] = []
     for native_id, team_id in conn.execute(
         """
         SELECT tpm.provider_team_id, tpm.team_id
         FROM football.team_provider_mappings tpm
         JOIN football.providers p ON p.id = tpm.provider_id
-        WHERE p.code = %s
+        WHERE p.code = %s AND tpm.valid_to IS NULL
         """,
         (provider_code,),
     ):
-        by_native[str(native_id)] = team_id
+        raw_native.append((str(native_id), team_id))
 
-    by_name_country: dict[tuple[str, str], list[UUID]] = {}
-    for team_id, name, country in conn.execute(
+    club_rows = conn.execute(
         """
-        SELECT id, name, country
-        FROM football.teams
-        WHERE entity_kind = 'club' AND country IS NOT NULL AND btrim(country) <> ''
+        SELECT t.id, pt.name,
+               COALESCE(NULLIF(btrim(pt.origin_country), ''), NULLIF(btrim(pt.country), ''))
+        FROM football.teams t
+        JOIN football.product_teams pt ON pt.team_id = t.id
+        WHERE t.entity_kind = 'club'
+          AND COALESCE(NULLIF(btrim(pt.origin_country), ''), NULLIF(btrim(pt.country), ''))
+              IS NOT NULL
         """
-    ):
-        norm = normalize_team_name(str(name))
-        if not norm:
-            continue
+    ).fetchall()
+
+    all_ids: set[UUID] = {team_id for _, team_id in raw_native} | {row[0] for row in club_rows}
+    roots = resolver.teams(all_ids) if all_ids else {}
+
+    by_native: dict[str, UUID] = {
+        native_id: roots.get(team_id, team_id) for native_id, team_id in raw_native
+    }
+
+    root_countries: dict[UUID, set[str]] = {}
+    root_primary_names: dict[UUID, set[str]] = {}
+    for team_id, name, country in club_rows:
+        root_id = roots.get(team_id, team_id)
         for c_key in club_country_keys(str(country)):
-            by_name_country.setdefault((norm, c_key), []).append(team_id)
+            root_countries.setdefault(root_id, set()).add(c_key)
+        if norm := normalize_team_name(str(name)):
+            root_primary_names.setdefault(root_id, set()).add(norm)
+
+    unique_roots = set(root_countries)
+    known_names = resolver.team_names(unique_roots) if unique_roots else {}
+    canonical_aliases = resolver.canonical_team_aliases(unique_roots) if unique_roots else {}
+
+    by_name_country: dict[tuple[str, str], set[UUID]] = {}
+    for root_id, c_keys in root_countries.items():
+        forms = (
+            set(root_primary_names.get(root_id, ()))
+            | set(known_names.get(root_id, ()))
+            | set(canonical_aliases.get(root_id, ()))
+        )
+        for form in forms:
+            for c_key in c_keys:
+                by_name_country.setdefault((form, c_key), set()).add(root_id)
 
     return _CanonicalTeamIndex(
         by_native_id=by_native,
-        by_name_and_country={k: tuple(v) for k, v in by_name_country.items()},
+        by_name_and_country={k: tuple(sorted(v, key=str)) for k, v in by_name_country.items()},
     )
 
 
-def _latest_succeeded_sha(
+def _latest_succeeded_meta(
     conn: psycopg.Connection, provider_code: str, observed_date: date
-) -> str | None:
+) -> tuple[str | None, datetime | None]:
     row = conn.execute(
         """
-        SELECT raw_payload_sha256
+        SELECT raw_payload_sha256, source_updated_at
         FROM football.club_strength_sync_runs
         WHERE provider_code = %s AND observed_date = %s AND status = 'SUCCEEDED'
         ORDER BY started_at DESC
@@ -213,7 +263,25 @@ def _latest_succeeded_sha(
         """,
         (provider_code, observed_date),
     ).fetchone()
-    return str(row[0]) if row and row[0] is not None else None
+    if not row:
+        return None, None
+    return (str(row[0]) if row[0] is not None else None), row[1]
+
+
+def _load_existing_unresolved_sample(
+    conn: psycopg.Connection, provider_code: str, observed_date: date
+) -> tuple[str, ...]:
+    rows = conn.execute(
+        """
+        SELECT provider_club_key
+        FROM football.club_strength_observations
+        WHERE provider_code = %s AND observed_date = %s AND canonical_team_id IS NULL
+        ORDER BY global_rank ASC
+        LIMIT %s
+        """,
+        (provider_code, observed_date, _UNRESOLVED_SAMPLE_LIMIT),
+    ).fetchall()
+    return tuple(str(r[0]) for r in rows)
 
 
 def _previous_snapshot_keys(
@@ -266,10 +334,7 @@ def _load_existing_date_rows(
         """,
         (provider_code, observed_date),
     ).fetchall()
-    return {
-        str(r[0]): (float(r[1]), r[2], r[3], int(r[4]), r[5])
-        for r in rows
-    }
+    return {str(r[0]): (float(r[1]), r[2], r[3], int(r[4]), r[5]) for r in rows}
 
 
 def _row_changed(
@@ -405,9 +470,7 @@ def _insert_sync_run(
     )
 
 
-def _record_failed_run(
-    conn: psycopg.Connection, observed_date: date, error_message: str
-) -> None:
+def _record_failed_run(conn: psycopg.Connection, observed_date: date, error_message: str) -> None:
     with conn.transaction():
         conn.execute(
             """

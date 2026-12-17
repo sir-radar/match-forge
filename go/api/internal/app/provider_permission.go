@@ -34,19 +34,20 @@ var syncProviders = []string{"api_football", "openfootball", "football_data_uk",
 
 // syncTypeProviders names the provider of each sync type tied to exactly one.
 var syncTypeProviders = map[SyncType]string{
-	SyncMVP:               "api_football",
-	SyncOpenFootball:      "openfootball",
-	SyncFootballDataUK:    "football_data_uk",
-	SyncFotMob:            "fotmob",
-	SyncPitchAPI:          "pitchapi",
-	SyncSoccerwayLive:     "soccerway",
-	SyncSoccerwayBackfill: "soccerway",
+	SyncMVP:                "api_football",
+	SyncOpenFootball:       "openfootball",
+	SyncFootballDataUK:     "football_data_uk",
+	SyncFotMob:             "fotmob",
+	SyncPitchAPI:           "pitchapi",
+	SyncSoccerwayLive:      "soccerway",
+	SyncSoccerwayBackfill:  "soccerway",
 	SyncSoccerwayFixtures:  "soccerway",
 	SyncSoccerwayStandings: "soccerway",
-	SyncSoccerVital:       "soccervital",
-	SyncSoccerVitalLive:   "soccervital",
-	SyncBTFScores:         "btfscores",
-	SyncBTFScoresLive:     "btfscores",
+	SyncSoccerVital:        "soccervital",
+	SyncSoccerVitalLive:    "soccervital",
+	SyncBTFScores:          "btfscores",
+	SyncBTFScoresLive:      "btfscores",
+	SyncClubStrength:       "statsultra",
 }
 
 // syncProvider names the one provider a sync fetches from, or "" for composite

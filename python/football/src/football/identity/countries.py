@@ -9,6 +9,7 @@ carry. Unknown or international labels give no key: they never contradict.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 _UNITED_KINGDOM = frozenset({"england", "scotland", "wales", "northernireland", "unitedkingdom"})
 _COUNTRY_SYNONYMS = {
@@ -33,7 +34,10 @@ def country_keys(value: str | None) -> frozenset[str]:
     """Comparable keys for a country label; UK nations corroborate one another."""
     if value is None:
         return frozenset()
-    key = re.sub(r"[^a-z]", "", value.casefold())
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", value) if not unicodedata.combining(ch)
+    )
+    key = re.sub(r"[^a-z]", "", folded.casefold())
     key = _COUNTRY_SYNONYMS.get(key, key)
     if key in _NOT_A_COUNTRY:
         return frozenset()

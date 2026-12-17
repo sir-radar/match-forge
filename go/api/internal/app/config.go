@@ -50,9 +50,11 @@ type Config struct {
 	OperationalSyncInterval time.Duration
 	// FullSyncScheduleEnabled starts the daily Full Sync at 01:00 Africa/Lagos.
 	FullSyncScheduleEnabled bool
-	HistorySyncEnabled      bool
-	HistorySyncInterval     time.Duration
-	ResultRecoveryInterval  time.Duration
+	// ClubStrengthScheduleEnabled starts the daily StatsUltra club-strength sync at 02:30 Africa/Lagos.
+	ClubStrengthScheduleEnabled bool
+	HistorySyncEnabled          bool
+	HistorySyncInterval         time.Duration
+	ResultRecoveryInterval      time.Duration
 	// RivalryMaintenanceInterval is zero (off) unless configured.
 	RivalryMaintenanceInterval time.Duration
 	// StatisticsRecoveryInterval schedules R09_STATS recovery; zero turns it off.
@@ -111,12 +113,12 @@ type Config struct {
 	// ("oddsrelay" default, or "oddfeeds").
 	OddsPrimaryProvider string
 	// OddFeeds settings control the OddFeeds provider independently of primary selection.
-	OddFeedsEnabled            bool
-	OddFeedsAPIKey             string
-	OddFeedsBaseURL            string
-	OddFeedsMaxRequestUnits    int
-	OddFeedsRateLimitPerMin    int
-	OddFeedsMonthlyBudgetUnits int
+	OddFeedsEnabled                bool
+	OddFeedsAPIKey                 string
+	OddFeedsBaseURL                string
+	OddFeedsMaxRequestUnits        int
+	OddFeedsRateLimitPerMin        int
+	OddFeedsMonthlyBudgetUnits     int
 	OddFeedsCollectionInterval     time.Duration
 	OddFeedsBookmakerIDs           []int
 	RecommendedOddsRefreshInterval time.Duration
@@ -175,57 +177,58 @@ func ConfigFromEnv(version string) (Config, error) {
 		return Config{}, err
 	}
 	config := Config{
-		Address:                    valueFromEnv("API_ADDR", defaultAPIAddress),
-		DatabaseURL:                databaseURL,
-		AllowedOrigin:              valueFromEnv("WEB_ORIGIN", "http://127.0.0.1:3000"),
-		AdminCLIToken:              os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
-		AgentOperationsToken:       os.Getenv("MATCHFORGE_AGENT_OPERATIONS_TOKEN"),
-		PostgresAddress:            postgresAddress,
-		RedisAddress:               redisAddress,
-		RedisUsername:              os.Getenv("REDIS_USERNAME"),
-		RedisPassword:              os.Getenv("REDIS_PASSWORD"),
-		RedisKeyPrefix:             os.Getenv("REDIS_KEY_PREFIX"),
-		Version:                    version,
-		DeployedAt:                 os.Getenv("MATCHFORGE_DEPLOYED_AT"),
-		ReleaseID:                  os.Getenv("MATCHFORGE_RELEASE_ID"),
-		MigrationVersion:           os.Getenv("MATCHFORGE_MIGRATION_VERSION"),
-		CodeCommitSHA:              strings.TrimSpace(os.Getenv("FOOTBALL_CODE_COMMIT_SHA")),
-		RepoRoot:                   repoRoot,
-		DependencyTimeout:          dependencyTimeout,
-		ReadHeaderTimeout:          readHeaderTimeout,
-		ShutdownTimeout:            shutdownTimeout,
-		OperationalSyncInterval:    operationalSyncInterval,
-		FullSyncScheduleEnabled:    operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_FULL_SYNC_SCHEDULE") != "off",
-		HistorySyncEnabled:         os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
-		HistorySyncInterval:        historySyncInterval,
-		ResultRecoveryInterval:     resultRecoveryInterval,
-		RivalryMaintenanceInterval: rivalryInterval,
-		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
-		FotMobEnabled:              fotMobEnabled,
-		PitchAPIEnabled:            pitchAPIEnabled,
-		PitchAPILiveEnabled:        strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
-		SoccerwayEnabled:           soccerwayEnabledFromEnv(),
-		SoccerwayLiveEnabled:       soccerwayLive,
-		SoccerwayBackfillInterval:  soccerwayBackfill,
-		SoccerwayFixturesInterval:  soccerwayFixtures,
-		SoccerwayStandingsInterval: soccerwayStandings,
-		SoccerVitalEnabled:         soccerVitalEnabled,
-		SoccerVitalLiveEnabled:     soccerVitalLive,
-		SoccerVitalSyncInterval:    soccerVitalInterval,
-		SoccerVitalDetailsLimit:    soccerVitalLimit,
-		BTFScoresEnabled:           strings.TrimSpace(os.Getenv("MATCHFORGE_BTFSCORES_ENABLED")) != "false",
-		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
-		OddsRelayAPIKey:            strings.TrimSpace(os.Getenv("ODDS_RELAY_API_KEY")),
-		OddsRelayBaseURL:           strings.TrimSpace(os.Getenv("ODDS_RELAY_BASE_URL")),
-		OddsRelayCacheTTL:          10 * time.Minute,
-		OddsRelayMaxStaleness:      6 * time.Hour,
-		OddsPrimaryProvider:        oddsPrimaryProviderFromEnv(),
-		OddFeedsEnabled:            strings.EqualFold(strings.TrimSpace(os.Getenv("ODDFEEDS_ENABLED")), "true"),
-		OddFeedsAPIKey:             strings.TrimSpace(os.Getenv("ODD_FEEDS_API_KEY")),
-		OddFeedsBaseURL:            strings.TrimSpace(os.Getenv("ODDFEEDS_BASE_URL")),
-		OddFeedsMaxRequestUnits:    positiveIntFromEnv("ODDFEEDS_MAX_REQUEST_UNITS", 20),
-		OddFeedsRateLimitPerMin:    positiveIntFromEnv("ODDFEEDS_RATE_LIMIT_PER_MIN", 8),
-		OddFeedsMonthlyBudgetUnits: positiveIntFromEnv("ODDFEEDS_MONTHLY_BUDGET_UNITS", 900),
+		Address:                        valueFromEnv("API_ADDR", defaultAPIAddress),
+		DatabaseURL:                    databaseURL,
+		AllowedOrigin:                  valueFromEnv("WEB_ORIGIN", "http://127.0.0.1:3000"),
+		AdminCLIToken:                  os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
+		AgentOperationsToken:           os.Getenv("MATCHFORGE_AGENT_OPERATIONS_TOKEN"),
+		PostgresAddress:                postgresAddress,
+		RedisAddress:                   redisAddress,
+		RedisUsername:                  os.Getenv("REDIS_USERNAME"),
+		RedisPassword:                  os.Getenv("REDIS_PASSWORD"),
+		RedisKeyPrefix:                 os.Getenv("REDIS_KEY_PREFIX"),
+		Version:                        version,
+		DeployedAt:                     os.Getenv("MATCHFORGE_DEPLOYED_AT"),
+		ReleaseID:                      os.Getenv("MATCHFORGE_RELEASE_ID"),
+		MigrationVersion:               os.Getenv("MATCHFORGE_MIGRATION_VERSION"),
+		CodeCommitSHA:                  strings.TrimSpace(os.Getenv("FOOTBALL_CODE_COMMIT_SHA")),
+		RepoRoot:                       repoRoot,
+		DependencyTimeout:              dependencyTimeout,
+		ReadHeaderTimeout:              readHeaderTimeout,
+		ShutdownTimeout:                shutdownTimeout,
+		OperationalSyncInterval:        operationalSyncInterval,
+		FullSyncScheduleEnabled:        operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_FULL_SYNC_SCHEDULE") != "off",
+		ClubStrengthScheduleEnabled:    operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_CLUB_STRENGTH_SCHEDULE") != "off",
+		HistorySyncEnabled:             os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
+		HistorySyncInterval:            historySyncInterval,
+		ResultRecoveryInterval:         resultRecoveryInterval,
+		RivalryMaintenanceInterval:     rivalryInterval,
+		LiveSyncMaxRuntime:             liveSyncMaxRuntime,
+		FotMobEnabled:                  fotMobEnabled,
+		PitchAPIEnabled:                pitchAPIEnabled,
+		PitchAPILiveEnabled:            strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
+		SoccerwayEnabled:               soccerwayEnabledFromEnv(),
+		SoccerwayLiveEnabled:           soccerwayLive,
+		SoccerwayBackfillInterval:      soccerwayBackfill,
+		SoccerwayFixturesInterval:      soccerwayFixtures,
+		SoccerwayStandingsInterval:     soccerwayStandings,
+		SoccerVitalEnabled:             soccerVitalEnabled,
+		SoccerVitalLiveEnabled:         soccerVitalLive,
+		SoccerVitalSyncInterval:        soccerVitalInterval,
+		SoccerVitalDetailsLimit:        soccerVitalLimit,
+		BTFScoresEnabled:               strings.TrimSpace(os.Getenv("MATCHFORGE_BTFSCORES_ENABLED")) != "false",
+		EventStreamsEnabled:            os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
+		OddsRelayAPIKey:                strings.TrimSpace(os.Getenv("ODDS_RELAY_API_KEY")),
+		OddsRelayBaseURL:               strings.TrimSpace(os.Getenv("ODDS_RELAY_BASE_URL")),
+		OddsRelayCacheTTL:              10 * time.Minute,
+		OddsRelayMaxStaleness:          6 * time.Hour,
+		OddsPrimaryProvider:            oddsPrimaryProviderFromEnv(),
+		OddFeedsEnabled:                strings.EqualFold(strings.TrimSpace(os.Getenv("ODDFEEDS_ENABLED")), "true"),
+		OddFeedsAPIKey:                 strings.TrimSpace(os.Getenv("ODD_FEEDS_API_KEY")),
+		OddFeedsBaseURL:                strings.TrimSpace(os.Getenv("ODDFEEDS_BASE_URL")),
+		OddFeedsMaxRequestUnits:        positiveIntFromEnv("ODDFEEDS_MAX_REQUEST_UNITS", 20),
+		OddFeedsRateLimitPerMin:        positiveIntFromEnv("ODDFEEDS_RATE_LIMIT_PER_MIN", 8),
+		OddFeedsMonthlyBudgetUnits:     positiveIntFromEnv("ODDFEEDS_MONTHLY_BUDGET_UNITS", 900),
 		OddFeedsCollectionInterval:     nonNegativeDurationFromEnv("ODDFEEDS_COLLECTION_INTERVAL", 0),
 		OddFeedsBookmakerIDs:           intListFromEnv("ODDFEEDS_BOOKMAKER_IDS"),
 		RecommendedOddsRefreshInterval: nonNegativeDurationFromEnv("RECOMMENDED_ODDS_REFRESH_INTERVAL", 2*time.Minute),
