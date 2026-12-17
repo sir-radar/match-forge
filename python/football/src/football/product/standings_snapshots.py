@@ -79,10 +79,10 @@ class CompetitionTeamIndex:
     """Competition-scoped canonical team lookup for resolving standings rows."""
 
     participant_ids: frozenset[UUID]
-    primary_ids: frozenset[UUID]
-    primary_by_name: dict[str, set[UUID]]
+    active_ids: frozenset[UUID]
+    active_by_name: dict[str, set[UUID]]
     all_by_name: dict[str, set[UUID]]
-    primary_by_stripped: dict[str, set[UUID]]
+    active_by_stripped: dict[str, set[UUID]]
     all_by_stripped: dict[str, set[UUID]]
 
     @staticmethod
@@ -102,7 +102,7 @@ class CompetitionTeamIndex:
         mapped_team_id: UUID | None,
         candidate_names: Iterable[object],
     ) -> UUID | None:
-        if mapped_team_id is not None and mapped_team_id in self.primary_ids:
+        if mapped_team_id is not None and mapped_team_id in self.active_ids:
             return mapped_team_id
 
         normalized_candidates = [
@@ -112,14 +112,14 @@ class CompetitionTeamIndex:
         ]
         stripped_candidates = [_strip_club_affixes(norm) for norm in normalized_candidates]
         if normalized_candidates:
-            primary_match = self._unique_match(
+            active_match = self._unique_match(
                 (
-                    (self.primary_by_name, normalized_candidates),
-                    (self.primary_by_stripped, stripped_candidates),
+                    (self.active_by_name, normalized_candidates),
+                    (self.active_by_stripped, stripped_candidates),
                 )
             )
-            if primary_match is not None:
-                return primary_match
+            if active_match is not None:
+                return active_match
 
         if mapped_team_id is not None and mapped_team_id in self.participant_ids:
             return mapped_team_id
@@ -144,29 +144,27 @@ def load_competition_team_index(
     cursor = connection.execute(
         """
         WITH comp_teams AS (
-            SELECT DISTINCT football.product_team_merge_at(team_id, statement_timestamp()) AS cid
+            SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS cid,
+                   bool_or(
+                       kickoff_at >= clock_timestamp() - interval '30 days'
+                       AND kickoff_at <= clock_timestamp() + interval '60 days'
+                   ) AS is_active
             FROM (
-                SELECT home_team_id AS team_id
+                SELECT home_team_id AS team_id, kickoff_at
                 FROM football.product_fixtures
                 WHERE competition_id = %s
                 UNION ALL
-                SELECT away_team_id AS team_id
+                SELECT away_team_id AS team_id, kickoff_at
                 FROM football.product_fixtures
                 WHERE competition_id = %s
             ) participants
+            GROUP BY 1
         )
         SELECT DISTINCT
             ct.cid,
             pt.name,
             peta.normalized_name,
-            EXISTS (
-                SELECT 1
-                FROM football.team_provider_mappings tpm
-                JOIN football.providers pr ON pr.id = tpm.provider_id
-                WHERE football.product_team_merge_at(tpm.team_id, statement_timestamp()) = ct.cid
-                  AND tpm.valid_to IS NULL
-                  AND pr.code = 'api_football'
-            ) AS has_primary_mapping
+            ct.is_active
         FROM comp_teams ct
         JOIN football.product_teams pt ON pt.team_id = ct.cid
         LEFT JOIN football.product_effective_team_aliases peta
@@ -177,17 +175,17 @@ def load_competition_team_index(
     rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
 
     participant_ids: set[UUID] = set()
-    primary_ids: set[UUID] = set()
-    primary_by_name: dict[str, set[UUID]] = {}
+    active_ids: set[UUID] = set()
+    active_by_name: dict[str, set[UUID]] = {}
     all_by_name: dict[str, set[UUID]] = {}
-    primary_by_stripped: dict[str, set[UUID]] = {}
+    active_by_stripped: dict[str, set[UUID]] = {}
     all_by_stripped: dict[str, set[UUID]] = {}
 
-    for cid, pt_name, alias_norm, has_primary in rows:
+    for cid, pt_name, alias_norm, is_active in rows:
         team_uuid = cast(UUID, cid)
         participant_ids.add(team_uuid)
-        if has_primary:
-            primary_ids.add(team_uuid)
+        if is_active:
+            active_ids.add(team_uuid)
         names: set[str] = set()
         if isinstance(pt_name, str) and pt_name.strip():
             names.add(normalize_team_name(pt_name))
@@ -200,16 +198,16 @@ def load_competition_team_index(
             all_by_name.setdefault(norm, set()).add(team_uuid)
             stripped = _strip_club_affixes(norm)
             all_by_stripped.setdefault(stripped, set()).add(team_uuid)
-            if has_primary:
-                primary_by_name.setdefault(norm, set()).add(team_uuid)
-                primary_by_stripped.setdefault(stripped, set()).add(team_uuid)
+            if is_active:
+                active_by_name.setdefault(norm, set()).add(team_uuid)
+                active_by_stripped.setdefault(stripped, set()).add(team_uuid)
 
     return CompetitionTeamIndex(
         participant_ids=frozenset(participant_ids),
-        primary_ids=frozenset(primary_ids),
-        primary_by_name=primary_by_name,
+        active_ids=frozenset(active_ids),
+        active_by_name=active_by_name,
         all_by_name=all_by_name,
-        primary_by_stripped=primary_by_stripped,
+        active_by_stripped=active_by_stripped,
         all_by_stripped=all_by_stripped,
     )
 

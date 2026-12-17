@@ -733,8 +733,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Refresh standings snapshots and latest standings from Soccerway",
     )
     sw_standings.add_argument("--competition")
-    sw_standings.add_argument("--limit", type=int, default=50)
+    sw_standings.add_argument("--limit", type=int, default=40)
+    sw_standings.add_argument("--all", action="store_true")
+    sw_standings.add_argument("--delay-ms", type=int, default=150)
     sw_standings.add_argument("--force", action="store_true")
+    sw_standings.add_argument("--report", action="store_true")
     review = commands.add_parser("provider-mapping-review")
     review.add_argument("--provider", choices=("fotmob", "pitchapi"))
     review.add_argument("--limit", type=int, default=100)
@@ -2281,17 +2284,24 @@ def _repair_coverage_gaps(
 
 
 def _run_soccerway_standings(args: argparse.Namespace) -> int:
-    from football.product.soccerway_standings import sync_soccerway_standings
+    from football.product.soccerway_standings import (
+        standings_coverage_report,
+        sync_soccerway_standings,
+    )
 
-    client = SoccerwayClient(SoccerwaySource())
     with psycopg.connect(args.database_url) as connection:
-        summary = sync_soccerway_standings(
-            connection,
-            client,
-            competition=args.competition,
-            limit=args.limit,
-            force=args.force,
-        )
+        if args.report:
+            summary = standings_coverage_report(connection)
+        else:
+            client = SoccerwayClient(SoccerwaySource())
+            summary = sync_soccerway_standings(
+                connection,
+                client,
+                competition=args.competition,
+                limit=None if args.all else args.limit,
+                force=args.force,
+                delay_seconds=max(0, args.delay_ms) / 1000.0,
+            )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

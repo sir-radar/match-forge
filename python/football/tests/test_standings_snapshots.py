@@ -574,6 +574,7 @@ def test_backfill_reads_manifest_path_and_resolves_fdo_teams_in_db(tmp_path: Pat
 
     with _db_connection() as conn:
         admit_provider(conn, "api_football")
+        admit_provider(conn, "soccerway")
         comp_id, season_id, team_a, team_b = _seed_league_and_teams(conn)
         for code, name in (
             ("api_football", "API-Football"),
@@ -774,6 +775,7 @@ def test_sync_soccerway_standings_in_db() -> None:
 
     with _db_connection() as conn:
         admit_provider(conn, "api_football")
+        admit_provider(conn, "soccerway")
         comp_id, season_id, team_a, team_b = _seed_league_and_teams(conn)
         for code, name in (
             ("api_football", "API-Football"),
@@ -882,3 +884,170 @@ def test_sync_soccerway_standings_in_db() -> None:
             (comp_id,),
         ).fetchone()
         assert snap_row == ("soccerway", "PROVIDER_OBSERVED", 2)
+
+
+def _seed_resilience_competitions(
+    conn: Any, sw_id: UUID, sw_snap: UUID, now: datetime
+) -> tuple[list[tuple[UUID, str, UUID, UUID, str]], dict[UUID, str]]:
+    comps: list[tuple[UUID, str, UUID, UUID, str]] = []
+    for cname, country, continent, ctype, route in (
+        ("GFA League", "Gambia", "Africa", "UNKNOWN", "gambia/gfa-league"),
+        ("Asian Cup", "Asia", "Asia", "CUP", "asia/asian-cup"),
+        ("Lower League", "Poland", "Europe", "LEAGUE", "poland/lower-league"),
+    ):
+        cid, _sid, ta, tb = _seed_league_and_teams(conn)
+        conn.execute(
+            """UPDATE football.product_competitions
+               SET name = %s, country = %s, continent = %s, competition_type = %s
+               WHERE competition_id = %s""",
+            (cname, country, continent, ctype, cid),
+        )
+        ext_id = f"SW{cid.hex[:6]}"
+        conn.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id,
+                   mapping_method, mapping_confidence,
+                   first_seen_at, last_seen_at, source_snapshot_id
+               ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+            (cid, sw_id, ext_id, now, now, sw_snap),
+        )
+        conn.execute(
+            """INSERT INTO football.product_provider_refresh_state (
+                   provider_code, resource_name, last_attempt_at, next_attempt_at
+               ) VALUES ('soccerway', %s, %s, 'infinity')""",
+            (f"competition-route:{ext_id}:{route}", now),
+        )
+        fix_id = uuid4()
+        conn.execute(
+            "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+            (fix_id, cid, _sid),
+        )
+        with fixture_attribution(conn, sw_snap):
+            conn.execute(
+                """INSERT INTO football.product_fixtures (
+                       fixture_id, competition_id, home_team_id, away_team_id,
+                       kickoff_at, status, forecast_availability, updated_at, identity_status
+                   ) VALUES (
+                       %s, %s, %s, %s, %s, 'SCHEDULED', 'NOT_ENOUGH_HISTORY', now(), 'VERIFIED'
+                   )""",
+                (fix_id, cid, ta, tb, now + timedelta(days=2)),
+            )
+        comps.append((cid, route, ta, tb, cname))
+    names_by_team: dict[UUID, str] = {}
+    for _cid, _route, ta, tb, _cname in comps:
+        for tid in (ta, tb):
+            r = conn.execute(
+                "SELECT name FROM football.product_teams WHERE team_id = %s", (tid,)
+            ).fetchone()
+            assert r is not None
+            names_by_team[tid] = str(r[0])
+    return comps, names_by_team
+
+
+def test_soccerway_standings_integrity_resilience_and_coverage() -> None:
+    from football.product.soccerway_standings import (
+        standings_coverage_report,
+        sync_soccerway_standings,
+    )
+    from football.providers.base import ProviderFetchError
+    from football.providers.soccerway import SoccerwayStandingRow, SoccerwayStandingTable
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        admit_provider(conn, "api_football")
+        admit_provider(conn, "soccerway")
+        for code, name in (("api_football", "API-Football"), ("soccerway", "Soccerway")):
+            conn.execute(
+                """INSERT INTO football.providers (id, code, name, source_type)
+                   VALUES (%s, %s, %s, 'manual')
+                   ON CONFLICT (code) DO NOTHING""",
+                (uuid4(), code, name),
+            )
+        sw_row = conn.execute(
+            "SELECT id FROM football.providers WHERE code = 'soccerway'"
+        ).fetchone()
+        assert sw_row is not None
+        sw_id = sw_row[0]
+        now = datetime.now(UTC)
+        sw_snap = uuid4()
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (
+                   %s, %s, %s, 'rev-1', %s, 'raw/sw-int.json', repeat('a', 64), 'validated'
+               )""",
+            (sw_snap, sw_id, f"sw-int-{uuid4()}", now),
+        )
+
+        comps, names_by_team = _seed_resilience_competitions(conn, sw_id, sw_snap, now)
+        mode = {"phase": "initial"}
+
+        class ResilienceStubClient:
+            def standings(self, route: str) -> list[SoccerwayStandingTable]:
+                if route == "asia/asian-cup":
+                    raise ProviderFetchError("HTTP Error 404: Not Found")
+                if route == "poland/lower-league" and mode["phase"] == "outage":
+                    raise ProviderFetchError("network timeout")
+                if route == "gambia/gfa-league" and mode["phase"] == "incomplete":
+                    _, _, ta, _tb, _ = comps[0]
+                    row = SoccerwayStandingRow(
+                        1, "t1", names_by_team[ta], 5, 5, 0, 0, 10, 0, 10, 15
+                    )
+                    return [
+                        SoccerwayStandingTable(
+                            "Main", "", (row,), fetched_at=now + timedelta(hours=7)
+                        )
+                    ]
+                for _cid, c_route, ta, tb, _cname in comps:
+                    if c_route == route:
+                        r1 = SoccerwayStandingRow(
+                            1, "t1", names_by_team[ta], 5, 4, 1, 0, 9, 2, 7, 13
+                        )
+                        r2 = SoccerwayStandingRow(
+                            2, "t2", names_by_team[tb], 5, 2, 1, 2, 5, 6, -1, 7
+                        )
+                        return [
+                            SoccerwayStandingTable("Main", "", (r1, r2), fetched_at=now)
+                        ]
+                return []
+
+        client = cast(Any, ResilienceStubClient())
+        # Phase 1: Initial global sweep covers UNKNOWN + LEAGUE and marks CUP as NO_STANDINGS_FEED.
+        s1 = sync_soccerway_standings(conn, client, limit=None, force=False)
+        assert s1["competitions_updated"] >= 2
+        assert s1["no_standings_feed"] >= 1
+        assert s1["transient_failures"] == 0
+
+        # Phase 2: Repeated run without force skips due-later competitions (idempotent).
+        s2 = sync_soccerway_standings(conn, client, limit=None, force=False)
+        assert s2["competitions_attempted"] == 0
+
+        # Phase 3: Outage on poland/lower-league preserves last-known-good & continues to gambia.
+        mode["phase"] = "outage"
+        s3 = sync_soccerway_standings(conn, client, limit=None, force=True)
+        assert s3["transient_failures"] >= 1
+        poland_rows = conn.execute(
+            "SELECT COUNT(*) FROM football.product_standings WHERE competition_id = %s",
+            (comps[2][0],),
+        ).fetchone()
+        assert poland_rows == (2,)
+
+        # Phase 4: Incomplete response on gambia/gfa-league preserves last-known-good standings.
+        mode["phase"] = "incomplete"
+        s4 = sync_soccerway_standings(
+            conn, client, competition=str(comps[0][0]), limit=5, force=True
+        )
+        assert s4["incomplete_or_unmapped"] == 1
+        gambia_rows = conn.execute(
+            "SELECT COUNT(*) FROM football.product_standings WHERE competition_id = %s",
+            (comps[0][0],),
+        ).fetchone()
+        assert gambia_rows == (2,)
+
+        report = standings_coverage_report(conn)
+        assert report["total_mapped_competitions"] >= 3
+        assert report["with_observed_snapshot"] >= 2
+        assert report["no_standings_feed"] >= 1
+        assert "Africa" in report["by_continent"]

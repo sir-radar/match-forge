@@ -63,7 +63,7 @@ func classifyFixtureStandingScope(
 		}
 	}
 
-	if strings.EqualFold(comp.Type, "LEAGUE") {
+	if strings.EqualFold(comp.Type, "LEAGUE") || strings.EqualFold(comp.Type, "UNKNOWN") {
 		return true, standingScopeLeague, "", ""
 	}
 

@@ -33,6 +33,19 @@ func TestClassifyFixtureStandingScope(t *testing.T) {
 			wantScope:    standingScopeLeague,
 		},
 		{
+			name:         "unknown competition type without knockout round",
+			comp:         Competition{Name: "GFA League", Type: "UNKNOWN"},
+			round:        nil,
+			wantEligible: true,
+			wantScope:    standingScopeLeague,
+		},
+		{
+			name:         "unknown competition type knockout round hidden",
+			comp:         Competition{Name: "Super Cup", Type: "UNKNOWN"},
+			round:        strPtr("Final"),
+			wantEligible: false,
+		},
+		{
 			name:         "league relegation playoff is excluded",
 			comp:         Competition{Name: "Bundesliga", Type: "LEAGUE"},
 			round:        strPtr("Relegation Play-offs"),
