@@ -122,22 +122,28 @@ class ProductStorageMixin(ProductIdentityMixin):
             if current is None:
                 continue
             provider_id = str(_integer(league, "id"))
-            competition_id = self._competition_id(provider_id, snapshot_id)
-            season = int(str(current["year"]))
-            season_id = stable_id("season", competition_id, season)
-            season_start, season_end = _season_date_bounds(
-                current.get("start"), current.get("end"), provider_id, season, snapshot_id
-            )
             country = str(country_data.get("name") or league.get("country") or "World")
             competition_type = str(league.get("type") or "Cup")
             name = str(league["name"])
+            competition_id = self._competition_id(
+                provider_id, snapshot_id, raw_name=name, raw_country=country
+            )
+            season = int(str(current["year"]))
+            season_start, season_end = _season_date_bounds(
+                current.get("start"), current.get("end"), provider_id, season, snapshot_id
+            )
             normalized_comp = normalize_canonical_competition(PROVIDER_CODE, name, country)
             with self.connection.cursor() as cursor:
-                root_row = cursor.execute(
-                    "SELECT football.product_competition_root(%s)", (competition_id,)
+                has_root_fn = cursor.execute(
+                    "SELECT to_regprocedure('football.product_competition_root(uuid)') IS NOT NULL"
                 ).fetchone()
-                if root_row is not None and root_row[0] is not None:
-                    competition_id = cast(UUID, root_row[0])
+                if has_root_fn and has_root_fn[0]:
+                    root_row = cursor.execute(
+                        "SELECT football.product_competition_root(%s)", (competition_id,)
+                    ).fetchone()
+                    if root_row is not None and root_row[0] is not None:
+                        competition_id = cast(UUID, root_row[0])
+                season_id = stable_id("season", competition_id, season)
                 cursor.execute(
                     "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
                     (competition_id,),
@@ -404,7 +410,12 @@ class ProductStorageMixin(ProductIdentityMixin):
         home, away = _mapping(teams, "home"), _mapping(teams, "away")
         provider_comp_id = str(_integer(league, "id"))
         competition_id = (
-            self._competition_id(provider_comp_id, snapshot_id)
+            self._competition_id(
+                provider_comp_id,
+                snapshot_id,
+                raw_name=str(league.get("name") or "") or None,
+                raw_country=str(league.get("country") or "") or None,
+            )
             if persist_new_fixtures
             else self._existing_competition_id(provider_comp_id)
         )
@@ -851,12 +862,20 @@ class ProductStorageMixin(ProductIdentityMixin):
             return self._validate_product_fixture_binding(
                 provider, native, snapshot, observed, occurrence, mapped, kickoff, round_name
             )
+        has_root_fn = self.connection.execute(
+            "SELECT to_regprocedure('football.product_competition_root(uuid)') IS NOT NULL"
+        ).fetchone()
+        comp_filter = (
+            "football.product_competition_root(f.competition_id)"
+            " = football.product_competition_root(%s)"
+            if (has_root_fn and has_root_fn[0])
+            else "f.competition_id = %s"
+        )
         exact_matches = self.connection.execute(
-            """SELECT f.fixture_id
+            f"""SELECT f.fixture_id
                FROM football.product_effective_fixtures f
                WHERE f.identity_status = 'VERIFIED'
-                 AND football.product_competition_root(f.competition_id)
-                     = football.product_competition_root(%s)
+                 AND {comp_filter}
                  AND football.product_team_merge_at(f.home_team_id, %s)
                      = football.product_team_merge_at(%s, %s)
                  AND football.product_team_merge_at(f.away_team_id, %s)
@@ -1376,9 +1395,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                 continue
             team = _mapping(row, "team")
             mapped_team_id = self._fallback_team_id(team, snapshot_id, observed_at)
-            team_id = team_index.resolve(
-                mapped_team_id, (team.get("name"), team.get("shortName"))
-            )
+            team_id = team_index.resolve(mapped_team_id, (team.get("name"), team.get("shortName")))
             if team_id is None:
                 continue
             grouped.setdefault((stage, group_name), []).append(

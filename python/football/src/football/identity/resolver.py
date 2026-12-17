@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -182,6 +182,44 @@ class CompetitionBinding:
         return self.confidence == 1 and self.trusted
 
 
+_ALIAS_ENTRY_JSON = """jsonb_build_object(
+                   'name', a.alias_name, 'provider_code', a.provider_code,
+                   'alias_kind', a.alias_kind, 'provenance', a.provenance,
+                   'confidence', a.confidence, 'valid_from', a.valid_from,
+                   'valid_to', a.valid_to, 'scope', a.scope, 'country', a.country,
+                   'team_category', a.team_category,
+                   'competition_id', football.product_competition_root(a.competition_id),
+                   'club', (SELECT jsonb_agg(DISTINCT football.product_team_merge_at(
+                                club.team_id, statement_timestamp()))
+                            FROM unnest(a.same_club_team_ids || a.team_id) club(team_id))
+               )"""
+
+
+def _active_alias_row_allowed(
+    alias_cat: str,
+    pt_name: str,
+    scope: str,
+    comp_id: UUID | None,
+    ctry: str,
+    *,
+    norm_cat: str | None,
+    norm_country: str | None,
+    competition_id: UUID | None,
+    include_competition_scoped: bool,
+) -> bool:
+    if alias_cat and pt_name and not _alias_category_matches(alias_cat, pt_name):
+        return False
+    if norm_cat is not None and alias_cat and alias_cat.casefold().strip() != norm_cat:
+        return False
+    if scope == "COMPETITION":
+        if competition_id is not None:
+            return comp_id == competition_id
+        return include_competition_scoped
+    if scope == "COUNTRY" and norm_country is not None:
+        return ctry.casefold().strip() == norm_country
+    return True
+
+
 def _canonical_alias_matches_scope(
     alias_country: str,
     comp_id: UUID | None,
@@ -316,6 +354,106 @@ class IdentityResolver:
             )
             for team in wanted
         }
+
+    def active_canonical_alias_rows(
+        self,
+        *,
+        normalized_names: Sequence[str] | None = None,
+        as_of: date | None = None,
+        country: str | None = None,
+        competition_id: UUID | None = None,
+        include_competition_scoped: bool = False,
+        team_category: str | None = None,
+    ) -> list[tuple[UUID, str, str, str]]:
+        """Active canonical team aliases resolved through ``product_team_merge_at``.
+
+        Enforces ``valid_from``/``valid_to``, ``scope``, and ``team_category`` rules.
+        """
+        effective_date = as_of or datetime.now(UTC).date()
+        name_filter = ""
+        params: list[Any] = [effective_date, effective_date]
+        if normalized_names is not None:
+            wanted = sorted({name for name in normalized_names if name})
+            if not wanted:
+                return []
+            name_filter = " AND a.normalized_name = ANY(%s)"
+            params.append(wanted)
+        rows = self._execute(
+            f"""SELECT football.product_team_merge_at(a.team_id, statement_timestamp()),
+                       a.alias_name, a.normalized_name, COALESCE(a.country, ''),
+                       a.scope, a.competition_id, COALESCE(a.team_category, ''),
+                       COALESCE(pt.name, '')
+                FROM football.canonical_team_aliases a
+                LEFT JOIN football.product_teams pt
+                  ON pt.team_id = football.product_team_merge_at(a.team_id, statement_timestamp())
+                WHERE a.active
+                  AND (a.valid_from IS NULL OR a.valid_from <= %s)
+                  AND (a.valid_to IS NULL OR a.valid_to >= %s)
+                  AND a.scope <> 'UNSCOPED'
+                  {name_filter}""",
+            tuple(params),
+        )
+        norm_country = country.casefold().strip() if country else None
+        norm_cat = team_category.casefold().strip() if team_category else None
+        results: list[tuple[UUID, str, str, str]] = []
+        for tid, aname, nname, ctry, scope, comp_id, alias_cat, pt_name in rows:
+            if _active_alias_row_allowed(
+                alias_cat,
+                pt_name,
+                scope,
+                comp_id,
+                ctry,
+                norm_cat=norm_cat,
+                norm_country=norm_country,
+                competition_id=competition_id,
+                include_competition_scoped=include_competition_scoped,
+            ):
+                results.append((UUID(str(tid)), str(aname), str(nname), str(ctry)))
+        return results
+
+    def active_canonical_alias_entries(self, *, as_of: date | None = None) -> list[dict[str, Any]]:
+        """Active canonical team alias entries with resolved competition and club roots."""
+        effective_date = as_of or datetime.now(UTC).date()
+        rows = self._execute(
+            f"""SELECT {_ALIAS_ENTRY_JSON}
+                FROM football.canonical_team_aliases a
+                WHERE a.active
+                  AND (a.valid_from IS NULL OR a.valid_from <= %s)
+                  AND (a.valid_to IS NULL OR a.valid_to >= %s)
+                  AND a.scope <> 'UNSCOPED'
+                ORDER BY a.alias_id""",
+            (effective_date, effective_date),
+        )
+        return [dict(row[0]) for row in rows if row[0] is not None]
+
+    def canonical_alias_entries_for_teams(
+        self, team_ids: Iterable[UUID], *, as_of: date | None = None
+    ) -> dict[UUID, list[dict[str, Any]]]:
+        """Each team's active reviewed alias entries across every team merged with it."""
+        wanted = sorted(set(team_ids), key=str)
+        if not wanted:
+            return {}
+        effective_date = as_of or datetime.now(UTC).date()
+        rows = self._execute(
+            f"""SELECT target.team_id,
+                       jsonb_agg({_ALIAS_ENTRY_JSON}
+                                 ORDER BY a.alias_name, coalesce(a.provider_code, ''), a.alias_id)
+                           AS entries
+                FROM unnest(%s::uuid[]) AS target(team_id)
+                CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
+                    football.product_team_merge_at(target.team_id, statement_timestamp()),
+                    statement_timestamp()
+                )) AS member(team_id)
+                JOIN football.canonical_team_aliases a
+                  ON a.team_id = member.team_id
+                 AND a.active
+                 AND (a.valid_from IS NULL OR a.valid_from <= %s)
+                 AND (a.valid_to IS NULL OR a.valid_to >= %s)
+                 AND a.scope <> 'UNSCOPED'
+                GROUP BY target.team_id""",
+            (wanted, effective_date, effective_date),
+        )
+        return {UUID(str(team)): list(entries) for team, entries in rows if entries}
 
     def team(self, team_id: UUID, at: datetime | None = None) -> UUID:
         return self.teams((team_id,), at)[team_id]

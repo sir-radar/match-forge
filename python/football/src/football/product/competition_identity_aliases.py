@@ -359,6 +359,11 @@ class CompetitionAliases:
     @classmethod
     def load(cls, connection: Connection[Any]) -> CompetitionAliases:
         aliases = cls()
+        has_table = connection.execute(
+            "SELECT to_regclass('football.canonical_competition_aliases') IS NOT NULL"
+        ).fetchone()
+        if not (has_table and has_table[0]):
+            return aliases
         for country, name, provider, root in connection.execute(
             """SELECT country_key,normalized_name,coalesce(provider_code,''),
                       football.product_competition_root(competition_id)

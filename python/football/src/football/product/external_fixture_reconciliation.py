@@ -7,7 +7,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from functools import cache
-from itertools import batched
 from typing import Any
 from uuid import UUID
 
@@ -28,16 +27,17 @@ from football.product.external_prediction_recovery import (
     retained_r2bet_binding,
 )
 from football.product.external_predictions import canonical_native_mapping, verified_native_mappings
+from football.product.fixture_matchday_duplicates import resolve_fixtures
+from football.product.fixture_same_day import RESOLUTION_VERSION as SAME_DAY_RESOLUTION_VERSION
 from football.product.fixture_same_event import (
     AUTO_ELIGIBLE,
-    MAX_MEMBERS,
     RESOLUTION_VERSION,
     classify_clusters,
     clusters,
     member_records,
-    resolve_new_fixtures,
     same_event_edges,
 )
+from football.product.matchday_integrity import ORPHAN_RESOLUTION_VERSION
 from football.product.resolution_dispositions import (
     dispositions_ready,
     locked_case_disposition,
@@ -431,6 +431,43 @@ def _native_plan(
     return None
 
 
+_DUPLICATE_RESOLUTION_VERSIONS = (
+    RESOLUTION_VERSION,
+    ORPHAN_RESOLUTION_VERSION,
+    SAME_DAY_RESOLUTION_VERSION,
+)
+
+
+class DuplicateReconciliationError(RuntimeError):
+    """Raised when duplicate fixture reconciliation reports one or more cluster failures."""
+
+    def __init__(self, failures: list[dict[str, Any]], resolved: int = 0) -> None:
+        self.failures = failures
+        self.resolved = resolved
+        first = failures[0] if failures else {}
+        reason = first.get("reason") or first.get("class") or str(first)
+        super().__init__(
+            f"Duplicate fixture reconciliation failed ({len(failures)} failure(s)): {reason}"
+        )
+
+
+def _eligible_duplicate_clusters(preview: dict[str, Any]) -> list[list[UUID]]:
+    """Return each AUTO_ELIGIBLE duplicate cluster as an indivisible, deduplicated unit."""
+    seen: set[frozenset[UUID]] = set()
+    ordered: list[list[UUID]] = []
+    for decision in preview["duplicates"]:
+        if decision["classification"] != AUTO_ELIGIBLE:
+            continue
+        members = sorted({UUID(value) for value in decision["fixtures"]}, key=str)
+        if not members:
+            continue
+        key = frozenset(members)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(members)
+    return ordered
+
+
 def confirmed_duplicate_members(
     connection: Connection[Any], previews: Sequence[dict[str, Any]], since: datetime
 ) -> list[str]:
@@ -450,10 +487,14 @@ def confirmed_duplicate_members(
         member[0]
         for member in connection.execute(
             """SELECT member_fixture_id::text FROM football.fixture_identity_resolutions
-               WHERE member_fixture_id=ANY(%s::uuid[]) AND resolution_version=%s
+               WHERE member_fixture_id=ANY(%s::uuid[])
+                 AND (
+                     resolution_version=ANY(%s::text[])
+                     OR resolution_version LIKE 'FixtureCrossKickoffV1:%%'
+                 )
                  AND resolution_status='DUPLICATE_RESOLVED' AND active AND created_at>=%s
                ORDER BY member_fixture_id""",
-            (fixtures, RESOLUTION_VERSION, since),
+            (fixtures, list(_DUPLICATE_RESOLUTION_VERSIONS), since),
         ).fetchall()
     ]
 
@@ -462,20 +503,16 @@ def apply_batch(
     connection: Connection[Any], requested_at: datetime, preview: dict[str, Any]
 ) -> dict[str, Any]:
     """Recheck duplicates under identity locks and refresh with per-prediction fencing."""
-    fixtures = sorted(
-        {
-            UUID(value)
-            for decision in preview["duplicates"]
-            if decision["classification"] == AUTO_ELIGIBLE
-            for value in decision["fixtures"]
-        }
-    )
     written = 0
-    for page in batched(fixtures, MAX_MEMBERS, strict=False):
-        with connection.transaction():
-            connection.execute("SET LOCAL lock_timeout='2s'")
-            connection.execute("SELECT football.authorize_worker_publication()")
-            written += resolve_new_fixtures(connection, page)
+    failures: list[dict[str, Any]] = []
+    for cluster in _eligible_duplicate_clusters(preview):
+        result = resolve_fixtures(connection, cluster, authorize_worker_publication=True)
+        written += int(result.get("resolved", 0))
+        cluster_failures = list(result.get("failures") or [])
+        if cluster_failures:
+            failures.extend(cluster_failures)
+    if failures:
+        raise DuplicateReconciliationError(failures, resolved=written)
     outcomes: Counter[str] = Counter()
     for case in preview["cases"]:
         if case["reason"] in {
@@ -492,4 +529,8 @@ def apply_batch(
         if category == "DEFERRED":
             raise ValueError(f"External prediction refresh deferred: {case['prediction_id']}")
         outcomes[category] += 1
-    return {"duplicate_resolutions": written, "outcomes": dict(outcomes)}
+    return {
+        "duplicate_resolutions": written,
+        "duplicate_failures": failures,
+        "outcomes": dict(outcomes),
+    }

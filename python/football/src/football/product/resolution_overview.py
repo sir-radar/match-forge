@@ -23,6 +23,7 @@ from football.product.resolution_dispositions import terminal_counts, with_dispo
 from football.product.resolution_errors import classify
 from football.product.resolution_external import EXTERNAL_CASES
 from football.product.resolution_migration import migration_page
+from football.product.resolution_recurrence import recurrence_metrics
 from football.product.resolution_results import RESULT_CASES
 from football.product.result_recovery import RECOVERY_PROVIDERS
 
@@ -31,7 +32,7 @@ EMPTY = {"provider": "", "status": "", "kind": "", "q": "", "case_key": ""}
 SECTION_TIMEOUT_SECONDS = 15
 # Work already running at the response deadline can finish on this pool. Reuse it
 # across requests so repeated reads cannot start unbounded file scans or queries.
-OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=9, thread_name_prefix="resolution-overview")
+OVERVIEW_EXECUTOR = ThreadPoolExecutor(max_workers=10, thread_name_prefix="resolution-overview")
 # The last value each section answered with in this serving process, with when it
 # was read. A section that fails or is slow shows that value, labelled stale,
 # rather than nothing (V3 R13 bounded last-good sections).
@@ -205,6 +206,7 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         "migration": lambda c: migration_counts(c, repo),
         "terminal": terminal_counts,
         "quarantined": quarantined_counts,
+        "recurrence": recurrence_metrics,
     }
     generated = datetime.now(UTC).isoformat()
     futures = {
@@ -245,6 +247,7 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         "stale": stale,
         "categories": categories(sections),
         "priorities": priorities(sections),
+        "recurrence": sections.get("recurrence"),
     }
 
 

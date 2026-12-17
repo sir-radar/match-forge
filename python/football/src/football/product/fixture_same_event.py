@@ -66,6 +66,10 @@ from football.product.competition_identity import competition_markers
 from football.product.competition_structure import RoundStructure, normalize_round
 from football.product.domain import sha256_json
 from football.product.external_match_context import match_name, name_form
+from football.product.fixture_lineage import (
+    canonical_survivor_core_rank,
+    canonical_survivor_rank,
+)
 from football.product.fixture_same_day import WITHDRAWN
 from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -634,24 +638,29 @@ PRIMARY_AUTHORITY_PROVIDER = "soccerway"
 
 def survivor_core_rank(member: Member, single_owned: bool) -> tuple[bool, bool, bool, bool]:
     """Core evidence rank that an earlier provisional decision must never downgrade."""
-    return (
-        member.status not in FINAL_STATUSES,
-        not member.has_history,
-        member.identity_status != "VERIFIED",
-        single_owned and not member.holds_predictions,
+    return canonical_survivor_core_rank(
+        final=member.status in FINAL_STATUSES,
+        has_history=member.has_history,
+        verified=member.identity_status == "VERIFIED",
+        holds_predictions=member.holds_predictions,
+        single_owned_predictions=single_owned,
     )
 
 
 def survivor_rank(
     member: Member, single_owned: bool
-) -> tuple[bool, bool, bool, bool, bool, int, bool, str]:
+) -> tuple[bool, bool, bool, bool, bool, bool, int, bool, str]:
     """Deterministic evidence-driven survivor ranking with Soccerway as primary authority."""
-    return (
-        *survivor_core_rank(member, single_owned),
-        PRIMARY_AUTHORITY_PROVIDER not in member.providers,
-        -len(member.providers),
-        not bool(member.round_name),
-        str(member.fixture_id),
+    return canonical_survivor_rank(
+        final=member.status in FINAL_STATUSES,
+        has_history=member.has_history,
+        verified=member.identity_status == "VERIFIED",
+        holds_predictions=member.holds_predictions,
+        single_owned_predictions=single_owned,
+        primary_authority=PRIMARY_AUTHORITY_PROVIDER in member.providers,
+        provider_count=len(member.providers),
+        has_round_name=bool(member.round_name),
+        fixture_id=member.fixture_id,
     )
 
 

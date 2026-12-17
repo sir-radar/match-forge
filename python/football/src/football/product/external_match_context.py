@@ -18,6 +18,7 @@ from football.product.competition_identity import WOMEN_WORDS as _WOMEN
 from football.product.competition_identity import (
     competition_markers,
     competition_name_key,
+    extract_competition_edition,
     extract_confederation,
 )
 
@@ -32,7 +33,6 @@ _CONCACAF_TEAM_NAMES = {
     "st vincent and the grenadines": "saint vincent and the grenadines",
     "saint vincent grenadines": "saint vincent and the grenadines",
 }
-_SEASON_SUFFIX = re.compile(r"\b((?:19|20)\d{2})(?:\s*[/–-]\s*((?:19|20)\d{2}|\d{2}))?\s*$")
 _ELIDED_APOSTROPHE = re.compile(r"(?i)(?<![a-z0-9])([a-z])['\u2019]([a-z]{2,})")
 
 
@@ -167,17 +167,11 @@ def scoped_name_form(text: str, concacaf: bool) -> NameForm:
 
 
 def competition_season(text: str) -> tuple[str, tuple[int, int] | None]:
-    """Read a trailing edition such as 2026/27 without changing the competition ID."""
-    match = _SEASON_SUFFIX.search(text)
-    if not match:
+    """Read an edition such as 2026/27 without changing the competition ID."""
+    info = extract_competition_edition(text)
+    if info.start_year is None or info.end_year is None:
         return text, None
-    start = int(match[1])
-    end = int(match[2]) if match[2] else start
-    if end < 100:
-        end += start // 100 * 100
-    if end < start:
-        return text, None
-    return text[: match.start()].rstrip(" -–"), (start, end)
+    return info.base_name, (info.start_year, info.end_year)
 
 
 _DEFINITE_ARTICLES = frozenset({"al", "el"})

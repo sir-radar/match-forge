@@ -128,9 +128,11 @@ def competition_name_key(
     "Serie C Grp. B" and "Serie C - Girone B" share one; men's and women's, or
     senior and U19, or UEFA and CAF competitions never do.
     """
-    markers = competition_markers(name or "")
-    resolved_conf = confederation if confederation is not None else extract_confederation(name)
-    text = " ".join(re.findall(r"[a-z0-9]+", fold(name or "")))
+    raw = name or ""
+    markers = competition_markers(raw)
+    resolved_conf = confederation if confederation is not None else extract_confederation(raw)
+    base_name = extract_competition_edition(raw).base_name
+    text = " ".join(re.findall(r"[a-z0-9]+", fold(base_name)))
     for spelling, canonical in _SPELLINGS:
         text = spelling.sub(canonical, text)
     words = frozenset(
@@ -144,8 +146,97 @@ def competition_name_key(
     return CompetitionNameKey(words, markers, resolved_conf)
 
 
-# A season label printed after a competition name: "2018/19", "2019-20", "2025".
-_SEASON_SUFFIX = re.compile(r"\s+(19|20)\d\d([/-]\d{2,4})?\s*$")
+_EDITION_SPAN = r"(?P<start>(?:19|20)\d\d)(?:\s*(?P<sep>[/-]|–|—)\s*(?P<end>(?:19|20)\d\d|\d{2}))?"
+_EDITION_PARENS = re.compile(rf"\(\s*{_EDITION_SPAN}\s*\)")
+_EDITION_TRAILING = re.compile(rf"(?:^|\s+[-–—:/]?\s*){_EDITION_SPAN}\s*$")
+_EDITION_LEADING = re.compile(rf"^\s*{_EDITION_SPAN}\s*[-–—:/]?\s+(?=\S)")
+_EDITION_EMBEDDED = re.compile(rf"\s+[-–—:]?\s*{_EDITION_SPAN}\s+(?=(?:[-–—:]\s*)?\S)")
+_TRAILING_SEP = re.compile(r"[\s\-–—:/]+$")
+_LEADING_SEP = re.compile(r"^[\s\-–—:/]+")
+_BARE_GENERIC_COMPETITION_NAMES = frozenset(
+    {
+        "cup",
+        "league",
+        "liga",
+        "championship",
+        "tournament",
+        "trophy",
+        "shield",
+        "division",
+        "series",
+        "supercup",
+        "super cup",
+        "open",
+        "classic",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CompetitionEdition:
+    """Canonical competition base name and any extracted season/edition year."""
+
+    base_name: str
+    edition: str | None = None
+    start_year: int | None = None
+    end_year: int | None = None
+
+
+def _parse_edition_years(start_raw: str, end_raw: str | None) -> tuple[str, int, int] | None:
+    start = int(start_raw)
+    if end_raw is None:
+        return str(start), start, start
+    end = int(end_raw)
+    if end < 100:
+        end += (start // 100) * 100
+        if end < start:
+            end += 100
+    if end < start or end - start > 2:
+        return None
+    label = str(start) if end == start else f"{start}/{end}"
+    return label, start, end
+
+
+def extract_competition_edition(name: str | None) -> CompetitionEdition:
+    """Separate an edition/season year (e.g. '- 2027', '(2026/27)', '2027 ...') from base name.
+
+    Preserves club/tier numbers and category markers ('1860', 'U19', 'U21', '1. Lig') as
+    well as historical competition names where a bare year is the only distinctive token
+    (e.g. '1905 Cup').
+    """
+    cleaned = " ".join(unicodedata.normalize("NFKC", name or "").strip().split())
+    if not cleaned:
+        return CompetitionEdition(base_name="")
+    for pattern in (
+        _EDITION_PARENS,
+        _EDITION_TRAILING,
+        _EDITION_LEADING,
+        _EDITION_EMBEDDED,
+    ):
+        match = pattern.search(cleaned)
+        if not match:
+            continue
+        parsed = _parse_edition_years(match.group("start"), match.group("end"))
+        if parsed is None:
+            continue
+        label, start, end = parsed
+        candidate = f"{cleaned[: match.start()]} {cleaned[match.end() :]}"
+        candidate = _LEADING_SEP.sub("", _TRAILING_SEP.sub("", " ".join(candidate.split()))).strip()
+        if not candidate:
+            continue
+        if match.group("end") is None and (
+            candidate.casefold() in _BARE_GENERIC_COMPETITION_NAMES or len(candidate) < 2
+        ):
+            continue
+        return CompetitionEdition(
+            base_name=candidate,
+            edition=label,
+            start_year=start,
+            end_year=end,
+        )
+    return CompetitionEdition(base_name=cleaned)
+
+
 # A part of one competition some sources print after its name ("Serie A - Relegation
 # Round", "K-League 1 Final Group A"). Qualification is kept: it can be a competition of
 # its own ("Africa Cup of Nations Qualification"), as can a regional or numbered group.
@@ -223,6 +314,7 @@ class NormalizedCompetition:
     display_name: str
     markers: frozenset[str]
     confederation: str | None
+    edition: str | None = None
 
 
 def format_competition_display_name(country_or_scope: str | None, name: str) -> str:
@@ -250,10 +342,12 @@ def normalize_canonical_competition(
     text = text.replace("\u2019", "'").replace("\u2018", "'")
     text = " ".join(text.strip().split())
     stripped_name, prefix_scope = strip_validated_geography_prefix(text)
+    edition_info = extract_competition_edition(stripped_name)
+    canonical_name = edition_info.base_name
     scope, continent = normalize_geography(prefix_scope or raw_country)
     # If the raw country was generic 'World'/'International' but the competition name
     # carries a specific confederation, keep continent/scope aligned where unambiguous.
-    confederation = extract_confederation(stripped_name)
+    confederation = extract_confederation(canonical_name)
     if scope == "International" and confederation in {
         "uefa",
         "caf",
@@ -273,15 +367,16 @@ def normalize_canonical_competition(
         scope, continent = conf_scopes[confederation]
     country_value = scope or "Unknown"
     continent_value = continent or "Unknown"
-    display_name = format_competition_display_name(scope, stripped_name)
+    display_name = format_competition_display_name(scope, canonical_name)
     return NormalizedCompetition(
-        name=stripped_name,
+        name=canonical_name,
         country=country_value,
         continent=continent_value,
         geographic_scope=scope,
         display_name=display_name,
-        markers=competition_markers(stripped_name),
+        markers=competition_markers(canonical_name),
         confederation=confederation,
+        edition=edition_info.edition,
     )
 
 
@@ -342,9 +437,10 @@ def competition_alias_keys(name: str | None, country: str = "") -> frozenset[str
 def _name_texts(name: str | None, country: str) -> set[str]:
     text = name or ""
     bare, _ = strip_validated_geography_prefix(text)
-    bare = _SEASON_SUFFIX.sub("", bare)
+    bare = extract_competition_edition(bare).base_name
+    text_base = extract_competition_edition(text).base_name
     words = competition_scope(bare).split()
-    variants = {text, _SEASON_SUFFIX.sub("", text), bare, strip_stage_suffix(bare)}
+    variants = {text, text_base, bare, strip_stage_suffix(bare)}
     if words and words[0] in _CONFEDERATIONS:
         variants.add(" ".join(words[1:]))
     country_words = country.split("-") if country else []

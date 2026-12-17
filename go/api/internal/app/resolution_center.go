@@ -82,10 +82,27 @@ func (application *App) runResolution(response http.ResponseWriter, request *htt
 				notifier.WakeResolutionRecovery()
 			}
 		}
-		application.writeJSON(response, http.StatusOK, result.Data)
+		data := result.Data
+		if input.Operation == "read" && input.View == "overview" {
+			data = application.attachWorkerHealth(data)
+		}
+		application.writeJSON(response, http.StatusOK, data)
 		return
 	}
 	application.resolutionDomainFailure(response, input, result)
+}
+
+func (application *App) attachWorkerHealth(data json.RawMessage) json.RawMessage {
+	var body map[string]any
+	if json.Unmarshal(data, &body) != nil || body == nil {
+		return data
+	}
+	body["worker_health"] = application.backlogHealthSnapshot()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return data
+	}
+	return encoded
 }
 
 var resolutionStatusCodes = map[int]string{
@@ -116,8 +133,10 @@ func (application *App) resolutionDomainFailure(response http.ResponseWriter, in
 func (application *App) resolutionBridgeFailure(response http.ResponseWriter, input resolutionRequest, err error) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
+		application.logger.Warn("resolution bridge timed out", "operation", input.Operation, "error", err)
 		application.resolutionError(response, http.StatusGatewayTimeout, "timeout", "The request took too long. Narrow the filters or retry.", true, "")
 	case errors.Is(err, context.Canceled):
+		application.logger.Warn("resolution bridge cancelled", "operation", input.Operation, "error", err)
 		application.resolutionError(response, http.StatusServiceUnavailable, "cancelled", "The request was cancelled", true, "")
 	default:
 		reference := resolutionReference()

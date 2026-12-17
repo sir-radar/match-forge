@@ -13,7 +13,12 @@ from football.identity.names import normalize_team_name
 from football.identity.resolver import IdentityResolver
 from football.product.api_football import inferred_division
 from football.product.competition_geography import db_geographic_scope
-from football.product.competition_identity import normalize_canonical_competition
+from football.product.competition_identity import (
+    competition_name_key,
+    country_slug,
+    normalize_canonical_competition,
+)
+from football.product.competition_identity_aliases import CompetitionAliases
 from football.product.domain import stable_id
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
@@ -22,6 +27,7 @@ from football.product.sync_support import (
     _integer,
     _mapping,
 )
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 
 class ProductIdentityMixin(ProductSyncBase):
@@ -43,7 +49,86 @@ class ProductIdentityMixin(ProductSyncBase):
             )
         )
 
-    def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
+    @staticmethod
+    def _competition_scope_matches(
+        cname: str, cgeo: str, target_slug: str, is_international: bool, target_key: Any
+    ) -> bool:
+        cnorm = normalize_canonical_competition("", cname, cgeo)
+        cgeo_val = (cnorm.geographic_scope or cgeo or "").strip()
+        cslug = country_slug(cgeo_val)
+        scope_ok = (
+            not cslug and cgeo_val.casefold() in {"international", "world"}
+            if is_international
+            else cslug == target_slug
+        )
+        return scope_ok and competition_name_key(cnorm.name) == target_key
+
+    def _match_existing_canonical_competition(
+        self, raw_name: str, raw_country: str | None
+    ) -> UUID | None:
+        norm = normalize_canonical_competition(PROVIDER_CODE, raw_name, raw_country)
+        if not norm.name:
+            return None
+        geo_value = (norm.geographic_scope or norm.country or "").strip()
+        target_slug = country_slug(geo_value)
+        is_international = not target_slug and geo_value.casefold() in {"international", "world"}
+        if not target_slug and not is_international:
+            return None
+        target_key = competition_name_key(norm.name)
+        if not target_key.words or (
+            is_international and len(target_key.words) < 2 and target_key.confederation is None
+        ):
+            return None
+        has_aliases = self.connection.execute(
+            "SELECT to_regclass('football.canonical_competition_aliases') IS NOT NULL"
+        ).fetchone()
+        if has_aliases and has_aliases[0] and target_slug:
+            aliased = CompetitionAliases.load(self.connection).roots(
+                norm.name, target_slug, PROVIDER_CODE
+            )
+            if len(aliased) == 1:
+                return next(iter(aliased))
+            if len(aliased) > 1:
+                return None
+        has_retired = self.connection.execute(
+            "SELECT to_regprocedure('football.product_competition_retired(uuid)') IS NOT NULL"
+        ).fetchone()
+        sql = (
+            """
+            SELECT football.product_competition_root(c.competition_id),
+                   c.name, COALESCE(c.geographic_scope, c.country, '')
+            FROM football.product_competitions c
+            WHERE c.metadata_status = 'VERIFIED'
+              AND NOT football.product_competition_retired(c.competition_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.competition_identity_redirects r
+                  WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id
+              )
+            """
+            if (has_retired and has_retired[0])
+            else """
+            SELECT competition_id, name, COALESCE(geographic_scope, country, '')
+            FROM football.product_competitions
+            WHERE metadata_status = 'VERIFIED'
+            """
+        )
+        matched = {
+            cast(UUID, cid)
+            for cid, cname, cgeo in self.connection.execute(sql).fetchall()
+            if self._competition_scope_matches(
+                cname, cgeo, target_slug, is_international, target_key
+            )
+        }
+        return next(iter(matched)) if len(matched) == 1 else None
+
+    def _competition_id(
+        self,
+        provider_competition_id: str,
+        snapshot_id: UUID,
+        *,
+        raw_name: str | None = None,
+        raw_country: str | None = None,
+    ) -> UUID:
         cache: dict[str, UUID] | None = getattr(self, "_competition_id_cache", None)
         if cache is None:
             cache = {}
@@ -55,7 +140,14 @@ class ProductIdentityMixin(ProductSyncBase):
         if found is not None:
             cache[provider_competition_id] = found
             return found
+        acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+        found = self._mapped_competition_id(provider_competition_id)
+        if found is not None:
+            cache[provider_competition_id] = found
+            return found
         existing = self._existing_competition_id(provider_competition_id)
+        if existing is None and raw_name:
+            existing = self._match_existing_canonical_competition(raw_name, raw_country)
         competition_id = (
             existing
             if existing is not None

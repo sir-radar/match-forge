@@ -15,7 +15,6 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Cursor
-from psycopg.rows import tuple_row
 
 from football.identity.names import normalize_team_name
 from football.identity.resolver import IdentityResolver
@@ -33,18 +32,6 @@ from football.product.external_prediction_matching import (
     decide,
     search_window,
 )
-
-# One reviewed alias with its scope, read at the surviving competition and team records.
-TEAM_ALIAS_ENTRY = """jsonb_build_object(
-    'name', a.alias_name, 'provider_code', a.provider_code, 'alias_kind', a.alias_kind,
-    'provenance', a.provenance, 'confidence', a.confidence,
-    'valid_from', a.valid_from, 'valid_to', a.valid_to,
-    'scope', a.scope, 'country', a.country, 'team_category', a.team_category,
-    'competition_id', football.product_competition_root(a.competition_id),
-    'club', (SELECT jsonb_agg(DISTINCT football.product_team_merge_at(
-                 club.team_id, statement_timestamp()))
-             FROM unnest(a.same_club_team_ids || a.team_id) club(team_id))
-)"""
 
 # Governed decisions that two records are one match: their member stands for its
 # representative. The other kinds (a reschedule, a reassigned provider mapping, a season
@@ -248,7 +235,7 @@ LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=f.fixture_id AND r.active
 WHERE NOT EXISTS (SELECT 1 FROM superseded WHERE fixture_id=f.fixture_id)
 ORDER BY f.kickoff_at,f.fixture_id
-""".replace("{TEAM_ALIAS_ENTRY}", TEAM_ALIAS_ENTRY).replace("{SAME_MATCH}", _SAME_MATCH)
+""".replace("{SAME_MATCH}", _SAME_MATCH)
 
 SOURCE_FACTS = """
 SELECT ep.prediction_id,ep.source_code,ep.prediction_date,ep.competition_text,
@@ -270,16 +257,22 @@ def load_countries(cursor: Cursor[dict[str, Any]]) -> frozenset[str]:
 
 def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> TeamIndex:
     """Names, countries and reviewed alias claims of every surviving team."""
+    resolver = IdentityResolver(cursor.connection)
     rows = cursor.execute(
         """SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
                   name, country, true AS catalogued
-           FROM football.product_teams
-           UNION
-           SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
-                  alias_name AS name, NULL AS country, false AS catalogued
-           FROM football.canonical_team_aliases
-           WHERE active"""
+           FROM football.product_teams"""
     ).fetchall()
+    alias_rows = [
+        {
+            "team_id": team_id,
+            "name": alias_name,
+            "country": None,
+            "catalogued": False,
+        }
+        for team_id, alias_name, _norm, _country in resolver.active_canonical_alias_rows()
+    ]
+    rows = [*rows, *alias_rows]
     names: dict[str, set[UUID]] = defaultdict(set)
     catalogued: dict[str, set[UUID]] = defaultdict(set)
     countries: dict[UUID, set[str]] = defaultdict(set)
@@ -289,14 +282,11 @@ def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> TeamIndex:
             names[normalized].add(team)
             if row["catalogued"]:
                 catalogued[normalized].add(team)
-        if row["country"]:
+        if row["catalogued"] and row["country"]:
             countries[team].add(country_key(row["country"]))
     claims: dict[str, list[TeamAliasEntry]] = defaultdict(list)
-    for row in cursor.execute(
-        f"""SELECT {TEAM_ALIAS_ENTRY} AS entry FROM football.canonical_team_aliases a
-            WHERE a.active ORDER BY a.alias_id"""  # noqa: S608 - fixed fragment above
-    ).fetchall():
-        for entry in team_alias_entries([row["entry"]]):
+    for raw_entry in resolver.active_canonical_alias_entries():
+        for entry in team_alias_entries([raw_entry]):
             claims[normalize_team_name(entry.name)].append(entry)
     return TeamIndex(
         {name: tuple(sorted(teams, key=str)) for name, teams in names.items()},
@@ -328,24 +318,9 @@ def load_candidates(
     return [_candidate(row) for row in rows]
 
 
-_CANONICAL_ALIASES = f"""SELECT target.team_id,
-       jsonb_agg({TEAM_ALIAS_ENTRY}
-                 ORDER BY a.alias_name, coalesce(a.provider_code, ''), a.alias_id) AS entries
-FROM unnest(%s::uuid[]) AS target(team_id)
-CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
-    football.product_team_merge_at(target.team_id, statement_timestamp()),
-    statement_timestamp()
-)) AS member(team_id)
-JOIN football.canonical_team_aliases a ON a.team_id=member.team_id AND a.active
-GROUP BY target.team_id"""  # noqa: S608 - fixed fragment above
-
-
 def canonical_alias_entries(cursor: Cursor[Any], team_ids: Iterable[UUID]) -> dict[UUID, Any]:
     """Each team's reviewed alias entries across every team merged with it."""
-    rows = cursor.connection.cursor(row_factory=tuple_row).execute(
-        _CANONICAL_ALIASES, (sorted(set(team_ids), key=str),)
-    )
-    return {UUID(str(team)): entries for team, entries in rows}
+    return IdentityResolver(cursor.connection).canonical_alias_entries_for_teams(team_ids)
 
 
 def source_facts(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> SourcePrediction:

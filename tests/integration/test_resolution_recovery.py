@@ -497,3 +497,94 @@ def test_recovery_replays_retained_native_observation_without_changing_source_cl
             ).fetchone()
             is None
         )
+
+
+def test_recurrence_kpi_and_backlog_remediation_lock_and_resume(tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from football.product.resolution_backlog_remediation import run_remediation
+    from football.product.resolution_recurrence import recurrence_metrics
+
+    with isolated_database() as url, psycopg.connect(url) as c:
+        empty = recurrence_metrics(c)
+        assert empty["overall"]["resolved_count"] == 0
+        assert empty["overall"]["recurrence_rate"] is None
+        assert empty["overall"]["insufficient_history"] is True
+        assert set(empty["by_entity_type"]) == {
+            "team",
+            "competition",
+            "competition_season",
+            "fixture",
+            "provider_mapping",
+            "external_prediction",
+        }
+
+        # Seed a competition redirect and simulate an active provider mapping recurring on it.
+        copy_id, root_id, snap_id = uuid4(), uuid4(), uuid4()
+        c.execute(
+            """INSERT INTO football.providers (code, name, source_type)
+               VALUES ('api_football', 'API-Football', 'http_api')
+               ON CONFLICT (code) DO NOTHING"""
+        )
+        c.execute(
+            """INSERT INTO football.source_snapshots
+                   (id, provider_id, source_identity, source_revision, repository, git_sha,
+                    acquired_at, manifest_path, manifest_sha256, status)
+               SELECT %s, id, 'test-rec', repeat('a', 40), 'test/repo', repeat('a', 40),
+                      now(), 'manifests/test-rec.json', repeat('b', 64), 'acquired'
+               FROM football.providers WHERE code = 'api_football'""",
+            (snap_id,),
+        )
+        for cid, cname in ((root_id, "Test Cup"), (copy_id, "Test Cup - 2027")):
+            c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (cid,))
+            c.execute(
+                """INSERT INTO football.product_competitions (
+                       competition_id, name, country, continent, competition_type,
+                       season_label, availability_status, source_roles, metadata_status, updated_at
+                   ) VALUES (
+                       %s, %s, 'Iceland', 'Europe', 'CUP', '2027',
+                       'NOT_ENOUGH_HISTORY', '{}'::jsonb, 'VERIFIED', now()
+                   )""",
+                (cid, cname),
+            )
+        decided_at = datetime.now(UTC) - timedelta(hours=2)
+        c.execute(
+            """INSERT INTO football.competition_identity_redirects
+                   (competition_id, root_competition_id, rule, evidence, evidence_sha256,
+                    decided_at)
+               VALUES (
+                   %s, %s, 'provisional_canonical_match_v1', '{}'::jsonb, repeat('c', 64), %s
+               )""",
+            (copy_id, root_id, decided_at),
+        )
+        c.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id, first_seen_at,
+                   last_seen_at, mapping_method, mapping_confidence, source_snapshot_id
+               ) SELECT %s, id, 'rec-comp-1', now(), now(), 'deterministic', 1.0, %s
+               FROM football.providers WHERE code = 'api_football'""",
+            (copy_id, snap_id),
+        )
+        c.commit()
+
+        metrics = recurrence_metrics(c)
+        assert metrics["by_entity_type"]["competition"]["resolved_count"] == 1
+        assert metrics["by_entity_type"]["competition"]["recurrence_count"] == 1
+        assert metrics["by_entity_type"]["competition"]["recurrence_rate"] == 1.0
+        assert metrics["recent_recurrences"][0]["provider_code"] == "api_football"
+
+        # Backlog remediation skips when another session holds the advisory lock, and resumes.
+        with psycopg.connect(url) as lock_conn:
+            locked = lock_conn.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended('resolution-backlog-remediation', 0))"
+            ).fetchone()
+            assert locked == (True,)
+            skipped = run_remediation(c, tmp_path)
+            assert skipped["status"] == "SKIPPED_LOCKED"
+        interrupted = run_remediation(c, tmp_path, stop=lambda: True)
+        assert interrupted["status"] == "INTERRUPTED"
+        assert interrupted["completed"] is False
+        resumed = run_remediation(c, tmp_path, progress=interrupted)
+        assert resumed["status"] == "COMPLETED"
+        assert resumed["completed"] is True

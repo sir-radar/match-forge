@@ -23,6 +23,7 @@ from psycopg.types.json import Jsonb
 from football.identity.countries import club_country_keys, country_keys
 from football.identity.evidence import team_countries
 from football.identity.names import normalize_team_name, team_category
+from football.identity.resolver import IdentityResolver
 
 RULE = "name-country-v1"
 
@@ -142,17 +143,21 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
         normalized = normalize_team_name(name)
         if normalized in aliases:
             teams.setdefault(team_id, Team(team_id)).names.add(normalized)
+    alias_list = sorted(aliases)
     for team_id, name, country in connection.execute(
         "SELECT team_id,normalized_name,country FROM football.product_team_aliases "
-        "WHERE normalized_name = ANY(%(names)s) "
-        "UNION SELECT team_id,normalized_name,country FROM football.canonical_team_aliases "
-        "WHERE active AND normalized_name = ANY(%(names)s)",
-        {"names": sorted(aliases)},
+        "WHERE normalized_name = ANY(%(names)s)",
+        {"names": alias_list},
     ):
         team = teams.setdefault(team_id, Team(team_id))
         team.names.add(name)
         if country:
             team.countries.add(country)
+    for team_id, _aname, norm_name, _country in IdentityResolver(
+        connection
+    ).active_canonical_alias_rows(normalized_names=alias_list):
+        team = teams.setdefault(team_id, Team(team_id))
+        team.names.add(norm_name)
     for team_id, team in teams.items():
         team.squad_side = team_id in squad_sides
     add_team_countries(connection, teams)

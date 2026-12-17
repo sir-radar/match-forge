@@ -24,7 +24,11 @@ type OverviewCategory = { key: string; label: string; count: number | null; desc
 // OWNER: waits for the owner's decision. AUTOMATIC: a scheduled reconciler or recovery resolves it.
 type PriorityDecision = "OWNER" | "AUTOMATIC";
 export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string; decision: PriorityDecision };
-type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }> };
+export type RecurrenceRateBucket = { recurrence_count: number; resolved_count: number; recurrence_rate: number | null; insufficient_history: boolean; target_rate?: number };
+export type RecurrenceEvent = { entity_type: string; canonical_entity_key: string; recreating_event_id: string; provider_code: string | null; original_resolution_ref: string; recreating_operation: string; root_cause: string; detected_at: string };
+export type RecurrenceSummary = { window_days: number; overall: RecurrenceRateBucket; by_entity_type: Record<string, RecurrenceRateBucket>; recent_recurrences: RecurrenceEvent[] };
+export type WorkerHealth = { last_run_at?: string; last_success_at?: string; last_skipped_at?: string; last_status: string; last_duration_ms: number; runs_total: number; failures_total: number; skipped_locked_total?: number; remediated_total: number; remaining_unresolved: number; last_error?: string; running: boolean };
+type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }>; recurrence?: RecurrenceSummary | null; worker_health?: WorkerHealth | null };
 
 export const resolutionViews = ["identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history"] as const;
 export type ResolutionView = (typeof resolutionViews)[number];
@@ -149,7 +153,60 @@ export function parseOverview(value: unknown): Overview {
     if (!Number.isFinite(Date.parse(checked_at))) fail("invalid stale section timestamp");
     return [key, { checked_at, code: string(item.code, "code") }];
   }));
-  return { generated_at, scope: string(data.scope, "scope"), categories, priorities, errors, stale };
+  const recurrence = parseRecurrence(data.recurrence);
+  const worker_health = parseWorkerHealth(data.worker_health);
+  return { generated_at, scope: string(data.scope, "scope"), categories, priorities, errors, stale, recurrence, worker_health };
+}
+
+function parseRecurrenceBucket(value: unknown): RecurrenceRateBucket {
+  const item = record(value);
+  const rate = item.recurrence_rate === null || item.recurrence_rate === undefined ? null : Number(item.recurrence_rate);
+  if (rate !== null && !Number.isFinite(rate)) fail("invalid recurrence rate");
+  return {
+    recurrence_count: integer(item.recurrence_count),
+    resolved_count: integer(item.resolved_count),
+    recurrence_rate: rate,
+    insufficient_history: Boolean(item.insufficient_history),
+    target_rate: typeof item.target_rate === "number" ? item.target_rate : undefined,
+  };
+}
+
+function parseRecurrence(value: unknown): RecurrenceSummary | null {
+  if (value === undefined || value === null) return null;
+  const data = record(value);
+  const byEntity = Object.fromEntries(
+    Object.entries(record(data.by_entity_type)).map(([key, entry]) => [key, parseRecurrenceBucket(entry)]),
+  );
+  const recent = records(data.recent_recurrences).map((item) => ({
+    entity_type: string(item.entity_type, "entity_type"),
+    canonical_entity_key: string(item.canonical_entity_key, "canonical_entity_key"),
+    recreating_event_id: string(item.recreating_event_id, "recreating_event_id"),
+    provider_code: nullableText(item.provider_code, "provider_code"),
+    original_resolution_ref: string(item.original_resolution_ref, "original_resolution_ref"),
+    recreating_operation: string(item.recreating_operation, "recreating_operation"),
+    root_cause: string(item.root_cause, "root_cause"),
+    detected_at: string(item.detected_at, "detected_at"),
+  }));
+  return { window_days: integer(data.window_days), overall: parseRecurrenceBucket(data.overall), by_entity_type: byEntity, recent_recurrences: recent };
+}
+
+function parseWorkerHealth(value: unknown): WorkerHealth | null {
+  if (value === undefined || value === null) return null;
+  const data = record(value);
+  return {
+    last_run_at: typeof data.last_run_at === "string" ? data.last_run_at : undefined,
+    last_success_at: typeof data.last_success_at === "string" ? data.last_success_at : undefined,
+    last_skipped_at: typeof data.last_skipped_at === "string" ? data.last_skipped_at : undefined,
+    last_status: string(data.last_status, "last_status"),
+    last_duration_ms: integer(data.last_duration_ms),
+    runs_total: integer(data.runs_total),
+    failures_total: integer(data.failures_total),
+    skipped_locked_total: typeof data.skipped_locked_total === "number" ? integer(data.skipped_locked_total) : undefined,
+    remediated_total: integer(data.remediated_total),
+    remaining_unresolved: integer(data.remaining_unresolved),
+    last_error: typeof data.last_error === "string" ? data.last_error : undefined,
+    running: Boolean(data.running),
+  };
 }
 
 function parsePreview(value: unknown): Preview {
