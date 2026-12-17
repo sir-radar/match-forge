@@ -64,9 +64,17 @@ type RecommendedSelection struct {
 	EligibleMarketCount   int              `json:"eligible_market_count"`
 	OddsMatchedCount      int              `json:"odds_matched_count"`
 	Reasons               []string         `json:"reasons"`
-	ComparisonNote        string           `json:"comparison_note,omitempty"`
-	Outcome               *string          `json:"outcome,omitempty"`
-	Alignment             *AlignmentScores `json:"alignment,omitempty"`
+	ComparisonNote          string           `json:"comparison_note,omitempty"`
+	Outcome                 *string          `json:"outcome,omitempty"`
+	Alignment               *AlignmentScores `json:"alignment,omitempty"`
+	OriginalRecommendedOdds *float64         `json:"original_recommended_odds,omitempty"`
+	CurrentOdds             *float64         `json:"current_odds,omitempty"`
+	LockedOdds              *float64         `json:"locked_odds,omitempty"`
+	OddsLifecycleState      string           `json:"odds_lifecycle_state,omitempty"`
+	OddsLockedAt            *time.Time       `json:"odds_locked_at,omitempty"`
+	OddsLockReason          *string          `json:"odds_lock_reason,omitempty"`
+	OddsAvailabilityNote    *string          `json:"odds_availability_note,omitempty"`
+	OddsProvider            string           `json:"odds_provider,omitempty"`
 }
 
 // RecommendedFixtureCard groups up to 2 verified recommendations for one canonical fixture.
@@ -108,6 +116,10 @@ type RecommendedDayResponse struct {
 	Timezone                  string                        `json:"timezone"`
 	GlobalDefaultThresholdPct float64                       `json:"global_default_threshold_pct"`
 	PolicyVersion             int64                         `json:"policy_version"`
+	SnapshotID                string                        `json:"snapshot_id,omitempty"`
+	SnapshotStatus            string                        `json:"snapshot_status,omitempty"`
+	PublishedAt               *time.Time                    `json:"published_at,omitempty"`
+	IsEmptySnapshot           bool                          `json:"is_empty_snapshot,omitempty"`
 	OddsProvider              RecommendedOddsProviderStatus `json:"odds_provider"`
 	Summary                   RecommendedSummary            `json:"summary"`
 	Fixtures                  []RecommendedFixtureCard      `json:"fixtures"`
@@ -1109,8 +1121,8 @@ func selectOnePickPerFeature(pool []featurePoolCandidate) []RecommendedFeaturePi
 				ForecastID:            c.entry.ForecastID,
 				ModelAgreementCount:   c.agreementCount,
 				DecimalOdds:           c.decimalOdds,
-				Bookmaker:             oddsrelay.DefaultBookTitle,
-				BookmakerKey:          oddsrelay.DefaultBookmaker,
+				Bookmaker:             fallbackNonEmpty(c.bookmakerName, oddsrelay.DefaultBookTitle),
+				BookmakerKey:          fallbackNonEmpty(c.bookmakerKey, oddsrelay.DefaultBookmaker),
 				OddsUpdatedAt:         c.oddsUpdatedAt,
 				ImpliedProbabilityPct: c.impliedProbPct,
 				EstimatedEVPct:        c.estimatedEVPct,

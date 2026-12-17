@@ -3158,6 +3158,14 @@ export type RecommendedSelection = {
   comparison_note?: string;
   outcome?: HighProbabilityMarketOutcome | null;
   alignment?: RecommendedAlignmentScores;
+  original_recommended_odds?: number;
+  current_odds?: number;
+  locked_odds?: number;
+  odds_lifecycle_state?: "DYNAMIC" | "TEMPORARILY_UNAVAILABLE" | "LOCKED";
+  odds_locked_at?: string;
+  odds_lock_reason?: string;
+  odds_availability_note?: string;
+  odds_provider?: string;
 };
 
 export type RecommendedFixtureCard = {
@@ -3193,6 +3201,10 @@ export type RecommendedDayResponse = {
   timezone: string;
   global_default_threshold_pct: number;
   policy_version: number;
+  snapshot_id?: string;
+  snapshot_status?: string;
+  published_at?: string;
+  is_empty_snapshot?: boolean;
   odds_provider: RecommendedOddsProviderStatus;
   summary: RecommendedSummary;
   fixtures: RecommendedFixtureCard[];
@@ -3257,6 +3269,14 @@ function parseRecommendedSelection(rawSel: unknown): RecommendedSelection {
     comparison_note: s.comparison_note === undefined || s.comparison_note === null ? undefined : String(s.comparison_note),
     ...(entryOutcome === null ? {} : { outcome: entryOutcome }),
     ...(alignment === undefined ? {} : { alignment }),
+    ...(s.original_recommended_odds === undefined || s.original_recommended_odds === null ? {} : { original_recommended_odds: numeric(s.original_recommended_odds, "original_recommended_odds") }),
+    ...(s.current_odds === undefined || s.current_odds === null ? {} : { current_odds: numeric(s.current_odds, "current_odds") }),
+    ...(s.locked_odds === undefined || s.locked_odds === null ? {} : { locked_odds: numeric(s.locked_odds, "locked_odds") }),
+    ...(s.odds_lifecycle_state === undefined || s.odds_lifecycle_state === null ? {} : { odds_lifecycle_state: oneOf(s.odds_lifecycle_state, "odds_lifecycle_state", ["DYNAMIC", "TEMPORARILY_UNAVAILABLE", "LOCKED"] as const) }),
+    ...(s.odds_locked_at === undefined || s.odds_locked_at === null ? {} : { odds_locked_at: timestamp(s.odds_locked_at, "odds_locked_at") }),
+    ...(s.odds_lock_reason === undefined || s.odds_lock_reason === null ? {} : { odds_lock_reason: String(s.odds_lock_reason) }),
+    ...(s.odds_availability_note === undefined || s.odds_availability_note === null ? {} : { odds_availability_note: String(s.odds_availability_note) }),
+    ...(s.odds_provider === undefined || s.odds_provider === null ? {} : { odds_provider: String(s.odds_provider) }),
   };
 }
 
@@ -3269,6 +3289,10 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
     timezone: text(root.timezone, "timezone"),
     global_default_threshold_pct: percentage(root.global_default_threshold_pct, "global_default_threshold_pct"),
     policy_version: integer(root.policy_version, "policy_version", 0),
+    ...(root.snapshot_id === undefined || root.snapshot_id === null ? {} : { snapshot_id: String(root.snapshot_id) }),
+    ...(root.snapshot_status === undefined || root.snapshot_status === null ? {} : { snapshot_status: String(root.snapshot_status) }),
+    ...(root.published_at === undefined || root.published_at === null ? {} : { published_at: timestamp(root.published_at, "published_at") }),
+    ...(root.is_empty_snapshot === undefined || root.is_empty_snapshot === null ? {} : { is_empty_snapshot: boolean(root.is_empty_snapshot, "is_empty_snapshot") }),
     odds_provider: {
       provider: text(prov.provider, "provider"),
       bookmaker: text(prov.bookmaker, "bookmaker"),

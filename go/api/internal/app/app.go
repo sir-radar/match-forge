@@ -44,6 +44,7 @@ type App struct {
 	snapshotWriter     *DecisionSnapshotWriter
 	oddsCaptureMu      sync.Mutex
 	oddsCaptureWriter  *OddsQuoteCaptureWriter
+	now                func() time.Time
 }
 
 // New constructs the operational API without starting network listeners.
@@ -337,6 +338,9 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	}
 	if application.config.OddFeedsEnabled && application.config.OddFeedsCollectionInterval > 0 {
 		go application.runOddFeedsCollectionSchedule(ctx)
+	}
+	if application.config.RecommendedOddsRefreshInterval > 0 {
+		go application.runRecommendedOddsLifecycleSchedule(ctx)
 	}
 }
 
