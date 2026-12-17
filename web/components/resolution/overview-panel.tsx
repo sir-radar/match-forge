@@ -91,6 +91,42 @@ export async function OverviewPanel() {
         </div>)}
       </dl>
     </details>}
+    {(overview.recurrence || overview.worker_health) && <div className="grid grid-cols-1 gap-px bg-mf-high lg:grid-cols-2">
+      {overview.recurrence && <section aria-label="Conflict recurrence KPI" className="grid gap-2 bg-mf-container p-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold">Previously resolved conflict recurrence ({overview.recurrence.window_days}d)</h3>
+          <span className="text-sm font-semibold tabular-nums">
+            {overview.recurrence.overall.insufficient_history || overview.recurrence.overall.recurrence_rate === null
+              ? "Insufficient history"
+              : `${(overview.recurrence.overall.recurrence_rate * 100).toFixed(2)}% (${overview.recurrence.overall.recurrence_count}/${overview.recurrence.overall.resolved_count})`}
+          </span>
+        </div>
+        <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+          {Object.entries(overview.recurrence.by_entity_type).map(([kind, bucket]) => <div key={kind}>
+            <dt className="mf-muted">{kind.replace("_", " ")}</dt>
+            <dd className="font-medium tabular-nums">
+              {bucket.insufficient_history || bucket.recurrence_rate === null
+                ? `— (${bucket.recurrence_count}/0)`
+                : `${(bucket.recurrence_rate * 100).toFixed(2)}% (${bucket.recurrence_count}/${bucket.resolved_count})`}
+            </dd>
+          </div>)}
+        </dl>
+      </section>}
+      {overview.worker_health && <section aria-label="Autonomous remediation worker health" className="grid gap-2 bg-mf-container p-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold">Autonomous backlog remediation</h3>
+          <span className="mf-badge">{overview.worker_health.running ? "RUNNING" : overview.worker_health.last_status}</span>
+        </div>
+        <dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+          <div><dt className="mf-muted">Runs</dt><dd className="font-medium tabular-nums">{overview.worker_health.runs_total}</dd></div>
+          <div><dt className="mf-muted">Failures</dt><dd className="font-medium tabular-nums">{overview.worker_health.failures_total}</dd></div>
+          <div><dt className="mf-muted">Remediated</dt><dd className="font-medium tabular-nums">{overview.worker_health.remediated_total}</dd></div>
+          <div><dt className="mf-muted">Remaining</dt><dd className="font-medium tabular-nums">{overview.worker_health.remaining_unresolved}</dd></div>
+        </dl>
+        {overview.worker_health.last_success_at && <p className="mf-muted text-xs">Last success: {checkedAt(overview.worker_health.last_success_at)}</p>}
+        {overview.worker_health.last_error && <p className="text-xs text-red-600">{overview.worker_health.last_error}</p>}
+      </section>}
+    </div>}
     {overview.priorities.length ? <>
       <PriorityList label="Needs your decision" items={overview.priorities.filter((item) => item.decision === "OWNER")} empty="Nothing is waiting for your decision." />
       <PriorityList label="Resolving automatically" items={overview.priorities.filter((item) => item.decision === "AUTOMATIC")} empty="No cases are waiting for automatic reassessment." />

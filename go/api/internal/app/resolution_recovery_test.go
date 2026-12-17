@@ -90,3 +90,44 @@ func TestResolutionRecoveryWakeCoalesces(t *testing.T) {
 		t.Fatal("wake was lost or duplicated")
 	}
 }
+
+type backlogStubRunner struct {
+	unavailableSyncRunner
+	calls int
+}
+
+func (runner *backlogStubRunner) Resolution(_ context.Context, input resolutionRequest) (resolutionResult, error) {
+	runner.calls++
+	if input.Operation == "run_backlog_remediation" {
+		return resolutionResult{
+			StatusCode: 200,
+			Data:       json.RawMessage(`{"status":"COMPLETED","remediated":3,"remaining_unresolved":1}`),
+		}, nil
+	}
+	return resolutionResult{StatusCode: 200, Data: json.RawMessage(`{}`)}, nil
+}
+
+func TestBacklogRemediationSingleFlightAndHealth(t *testing.T) {
+	runner := &backlogStubRunner{}
+	application := newAdminTestApp(runner)
+	if !application.RunBacklogRemediationOnce(context.Background()) {
+		t.Fatal("expected backlog remediation to run")
+	}
+	health := application.backlogHealthSnapshot()
+	if health.LastStatus != "COMPLETED" || health.RemediatedTotal != 3 || health.RemainingUnresolved != 1 || health.RunsTotal != 1 {
+		t.Fatalf("unexpected health snapshot: %+v", health)
+	}
+	application.backlogRunning.Store(true)
+	if application.RunBacklogRemediationOnce(context.Background()) {
+		t.Fatal("expected concurrent backlog remediation to be skipped")
+	}
+	application.backlogRunning.Store(false)
+	attached := application.attachWorkerHealth(json.RawMessage(`{"scope":"all"}`))
+	var parsed map[string]any
+	if err := json.Unmarshal(attached, &parsed); err != nil {
+		t.Fatalf("failed to parse attached overview: %v", err)
+	}
+	if _, ok := parsed["worker_health"]; !ok {
+		t.Fatal("expected worker_health in overview payload")
+	}
+}

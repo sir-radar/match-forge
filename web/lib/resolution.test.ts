@@ -82,3 +82,30 @@ it("exposes QUARANTINED filter and primary/secondary tab grouping", async () => 
   expect(KNOWN_PROVIDERS.some((entry) => entry.value === "openfootball")).toBe(true);
   expect([...PRIMARY_TABS, ...SECONDARY_TABS]).toEqual(TABS);
 });
+
+it("parses recurrence KPI and worker health from overview", () => {
+  const parsed = parseOverview({
+    generated_at: "2026-12-17T10:00:00Z",
+    scope: "all",
+    categories: [],
+    priorities: [],
+    errors: {},
+    recurrence: {
+      window_days: 30,
+      overall: { recurrence_count: 0, resolved_count: 10, recurrence_rate: 0, insufficient_history: false, target_rate: 0 },
+      by_entity_type: { team: { recurrence_count: 0, resolved_count: 10, recurrence_rate: 0, insufficient_history: false } },
+      recent_recurrences: [],
+    },
+    worker_health: {
+      last_status: "COMPLETED",
+      last_duration_ms: 42,
+      runs_total: 1,
+      failures_total: 0,
+      remediated_total: 3,
+      remaining_unresolved: 0,
+      running: false,
+    },
+  });
+  expect(parsed.recurrence?.overall.recurrence_rate).toBe(0);
+  expect(parsed.worker_health?.last_status).toBe("COMPLETED");
+});
