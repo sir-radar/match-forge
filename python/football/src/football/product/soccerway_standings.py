@@ -682,6 +682,9 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE has_route) AS with_route,
             COUNT(*) FILTER (WHERE NOT has_route) AS without_route,
             COUNT(*) FILTER (WHERE has_snapshot) AS with_observed_snapshot,
+            COUNT(*) FILTER (
+                WHERE has_snapshot AND last_error IS NOT NULL AND last_error <> %s
+            ) AS with_observed_snapshot_and_error,
             COUNT(*) FILTER (WHERE fresh_24h) AS fresh_within_24h,
             COUNT(*) FILTER (WHERE has_snapshot AND NOT fresh_24h) AS stale_over_24h,
             COUNT(*) FILTER (WHERE last_attempt_at IS NULL) AS never_synced,
@@ -716,6 +719,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             SOCCERWAY_PROVIDER,
             _STANDINGS_SYNC_PREFIX,
             SOCCERWAY_PROVIDER,
+            _NO_FEED_ERROR,
             _NO_FEED_ERROR,
         ),
     ).fetchall()
@@ -756,28 +760,46 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
               AND f.kickoff_at <= clock_timestamp() + interval '14 days'
               AND f.identity_status = 'VERIFIED'
         ),
+        snap_teams AS (
+            SELECT DISTINCT s.competition_id,
+                   football.product_team_merge_at(e.team_id, statement_timestamp()) AS team_id
+            FROM football.product_standings_snapshots s
+            JOIN football.product_standings_snapshot_entries e ON e.snapshot_id = s.snapshot_id
+            WHERE s.source_kind = 'PROVIDER_OBSERVED'
+              AND s.validation_status = 'COMPLETE'
+              AND s.source_provider_code <> 'matchforge_results'
+              AND s.captured_at >= clock_timestamp() - interval '14 days'
+        ),
         cov AS (
             SELECT vf.*,
-                   EXISTS (
-                       SELECT 1 FROM football.product_standings s
-                       WHERE s.competition_id = vf.competition_id
-                         AND football.product_team_merge_at(s.team_id, statement_timestamp())
-                             = vf.home_id
-                         AND s.source_provider_code <> 'matchforge_results'
+                   (
+                       EXISTS (
+                           SELECT 1 FROM snap_teams t
+                           WHERE t.competition_id = vf.competition_id AND t.team_id = vf.home_id
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM football.product_standings s
+                           WHERE s.competition_id = vf.competition_id
+                             AND football.product_team_merge_at(s.team_id, statement_timestamp())
+                                 = vf.home_id
+                             AND s.source_provider_code <> 'matchforge_results'
+                       )
                    ) AS has_h,
-                   EXISTS (
-                       SELECT 1 FROM football.product_standings s
-                       WHERE s.competition_id = vf.competition_id
-                         AND football.product_team_merge_at(s.team_id, statement_timestamp())
-                             = vf.away_id
-                         AND s.source_provider_code <> 'matchforge_results'
+                   (
+                       EXISTS (
+                           SELECT 1 FROM snap_teams t
+                           WHERE t.competition_id = vf.competition_id AND t.team_id = vf.away_id
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM football.product_standings s
+                           WHERE s.competition_id = vf.competition_id
+                             AND football.product_team_merge_at(s.team_id, statement_timestamp())
+                                 = vf.away_id
+                             AND s.source_provider_code <> 'matchforge_results'
+                       )
                    ) AS has_a,
                    EXISTS (
-                       SELECT 1 FROM football.product_standings_snapshots s
-                       WHERE s.competition_id = vf.competition_id
-                         AND s.source_kind = 'PROVIDER_OBSERVED'
-                         AND s.validation_status = 'COMPLETE'
-                         AND s.source_provider_code <> 'matchforge_results'
+                       SELECT 1 FROM snap_teams t WHERE t.competition_id = vf.competition_id
                    ) AS has_snap
             FROM vf
         )
@@ -821,6 +843,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         "with_stored_route": 0,
         "without_stored_route": 0,
         "with_observed_snapshot": 0,
+        "with_observed_snapshot_and_error": 0,
         "fresh_within_24h": 0,
         "stale_over_24h": 0,
         "never_synced": 0,
@@ -843,6 +866,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             with_route,
             without_route,
             with_snap,
+            with_snap_and_err,
             fresh_24h,
             stale_24h,
             never_synced,
@@ -863,6 +887,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             "with_route": int(with_route),
             "without_route": int(without_route),
             "with_observed_snapshot": int(with_snap),
+            "with_observed_snapshot_and_error": int(with_snap_and_err),
             "fresh_within_24h": int(fresh_24h),
             "stale_over_24h": int(stale_24h),
             "never_synced": int(never_synced),
@@ -883,6 +908,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         aggregate["with_stored_route"] += bucket["with_route"]
         aggregate["without_stored_route"] += bucket["without_route"]
         aggregate["with_observed_snapshot"] += bucket["with_observed_snapshot"]
+        aggregate["with_observed_snapshot_and_error"] += bucket["with_observed_snapshot_and_error"]
         aggregate["fresh_within_24h"] += bucket["fresh_within_24h"]
         aggregate["stale_over_24h"] += bucket["stale_over_24h"]
         aggregate["never_synced"] += bucket["never_synced"]
