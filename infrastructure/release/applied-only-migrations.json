@@ -55,5 +55,11 @@
     "disposition": "MERGED_MIGRATION_APPLIED_RETAINED",
     "reason": "The operating Goose ledger records this migration applied at 2026-12-11T03:33:35.096Z. Its SQL and registered behavior test are included in PR #1123 (7302146b); the migration declaration says previous-build-compatible. The currently running source predates #1123, so the release agent reports the version as applied-only. Retain the ledger row and schema effects while #1123's reviewed migration is shipped.",
     "reference": "https://github.com/sir-radar/match-forge/pull/1123"
+  },
+  {
+    "version": 20261217005016,
+    "disposition": "MERGED_MIGRATION_APPLIED_RETAINED",
+    "reason": "The operating Goose ledger records this migration applied at 2026-12-17T01:03:17.172Z. Its SQL (20261217005016_recovery_scope_unrecoverable_raw_file.sql) and registered behavior test (tests/integration/test_migration_20261217005016.py) are included in PR #1448 (98c7b2ba); the migration declaration says previous-build-compatible. The currently running source (e4114edf) predates #1448, so the release agent and operation worker report the version as applied-only. Retain the ledger row and schema effects while #1448's reviewed migration is shipped.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/1448"
   }
 ]
