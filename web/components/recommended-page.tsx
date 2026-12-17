@@ -86,15 +86,19 @@ export function RecommendedPage() {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  const fetchDay = useCallback((targetDate: string, forceRefresh = false, signal?: AbortSignal) => {
+    const query = new URLSearchParams({
+      date: targetDate,
+      timezone: DISPLAY_TIME_ZONE,
+      ...(forceRefresh ? { refresh: "true" } : {}),
+    });
+    return api.recommendedDay(query, signal);
+  }, []);
+
   const loadDay = useCallback(async (targetDate: string, forceRefresh = false, signal?: AbortSignal) => {
     if (!validDay(targetDate)) return;
     try {
-      const query = new URLSearchParams({
-        date: targetDate,
-        timezone: DISPLAY_TIME_ZONE,
-        ...(forceRefresh ? { refresh: "true" } : {}),
-      });
-      const result = await api.recommendedDay(query, signal);
+      const result = await fetchDay(targetDate, forceRefresh, signal);
       setData(result);
       setCompetitionFilter("ALL");
       setError(null);
@@ -107,7 +111,7 @@ export function RecommendedPage() {
         setRefreshing(false);
       }
     }
-  }, []);
+  }, [fetchDay]);
 
   const selectDate = useCallback((next: string) => {
     if (!validDay(next) || next === date) return;
@@ -125,9 +129,24 @@ export function RecommendedPage() {
   useEffect(() => {
     if (!validDay(date)) return;
     const controller = new AbortController();
-    void loadDay(date, false, controller.signal);
+    fetchDay(date, false, controller.signal)
+      .then((result) => {
+        setData(result);
+        setCompetitionFilter("ALL");
+        setError(null);
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setError(err instanceof Error ? err.message : "Failed to load recommended picks.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      });
     return () => controller.abort();
-  }, [date, loadDay]);
+  }, [date, fetchDay]);
 
   const competitions = useMemo(() => {
     if (!data) return [];

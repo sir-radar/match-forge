@@ -293,52 +293,60 @@ func (store *PostgresProductStore) loadRecommendedDayFixtures(
 	result := make([]recommendedFixtureRow, 0)
 	now := time.Now()
 	for rows.Next() {
-		var comp Competition
-		var fix Fixture
-		var sourceJSON, probabilities []byte
-		var forecastID *string
-		var homeMean, awayMean *float64
-		if err := rows.Scan(
-			&comp.ID, &comp.Name, &comp.Country, &comp.Continent,
-			&comp.Division, &comp.Type, &comp.Season,
-			&comp.Availability.Fixtures, &comp.Availability.Results,
-			&comp.Availability.Standings, &comp.Availability.H2H,
-			&comp.Availability.Forecast, &comp.Availability.XG,
-			&comp.Availability.TeamStats, &comp.AvailabilityStatus, &sourceJSON,
-			&fix.ID, &fix.KickoffAt, &fix.Status,
-			&fix.Home.ID, &fix.Home.Name, &fix.Home.CrestURL,
-			&fix.Away.ID, &fix.Away.Name, &fix.Away.CrestURL,
-			&fix.HomeScore, &fix.AwayScore, &fix.ResultScoreBasis, &fix.Venue, &fix.Round,
-			&fix.ForecastAvailability, &forecastID, &homeMean, &awayMean, &probabilities,
-		); err != nil {
+		row, err := scanRecommendedFixtureRow(rows, now)
+		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(sourceJSON, &comp.Sources); err != nil {
-			return nil, err
-		}
-		if comp.Sources == nil {
-			comp.Sources = map[string][]string{}
-		}
-		if forecastID != nil && homeMean != nil && awayMean != nil {
-			forecast := &ForecastSummary{
-				ID:                *forecastID,
-				ExpectedHomeGoals: *homeMean,
-				ExpectedAwayGoals: *awayMean,
-			}
-			if err := json.Unmarshal(probabilities, &forecast.Probabilities); err != nil {
-				return nil, err
-			}
-			fix.Forecast = forecast
-		}
-		fix.GoalScorers = []LiveEvent{}
-		fix.Freshness = "UNKNOWN"
-		fix.LifecycleState, fix.RecoveryBlocker = lifecycleState(fix.Status, fix.KickoffAt, now, nil)
-		result = append(result, recommendedFixtureRow{competition: comp, fixture: fix})
+		result = append(result, row)
 	}
 	if err := validateFixtureRoute(ctx, store.pool, relation, rows.Err()); err != nil {
 		return nil, err
 	}
 	return result, nil
+}
+
+func scanRecommendedFixtureRow(row interface{ Scan(...any) error }, now time.Time) (recommendedFixtureRow, error) {
+	var comp Competition
+	var fix Fixture
+	var sourceJSON, probabilities []byte
+	var forecastID *string
+	var homeMean, awayMean *float64
+	if err := row.Scan(
+		&comp.ID, &comp.Name, &comp.Country, &comp.Continent,
+		&comp.Division, &comp.Type, &comp.Season,
+		&comp.Availability.Fixtures, &comp.Availability.Results,
+		&comp.Availability.Standings, &comp.Availability.H2H,
+		&comp.Availability.Forecast, &comp.Availability.XG,
+		&comp.Availability.TeamStats, &comp.AvailabilityStatus, &sourceJSON,
+		&fix.ID, &fix.KickoffAt, &fix.Status,
+		&fix.Home.ID, &fix.Home.Name, &fix.Home.CrestURL,
+		&fix.Away.ID, &fix.Away.Name, &fix.Away.CrestURL,
+		&fix.HomeScore, &fix.AwayScore, &fix.ResultScoreBasis, &fix.Venue, &fix.Round,
+		&fix.ForecastAvailability, &forecastID, &homeMean, &awayMean, &probabilities,
+	); err != nil {
+		return recommendedFixtureRow{}, err
+	}
+	if err := json.Unmarshal(sourceJSON, &comp.Sources); err != nil {
+		return recommendedFixtureRow{}, err
+	}
+	if comp.Sources == nil {
+		comp.Sources = map[string][]string{}
+	}
+	if forecastID != nil && homeMean != nil && awayMean != nil {
+		forecast := &ForecastSummary{
+			ID:                *forecastID,
+			ExpectedHomeGoals: *homeMean,
+			ExpectedAwayGoals: *awayMean,
+		}
+		if err := json.Unmarshal(probabilities, &forecast.Probabilities); err != nil {
+			return recommendedFixtureRow{}, err
+		}
+		fix.Forecast = forecast
+	}
+	fix.GoalScorers = []LiveEvent{}
+	fix.Freshness = "UNKNOWN"
+	fix.LifecycleState, fix.RecoveryBlocker = lifecycleState(fix.Status, fix.KickoffAt, now, nil)
+	return recommendedFixtureRow{competition: comp, fixture: fix}, nil
 }
 
 func (store *PostgresProductStore) loadCanonicalTeamAliases(
