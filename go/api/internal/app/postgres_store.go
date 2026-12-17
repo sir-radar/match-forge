@@ -141,6 +141,9 @@ func (store *PostgresProductStore) FixtureSnapshot(ctx context.Context, filters 
 		return nil, "", err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return nil, "", err
+	}
 	checkpoint := ""
 	if len(scopes) > 0 {
 		if checkpoint, err = readEventCheckpoint(ctx, tx, scopes); err != nil {
@@ -239,19 +242,20 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		) observation ON true
 		` + servedResourceJoin("event_resource", "NORMALIZED_EVENTS", "events") + `
 		` + rivalryJoin + `
-		LEFT JOIN LATERAL (` + recoverySignalSQL + `) recovery
-		  ON pf.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
-		 AND pf.kickoff_at < clock_timestamp() - interval '4 hours'
+		LEFT JOIN LATERAL (
+			SELECT r.*
+			FROM (SELECT 1 WHERE pf.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+			                AND pf.kickoff_at < clock_timestamp() - interval '4 hours') overdue
+			JOIN LATERAL (` + recoverySignalSQL + `) r ON true
+		) recovery ON true
 		LEFT JOIN LATERAL (
 			-- Score diagnostics only for in-play fixtures still missing a score.
-			SELECT canonical.identity_status, EXISTS (
+			SELECT pf.identity_status, EXISTS (
 				SELECT 1 FROM football.product_provider_fixture_observations bound
 				WHERE bound.canonical_fixture_id = pf.fixture_id
 				  AND bound.provider_code IN ('fotmob','pitchapi')
 			) AS live_provider_bound
-			FROM football.product_fixtures canonical
-			WHERE canonical.fixture_id = pf.fixture_id
-			  AND COALESCE(observation.home_score, pf.home_score) IS NULL
+			WHERE COALESCE(observation.home_score, pf.home_score) IS NULL
 			  AND COALESCE(observation.canonical_status, pf.status) IN ('LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
 		) coverage ON true
 		LEFT JOIN football.product_event_entities event_version

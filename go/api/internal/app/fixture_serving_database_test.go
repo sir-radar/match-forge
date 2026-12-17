@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -585,5 +586,133 @@ func TestServingDatabasePlacesDateOnlyFixturesOnTheirDate(t *testing.T) {
 				t.Errorf("%s %s: %d fixtures, want %d", zone, date, got, want)
 			}
 		}
+	}
+}
+
+func TestServingDatabaseFixtureForecastSupersessionAndInterpretation(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Forecast supersession")
+	kickoff := time.Date(2031, time.March, 10, 15, 0, 0, 0, time.UTC)
+	fixtureID := seedFixtureForSeason(t, pool, competition, home, away, season, kickoff)
+	mustExec(t, pool, `UPDATE football.product_fixtures SET identity_status='VERIFIED', forecast_availability='FORECAST_AVAILABLE' WHERE fixture_id=$1`, fixtureID)
+
+	oldForecastID := "11111111-1111-4111-8111-111111111111"
+	newForecastID := "22222222-2222-4222-8222-222222222222"
+	oldCreated := kickoff.Add(-4 * time.Hour)
+	newCreated := kickoff.Add(-2 * time.Hour)
+
+	mustExec(t, pool, `
+		INSERT INTO football.product_forecasts(
+			forecast_id, semantic_sha256, fixture_id, model_label, model_algorithm_version,
+			model_artifact_sha256, created_at, football_cutoff, knowledge_cutoff, knowledge_mode,
+			forecast_horizon, predictive_input_snapshot_sha256, context_snapshot_sha256,
+			revision_reason_codes, new_information_ids,
+			expected_home_goals, expected_away_goals, probabilities, score_matrix,
+			payload_sha256, publication_mode
+		) VALUES (
+			$1, repeat('1', 64), $2, 'MVP_FORECAST', 'v1',
+			repeat('a', 64), $3, $3, $3, 'bitemporal',
+			'24H', repeat('b', 64), repeat('c', 64),
+			'[]'::jsonb, '[]'::jsonb,
+			1.2, 1.1, '{"home":0.40,"draw":0.30,"away":0.30}'::jsonb, '[[0.1]]'::jsonb,
+			repeat('d', 64), 'MVP_OWNER_AUTHORIZED'
+		)`, oldForecastID, fixtureID, oldCreated)
+
+	mustExec(t, pool, `
+		INSERT INTO football.product_forecasts(
+			forecast_id, semantic_sha256, fixture_id, model_label, model_algorithm_version,
+			model_artifact_sha256, created_at, football_cutoff, knowledge_cutoff, knowledge_mode,
+			forecast_horizon, supersedes_forecast_id, predictive_input_snapshot_sha256, context_snapshot_sha256,
+			revision_reason_codes, new_information_ids,
+			expected_home_goals, expected_away_goals, probabilities, score_matrix,
+			payload_sha256, publication_mode
+		) VALUES (
+			$1, repeat('2', 64), $2, 'MVP_FORECAST', 'v1',
+			repeat('a', 64), $3, $3, $3, 'bitemporal',
+			'6H', $4, repeat('e', 64), repeat('f', 64),
+			'[]'::jsonb, '[]'::jsonb,
+			2.2, 0.6, '{"home":0.85,"draw":0.10,"away":0.05}'::jsonb, '[[0.1]]'::jsonb,
+			repeat('0', 64), 'MVP_OWNER_AUTHORIZED'
+		)`, newForecastID, fixtureID, newCreated, oldForecastID)
+
+	workID := "33333333-3333-4333-8333-333333333333"
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO football.work_items(
+			work_id, work_type, semantic_key, input_hash, state, priority, available_at,
+			max_attempts, retry_base_seconds, retry_cap_seconds, retry_multiplier, dependencies_sealed
+		) VALUES (
+			$1::uuid, 'READ_MODEL_PROJECTION', $2, repeat('1', 64), 'PENDING', 1, now(),
+			3, 1.0, 10.0, 2.0, false
+		)`, workID, "test-interp-"+workID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE football.work_items SET dependencies_sealed = true WHERE work_id = $1::uuid`, workID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	insertReport := func(fp string, registeredAt time.Time, marketsJSON string) {
+		inputJSON := fmt.Sprintf(
+			`{"report_kind":"INTERPRETATION","scope_id":%q,"horizon":"LATEST","source_fingerprint":%q,"policy_version":"pre-match-revisions-v2","code_commit_sha":%q,"dependency_lock_sha256":%q}`,
+			newForecastID, fp, strings.Repeat("a", 40), strings.Repeat("b", 64),
+		)
+		mustExec(t, pool, `
+			INSERT INTO football.product_read_reports(
+				input_sha256, work_id, report_kind, scope_id, horizon, source_fingerprint,
+				source_observed_at, input_bytes, record_bytes, record_sha256, registered_at
+			) VALUES (
+				encode(sha256(convert_to($1::text, 'UTF8')), 'hex'),
+				$2::uuid, 'INTERPRETATION', $3::uuid, 'LATEST', $4::text,
+				$5, convert_to($1::text, 'UTF8'), convert_to($6::text, 'UTF8'),
+				encode(sha256(convert_to($6::text, 'UTF8')), 'hex'),
+				$7
+			)`, inputJSON, workID, newForecastID, fp, newCreated, marketsJSON, registeredAt)
+	}
+	// Insert an older and a newer INTERPRETATION/LATEST report for the newer forecast.
+	insertReport(strings.Repeat("1", 64), newCreated.Add(time.Minute), `{"markets":[]}`)
+	latestInterp := `{"markets":[{"market_id":"DOUBLE_CHANCE","group":"MATCH_RESULT","label":"Double Chance","selections":[{"key":"HOME_OR_DRAW","label":"1X","probability":0.95,"exact":true}]}]}`
+	insertReport(strings.Repeat("2", 64), newCreated.Add(2*time.Minute), latestInterp)
+
+	store := NewPostgresProductStore(pool)
+	eligible, err := store.loadEligibleFixtureForecasts(ctx, pool, []string{fixtureID})
+	if err != nil {
+		t.Fatalf("loadEligibleFixtureForecasts error: %v", err)
+	}
+	recs := eligible[fixtureID]
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 non-superseded forecast, got %d: %+v", len(recs), recs)
+	}
+	if recs[0].ForecastID != newForecastID {
+		t.Fatalf("got forecast %s, want %s (non-superseded)", recs[0].ForecastID, newForecastID)
+	}
+	if string(recs[0].Interpretation) != latestInterp {
+		t.Fatalf("got interpretation %s, want latest %s", string(recs[0].Interpretation), latestInterp)
+	}
+
+	// Verify FixtureSnapshot succeeds with SET LOCAL jit = off and attaches HighProbabilityMarkets.
+	filters := FixtureFilters{CompetitionID: competition}
+	filters.setMatchday(kickoff, time.UTC)
+	groups, checkpoint, err := store.FixtureSnapshot(ctx, filters, []string{"fixtures:2031-03-10"})
+	if err != nil {
+		t.Fatalf("FixtureSnapshot error: %v", err)
+	}
+	if checkpoint == "" || len(groups) != 1 || len(groups[0].Fixtures) != 1 {
+		t.Fatalf("unexpected FixtureSnapshot result: checkpoint=%q groups=%+v", checkpoint, groups)
+	}
+	fix := groups[0].Fixtures[0]
+	if fix.Forecast == nil || fix.Forecast.ID != newForecastID {
+		t.Fatalf("expected latest forecast %s on fixture, got %+v", newForecastID, fix.Forecast)
+	}
+	if fix.HighProbabilityMarkets == nil || fix.HighProbabilityMarkets.QualifyingCount != 1 {
+		t.Fatalf("expected HighProbabilityMarkets QualifyingCount=1 from latest interpretation, got %+v", fix.HighProbabilityMarkets)
 	}
 }
