@@ -314,4 +314,10 @@ func TestSchedulePredictZImportSettlement(t *testing.T) {
 
 	runner.startErr = errSyncAlreadyRunning
 	application.schedulePredictZImportSettlement(request, []byte(`{"prediction_date":"2026-12-17"}`))
+
+	runner.startErr = syncConflictError{ActiveRun: SyncRun{Type: SyncExternalSettlement, Status: "RUNNING"}}
+	application.schedulePredictZImportSettlement(request, []byte(`{"prediction_date":"2026-12-17"}`))
+
+	runner.startErr = errors.New("db unavailable")
+	application.schedulePredictZImportSettlement(request, []byte(`{"prediction_date":"2026-12-17"}`))
 }
