@@ -120,49 +120,60 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 		return result, nil
 	}
 	rows, err := querier.Query(ctx, `
-		SELECT DISTINCT ON (f.fixture_id, f.model_label, f.model_algorithm_version)
-		       f.fixture_id::text,
-		       f.forecast_id::text,
-		       f.model_label,
-		       f.model_algorithm_version,
-		       f.created_at,
-		       COALESCE(f.forecast_horizon, 'PRE_MATCH'),
-		       f.probabilities,
+		WITH eligible AS (
+			SELECT DISTINCT ON (f.fixture_id, f.model_label, f.model_algorithm_version)
+			       f.fixture_id,
+			       f.forecast_id,
+			       f.model_label,
+			       f.model_algorithm_version,
+			       f.created_at,
+			       COALESCE(f.forecast_horizon, 'PRE_MATCH') AS forecast_horizon,
+			       f.probabilities
+			FROM football.product_prematch_forecasts f
+			JOIN football.product_fixtures pf ON pf.fixture_id = f.fixture_id
+			WHERE f.fixture_id = ANY($1::uuid[])
+			  AND pf.identity_status = 'VERIFIED'
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM football.product_forecasts s
+				WHERE s.supersedes_forecast_id = f.forecast_id
+			  )
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM football.runtime_model_registrations reg
+				WHERE reg.artifact_sha256 = f.model_artifact_sha256
+				  AND reg.lifecycle_state IN ('RESEARCH', 'CHALLENGER', 'RETIRED')
+			  )
+			  AND (
+				NOT EXISTS (SELECT 1 FROM football.runtime_model_registrations WHERE lifecycle_state = 'CHAMPION')
+				OR EXISTS (
+					SELECT 1
+					FROM football.runtime_model_registrations champ
+					WHERE champ.artifact_sha256 = f.model_artifact_sha256
+					  AND champ.lifecycle_state = 'CHAMPION'
+				)
+			  )
+			ORDER BY f.fixture_id, f.model_label, f.model_algorithm_version, f.created_at DESC, f.forecast_id DESC
+		)
+		SELECT e.fixture_id::text,
+		       e.forecast_id::text,
+		       e.model_label,
+		       e.model_algorithm_version,
+		       e.created_at,
+		       e.forecast_horizon,
+		       e.probabilities,
 		       report.record_bytes
-		FROM football.product_prematch_forecasts f
-		JOIN football.product_fixtures pf ON pf.fixture_id = f.fixture_id
+		FROM eligible e
 		LEFT JOIN LATERAL (
 			SELECT r.record_bytes
 			FROM football.product_read_reports r
 			WHERE r.report_kind = 'INTERPRETATION'
-			  AND r.scope_id = f.forecast_id
+			  AND r.scope_id = e.forecast_id
 			  AND r.horizon = 'LATEST'
 			ORDER BY r.registered_at DESC, r.input_sha256
 			LIMIT 1
 		) report ON true
-		WHERE f.fixture_id = ANY($1::uuid[])
-		  AND pf.identity_status = 'VERIFIED'
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM football.product_forecasts s
-			WHERE s.supersedes_forecast_id = f.forecast_id
-		  )
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM football.runtime_model_registrations reg
-			WHERE reg.artifact_sha256 = f.model_artifact_sha256
-			  AND reg.lifecycle_state IN ('RESEARCH', 'CHALLENGER', 'RETIRED')
-		  )
-		  AND (
-			NOT EXISTS (SELECT 1 FROM football.runtime_model_registrations WHERE lifecycle_state = 'CHAMPION')
-			OR EXISTS (
-				SELECT 1
-				FROM football.runtime_model_registrations champ
-				WHERE champ.artifact_sha256 = f.model_artifact_sha256
-				  AND champ.lifecycle_state = 'CHAMPION'
-			)
-		  )
-		ORDER BY f.fixture_id, f.model_label, f.model_algorithm_version, f.created_at DESC, f.forecast_id DESC
+		ORDER BY e.fixture_id, e.model_label, e.model_algorithm_version, e.created_at DESC, e.forecast_id DESC
 	`, fixtureIDs)
 	if err != nil {
 		return nil, productQueryError(err)
@@ -260,17 +271,10 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 	groups []FixtureGroup,
 ) error {
 	fixtureIDs := make([]string, 0)
-	finishedIDs := make([]string, 0)
 	for _, group := range groups {
 		for _, fixture := range group.Fixtures {
 			if fixture.Forecast != nil && fixture.Visibility == "" {
 				fixtureIDs = append(fixtureIDs, fixture.ID)
-				if fixture.Status == "FINISHED" &&
-					fixture.ResultScoreBasis == "REGULATION_90" &&
-					fixture.HomeScore != nil &&
-					fixture.AwayScore != nil {
-					finishedIDs = append(finishedIDs, fixture.ID)
-				}
 			}
 		}
 	}
@@ -286,14 +290,20 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 	if err != nil {
 		return err
 	}
-	disputedByID, err := store.loadDisputedFixtureIDs(ctx, querier, finishedIDs)
-	if err != nil {
-		return err
-	}
 	persistedByFixture, err := store.loadPersistedHighProbabilitySettlements(ctx, querier, fixtureIDs)
 	if err != nil {
 		return err
 	}
+
+	type pendingFixtureSummary struct {
+		fix           *Fixture
+		entries       []QualifyingMarketEntry
+		distinctCount int
+		summary       *FixtureHighProbabilityOutcomeSummary
+		resolved      bool
+	}
+	pending := make([]pendingFixtureSummary, 0, len(fixtureIDs))
+	unresolvedFinishedIDs := make([]string, 0)
 
 	for gi := range groups {
 		for fi := range groups[gi].Fixtures {
@@ -305,25 +315,70 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 			entries, distinctCount := evaluateHighProbabilityMarkets(
 				recs, policy, catalogueMap, fix.Home.Name, fix.Away.Name,
 			)
-			_, outcomeSummary := ResolveHighProbabilitySettlements(
-				entries,
-				persistedByFixture[fix.ID],
+			item := pendingFixtureSummary{
+				fix:           fix,
+				entries:       entries,
+				distinctCount: distinctCount,
+			}
+			if persisted := persistedByFixture[fix.ID]; len(persisted) > 0 && len(entries) > 0 {
+				resolvedEntries, persistedSummary, used := applyPersistedHighProbabilitySettlements(entries, persisted)
+				if used {
+					allMatched := true
+					for i := range resolvedEntries {
+						if resolvedEntries[i].Outcome == nil {
+							allMatched = false
+							break
+						}
+					}
+					if allMatched {
+						item.summary = persistedSummary
+						item.resolved = true
+					}
+				}
+			}
+			if !item.resolved &&
+				fix.Status == "FINISHED" &&
+				fix.ResultScoreBasis == "REGULATION_90" &&
+				fix.HomeScore != nil &&
+				fix.AwayScore != nil &&
+				len(entries) > 0 {
+				unresolvedFinishedIDs = append(unresolvedFinishedIDs, fix.ID)
+			}
+			pending = append(pending, item)
+		}
+	}
+
+	var disputedByID map[string]bool
+	if len(unresolvedFinishedIDs) > 0 {
+		disputedByID, err = store.loadDisputedFixtureIDs(ctx, querier, unresolvedFinishedIDs)
+		if err != nil {
+			return err
+		}
+	}
+
+	for i := range pending {
+		item := &pending[i]
+		outcomeSummary := item.summary
+		if !item.resolved {
+			_, outcomeSummary = ResolveHighProbabilitySettlements(
+				item.entries,
+				persistedByFixture[item.fix.ID],
 				fixtureSettlementContext{
-					Status:           fix.Status,
-					HomeScore:        fix.HomeScore,
-					AwayScore:        fix.AwayScore,
-					ResultScoreBasis: fix.ResultScoreBasis,
-					Disputed:         disputedByID[fix.ID],
-					HomeTeamName:     fix.Home.Name,
-					AwayTeamName:     fix.Away.Name,
+					Status:           item.fix.Status,
+					HomeScore:        item.fix.HomeScore,
+					AwayScore:        item.fix.AwayScore,
+					ResultScoreBasis: item.fix.ResultScoreBasis,
+					Disputed:         disputedByID[item.fix.ID],
+					HomeTeamName:     item.fix.Home.Name,
+					AwayTeamName:     item.fix.Away.Name,
 				},
 			)
-			if distinctCount > 0 {
-				fix.HighProbabilityMarkets = &FixtureHighProbabilitySummary{
-					QualifyingCount: distinctCount,
-					PolicyVersion:   policy.PolicyVersion,
-					Outcome:         outcomeSummary,
-				}
+		}
+		if item.distinctCount > 0 {
+			item.fix.HighProbabilityMarkets = &FixtureHighProbabilitySummary{
+				QualifyingCount: item.distinctCount,
+				PolicyVersion:   policy.PolicyVersion,
+				Outcome:         outcomeSummary,
 			}
 		}
 	}

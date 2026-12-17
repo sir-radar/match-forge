@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestThresholdPolicyResolutionAndValidation(t *testing.T) {
@@ -752,5 +755,153 @@ func TestResolveHighProbabilitySettlementsPartialFallbackAndIdempotence(t *testi
 	}
 	if *resolved1[2].Outcome != HighProbOutcomeLost {
 		t.Fatalf("expected live fallback LOST for TOTAL_GOALS_2_5 UNDER (2-5), got %v", *resolved1[2].Outcome)
+	}
+}
+
+type stubProductQuerier struct {
+	queries []string
+	onQuery func(sql string, args ...any) pgx.Rows
+	onRow   func(sql string, args ...any) pgx.Row
+}
+
+func (q *stubProductQuerier) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.queries = append(q.queries, sql)
+	return q.onQuery(sql, args...), nil
+}
+
+func (q *stubProductQuerier) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	q.queries = append(q.queries, sql)
+	return q.onRow(sql, args...)
+}
+
+type stubRow struct {
+	scan func(dest ...any) error
+}
+
+func (r stubRow) Scan(dest ...any) error { return r.scan(dest...) }
+
+type stubRows struct {
+	pgx.Rows
+	data [][]any
+	idx  int
+}
+
+func (r *stubRows) Next() bool {
+	if r.idx >= len(r.data) {
+		return false
+	}
+	r.idx++
+	return true
+}
+
+func (r *stubRows) Scan(dest ...any) error {
+	row := r.data[r.idx-1]
+	for i := range dest {
+		reflect.ValueOf(dest[i]).Elem().Set(reflect.ValueOf(row[i]))
+	}
+	return nil
+}
+
+func (r *stubRows) Err() error { return nil }
+func (r *stubRows) Close()     {}
+
+func TestAttachFixtureHighProbabilitySummariesDisputeQuerySkip(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	interp, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{{
+			"market_id": "BTTS", "group": "GOALS", "label": "BTTS",
+			"selections": []map[string]any{
+				{"key": "YES", "label": "Yes", "probability": 0.85, "exact": true},
+			},
+		}},
+	})
+	homeScore, awayScore := 2, 1
+
+	newQuerier := func(persistedRows [][]any, disputedIDs [][]any) *stubProductQuerier {
+		return &stubProductQuerier{
+			onRow: func(sql string, _ ...any) pgx.Row {
+				return stubRow{scan: func(dest ...any) error {
+					*dest[0].(*float64) = 80.0
+					*dest[1].(*int64) = 1
+					*dest[2].(*time.Time) = now
+					*dest[3].(*string) = "system"
+					*dest[4].(**string) = nil
+					return nil
+				}}
+			},
+			onQuery: func(sql string, _ ...any) pgx.Rows {
+				switch {
+				case strings.Contains(sql, "football.market_catalogue"):
+					return &stubRows{data: [][]any{{
+						"BTTS", "BTTS", "GOALS", []byte("[]"), true, "PREDICTION_ENABLED", false, true, []byte(`["m1"]`), false, []byte("[]"),
+					}}}
+				case strings.Contains(sql, "football.market_threshold_overrides"):
+					return &stubRows{}
+				case strings.Contains(sql, "football.product_prematch_forecasts"):
+					return &stubRows{data: [][]any{{
+						"fix-1", "fc-1", "m1", "v1", now, "PRE_MATCH", []byte("{}"), interp,
+					}}}
+				case strings.Contains(sql, "football.high_probability_prediction_settlements"):
+					return &stubRows{data: persistedRows}
+				case strings.Contains(sql, "football.product_result_disputes"):
+					return &stubRows{data: disputedIDs}
+				default:
+					t.Fatalf("unexpected query: %s", sql)
+					return nil
+				}
+			},
+		}
+	}
+
+	makeGroup := func() []FixtureGroup {
+		return []FixtureGroup{{
+			Competition: Competition{ID: "comp-1", Name: "League"},
+			Fixtures: []Fixture{{
+				ID:               "fix-1",
+				Status:           "FINISHED",
+				ResultScoreBasis: "REGULATION_90",
+				HomeScore:        &homeScore,
+				AwayScore:        &awayScore,
+				Home:             Team{ID: "h1", Name: "Home"},
+				Away:             Team{ID: "a1", Name: "Away"},
+				Forecast:         &ForecastSummary{ID: "fc-1"},
+			}},
+		}}
+	}
+
+	store := &PostgresProductStore{}
+
+	// When persisted settlements cover all entries, product_result_disputes is skipped.
+	qCovered := newQuerier([][]any{{"fix-1", "fc-1", "m1", "v1", "BTTS", "YES", HighProbOutcomeWon}}, nil)
+	groupsCovered := makeGroup()
+	if err := store.attachFixtureHighProbabilitySummaries(context.Background(), qCovered, groupsCovered); err != nil {
+		t.Fatalf("attachFixtureHighProbabilitySummaries(covered) error: %v", err)
+	}
+	for _, sql := range qCovered.queries {
+		if strings.Contains(sql, "product_result_disputes") {
+			t.Fatalf("expected product_result_disputes query to be skipped when persisted settlements cover all entries")
+		}
+	}
+	if got := groupsCovered[0].Fixtures[0].HighProbabilityMarkets; got == nil || got.Outcome == nil || got.Outcome.WonCount != 1 {
+		t.Fatalf("unexpected summary for covered fixture: %+v", got)
+	}
+
+	// When persisted settlements are absent, product_result_disputes is queried and applied.
+	qUncovered := newQuerier(nil, [][]any{{"fix-1"}})
+	groupsUncovered := makeGroup()
+	if err := store.attachFixtureHighProbabilitySummaries(context.Background(), qUncovered, groupsUncovered); err != nil {
+		t.Fatalf("attachFixtureHighProbabilitySummaries(uncovered) error: %v", err)
+	}
+	disputeQueries := 0
+	for _, sql := range qUncovered.queries {
+		if strings.Contains(sql, "product_result_disputes") {
+			disputeQueries++
+		}
+	}
+	if disputeQueries != 1 {
+		t.Fatalf("expected 1 product_result_disputes query, got %d", disputeQueries)
+	}
+	if got := groupsUncovered[0].Fixtures[0].HighProbabilityMarkets; got == nil || got.Outcome != nil {
+		t.Fatalf("expected nil Outcome for uncovered disputed fixture, got %+v", got)
 	}
 }
