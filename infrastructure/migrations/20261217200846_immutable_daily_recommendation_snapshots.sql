@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds new daily_recommendation_snapshots, daily_recommendation_items, and daily_recommendation_odds_state tables, indexes, and immutability triggers; existing tables, reads, and writes remain untouched and compatible."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds new daily_recommendation_snapshots, daily_recommendation_items, and daily_recommendation_odds_state tables, indexes, and immutability trigger functions; existing tables, reads, and writes remain untouched and compatible."}
 -- +goose Up
 
 CREATE TABLE football.daily_recommendation_snapshots (
