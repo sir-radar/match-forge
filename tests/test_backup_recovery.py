@@ -258,3 +258,21 @@ def test_capture_statement_timeout_and_connection_lost_classification(
     assert connection_lost(_OpError("57014")) is False
     assert connection_lost(_OpError("57P01")) is True
     assert connection_lost(_OpError("08006")) is True
+
+
+def test_globals_sql_for_bootstrap_role_skips_only_bootstrap_create(tmp_path: Path) -> None:
+    from scripts.backup_recovery import _globals_sql_for_bootstrap_role
+
+    globals_sql = tmp_path / "globals.sql"
+    globals_sql.write_text(
+        "CREATE ROLE football;\n"
+        "ALTER ROLE football WITH SUPERUSER;\n"
+        "CREATE ROLE matchforge_owner;\n"
+        "GRANT matchforge_owner TO football WITH INHERIT TRUE GRANTED BY football;\n"
+    )
+    rendered = _globals_sql_for_bootstrap_role(globals_sql, "football").decode("utf-8")
+    assert "CREATE ROLE football;" not in rendered
+    assert "-- bootstrap superuser already exists: football" in rendered
+    assert "ALTER ROLE football WITH SUPERUSER;" in rendered
+    assert "CREATE ROLE matchforge_owner;" in rendered
+    assert "GRANT matchforge_owner TO football WITH INHERIT TRUE GRANTED BY football;" in rendered

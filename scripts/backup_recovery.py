@@ -844,6 +844,23 @@ def verify_restore(
     return result
 
 
+def _globals_sql_for_bootstrap_role(globals_path: Path, bootstrap_role: str) -> bytes:
+    """Comment out CREATE ROLE for the already-initialized bootstrap superuser.
+
+    PostgreSQL 16+ pg_dumpall emits ``GRANT ... GRANTED BY <bootstrap_role>`` which requires
+    the isolated cluster to be initialized with that same bootstrap superuser; commenting out
+    only the redundant ``CREATE ROLE <bootstrap_role>;`` keeps ``ALTER ROLE`` and ``ON_ERROR_STOP``.
+    """
+    lines: list[str] = []
+    targets = {f"CREATE ROLE {bootstrap_role};", f'CREATE ROLE "{bootstrap_role}";'}
+    for line in globals_path.read_text(encoding="utf-8").splitlines(keepends=True):
+        if line.strip() in targets:
+            lines.append(f"-- bootstrap superuser already exists: {bootstrap_role}\n")
+        else:
+            lines.append(line)
+    return "".join(lines).encode("utf-8")
+
+
 def _try_unified_docker_restore(
     root: Path,
     destination: Path,
@@ -873,7 +890,7 @@ def _try_unified_docker_restore(
         return None
     meter.detail("Restoring roles, ownership and database in an isolated container")
     container = "matchforge-backup-restore-" + uuid4().hex
-    admin = "recovery_drill_" + uuid4().hex
+    admin = str(report.get("database_owner") or ("recovery_drill_" + uuid4().hex))
     command = ["docker", "exec", container]
     jobs = str(min(max(os.cpu_count() or 2, 2), 4))
     started = time.monotonic()
@@ -920,7 +937,10 @@ def _try_unified_docker_restore(
             wait_for_restore_cluster(command, admin)
             subprocess.run(
                 [
-                    *command,
+                    "docker",
+                    "exec",
+                    "-i",
+                    container,
                     "psql",
                     "-U",
                     admin,
@@ -928,9 +948,8 @@ def _try_unified_docker_restore(
                     "postgres",
                     "-v",
                     "ON_ERROR_STOP=1",
-                    "-f",
-                    "/backup/globals.sql",
                 ],
+                input=_globals_sql_for_bootstrap_role(root / "globals.sql", admin),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 check=True,
@@ -1025,7 +1044,7 @@ def verify_cluster_restore(
         ["docker", "inspect", "--format", "{{.Image}}", source], text=True, timeout=15
     ).strip()
     container = "matchforge-backup-restore-" + uuid4().hex
-    admin = "recovery_drill_" + uuid4().hex
+    admin = str(report.get("database_owner") or ("recovery_drill_" + uuid4().hex))
     command = ["docker", "exec", container]
     started = time.monotonic()
     try:
@@ -1053,27 +1072,26 @@ def verify_cluster_restore(
             timeout=30,
         )
         wait_for_restore_cluster(command, admin)
-        with (root / "globals.sql").open("rb") as globals_file:
-            subprocess.run(
-                [
-                    "docker",
-                    "exec",
-                    "-i",
-                    container,
-                    "psql",
-                    "-U",
-                    admin,
-                    "-d",
-                    "postgres",
-                    "-v",
-                    "ON_ERROR_STOP=1",
-                ],
-                stdin=globals_file,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                check=True,
-                timeout=120,
-            )
+        subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                container,
+                "psql",
+                "-U",
+                admin,
+                "-d",
+                "postgres",
+                "-v",
+                "ON_ERROR_STOP=1",
+            ],
+            input=_globals_sql_for_bootstrap_role(root / "globals.sql", admin),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=True,
+            timeout=120,
+        )
         with (
             (root / "database.dump").open("rb") as dump,
             measured_restore(dump, meter, 1, 2),
