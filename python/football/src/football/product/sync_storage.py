@@ -1383,9 +1383,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                 continue
             team = _mapping(row, "team")
             mapped_team_id = self._fallback_team_id(team, snapshot_id, observed_at)
-            team_id = team_index.resolve(
-                mapped_team_id, (team.get("name"), team.get("shortName"))
-            )
+            team_id = team_index.resolve(mapped_team_id, (team.get("name"), team.get("shortName")))
             if team_id is None:
                 continue
             grouped.setdefault((stage, group_name), []).append(

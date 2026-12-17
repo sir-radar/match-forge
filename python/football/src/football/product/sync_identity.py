@@ -61,20 +61,35 @@ class ProductIdentityMixin(ProductSyncBase):
         target_key = competition_name_key(norm.name)
         if not target_key.words:
             return None
-        aliased = CompetitionAliases.load(self.connection).roots(
-            norm.name, target_slug, PROVIDER_CODE
-        )
-        if len(aliased) == 1:
-            return next(iter(aliased))
-        if len(aliased) > 1:
-            return None
-        rows = self.connection.execute(
-            """
-            SELECT competition_id, name, COALESCE(geographic_scope, country, '')
-            FROM football.product_competitions
-            WHERE NOT football.product_competition_retired(competition_id)
-            """
-        ).fetchall()
+        has_aliases = self.connection.execute(
+            "SELECT to_regclass('football.canonical_competition_aliases') IS NOT NULL"
+        ).fetchone()
+        if has_aliases and has_aliases[0]:
+            aliased = CompetitionAliases.load(self.connection).roots(
+                norm.name, target_slug, PROVIDER_CODE
+            )
+            if len(aliased) == 1:
+                return next(iter(aliased))
+            if len(aliased) > 1:
+                return None
+        has_retired = self.connection.execute(
+            "SELECT to_regprocedure('football.product_competition_retired(uuid)') IS NOT NULL"
+        ).fetchone()
+        if has_retired and has_retired[0]:
+            rows = self.connection.execute(
+                """
+                SELECT competition_id, name, COALESCE(geographic_scope, country, '')
+                FROM football.product_competitions
+                WHERE NOT football.product_competition_retired(competition_id)
+                """
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT competition_id, name, COALESCE(geographic_scope, country, '')
+                FROM football.product_competitions
+                """
+            ).fetchall()
         matched = [
             cast(UUID, cid)
             for cid, cname, cgeo in rows

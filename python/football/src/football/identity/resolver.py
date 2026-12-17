@@ -344,8 +344,7 @@ class IdentityResolver:
                    WHERE a.active"""
             )
         return [
-            (UUID(str(tid)), str(aname), str(nname), str(ctry))
-            for tid, aname, nname, ctry in rows
+            (UUID(str(tid)), str(aname), str(nname), str(ctry)) for tid, aname, nname, ctry in rows
         ]
 
     def active_canonical_alias_entries(self) -> list[dict[str, Any]]:
