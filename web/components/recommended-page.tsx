@@ -421,6 +421,17 @@ export function RecommendedPage() {
                           {sel.comparison_note}
                         </p>
                       )}
+                      {sel.alignment && sel.alignment.comparable_outcome_count > 0 && (
+                        <p
+                          data-testid="recommended-alignment-summary"
+                          className="mt-2 rounded bg-mf-container px-2.5 py-1.5 font-mono text-[11px] text-mf-muted"
+                        >
+                          Alignment {(sel.alignment.final_alignment_score * 100).toFixed(0)}% ·{" "}
+                          {sel.alignment.supporting_family_count} independent{" "}
+                          {sel.alignment.supporting_family_count === 1 ? "family" : "families"} ·{" "}
+                          {sel.alignment.direct_contradiction_count} conflicts
+                        </p>
+                      )}
                     </div>
                   </div>
 

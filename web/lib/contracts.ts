@@ -3111,6 +3111,22 @@ export type RecommendedSummary = {
   probability_only_fixtures: number;
 };
 
+export type RecommendedAlignmentScores = {
+  market_compatibility_score: number;
+  independent_consensus_score: number;
+  contradiction_strength_score: number;
+  final_alignment_score: number;
+  compatible_count: number;
+  reinforcing_count: number;
+  narrow_conflict_count: number;
+  direct_contradiction_count: number;
+  supporting_family_count: number;
+  contradicting_family_count: number;
+  comparable_outcome_count: number;
+  eligible: boolean;
+  rejection_reason?: string;
+};
+
 export type RecommendedSelection = {
   market_id: string;
   market_name: string;
@@ -3137,6 +3153,7 @@ export type RecommendedSelection = {
   reasons: string[];
   comparison_note?: string;
   outcome?: HighProbabilityMarketOutcome | null;
+  alignment?: RecommendedAlignmentScores;
 };
 
 export type RecommendedFixtureCard = {
@@ -3167,6 +3184,26 @@ export type RecommendedDayResponse = {
   fixtures: RecommendedFixtureCard[];
   probability_only_fixtures: ProbabilityOnlyFixture[];
 };
+
+function parseRecommendedAlignment(value: unknown): RecommendedAlignmentScores | undefined {
+  if (value === undefined || value === null) return undefined;
+  const a = object(value, "alignment");
+  return {
+    market_compatibility_score: numeric(a.market_compatibility_score, "market_compatibility_score"),
+    independent_consensus_score: numeric(a.independent_consensus_score, "independent_consensus_score"),
+    contradiction_strength_score: numeric(a.contradiction_strength_score, "contradiction_strength_score"),
+    final_alignment_score: numeric(a.final_alignment_score, "final_alignment_score"),
+    compatible_count: integer(a.compatible_count, "compatible_count", 0),
+    reinforcing_count: integer(a.reinforcing_count, "reinforcing_count", 0),
+    narrow_conflict_count: integer(a.narrow_conflict_count, "narrow_conflict_count", 0),
+    direct_contradiction_count: integer(a.direct_contradiction_count, "direct_contradiction_count", 0),
+    supporting_family_count: integer(a.supporting_family_count, "supporting_family_count", 0),
+    contradicting_family_count: integer(a.contradicting_family_count, "contradicting_family_count", 0),
+    comparable_outcome_count: integer(a.comparable_outcome_count, "comparable_outcome_count", 0),
+    eligible: boolean(a.eligible, "eligible"),
+    rejection_reason: a.rejection_reason === undefined || a.rejection_reason === null ? undefined : String(a.rejection_reason),
+  };
+}
 
 export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
   const root = object(value, "recommended day");
@@ -3207,6 +3244,7 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
           const entryOutcome = s.outcome === undefined || s.outcome === null
             ? null
             : oneOf(s.outcome, "selection.outcome", highProbabilityOutcomeStates);
+          const alignment = parseRecommendedAlignment(s.alignment);
           return {
             market_id: text(s.market_id, "market_id"),
             market_name: text(s.market_name, "market_name"),
@@ -3233,6 +3271,7 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
             reasons: array(s.reasons, "reasons").map((r) => text(r, "reason")),
             comparison_note: s.comparison_note === undefined || s.comparison_note === null ? undefined : String(s.comparison_note),
             ...(entryOutcome === null ? {} : { outcome: entryOutcome }),
+            ...(alignment === undefined ? {} : { alignment }),
           };
         }),
       };
