@@ -129,6 +129,79 @@ function baseResponse(overrides: Partial<RecommendedDayResponse> = {}): Recommen
         ],
       },
     ],
+    feature_picks: [
+      {
+        feature_key: "MATCH_RESULT",
+        feature_label: "Match Result",
+        selection_note: "Top qualifying prediction for this feature.",
+        competition: {
+          id: "c1",
+          name: "Premier League",
+          country: "England",
+          continent: "Europe",
+          division: 1,
+          type: "LEAGUE",
+          season: "2026/27",
+          availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: true, team_stats: true },
+          availability_status: "AVAILABLE",
+          sources: {},
+        },
+        fixture: {
+          id: "fix-1",
+          kickoff_at: "2026-12-17T15:00:00Z",
+          status: "SCHEDULED",
+          lifecycle_state: "UPCOMING",
+          home: { id: "h1", name: "Arsenal", crest_url: null },
+          away: { id: "a1", name: "Chelsea", crest_url: null },
+          home_score: null,
+          away_score: null,
+          result_score_basis: "UNKNOWN",
+          venue: null,
+          round: null,
+          forecast_availability: "AVAILABLE",
+          forecast: null,
+          provider: null,
+          provider_status: null,
+          match_minute: null,
+          added_time: null,
+          period: null,
+          last_successful_update: null,
+          stale: false,
+          goal_scorers: [],
+          rivalry: null,
+          version: 0,
+          stale_after: null,
+        },
+        feature_candidate_count: 3,
+        selection: {
+          market_id: "RESULT_1X2",
+          market_name: "Match Result (1X2)",
+          category: "MATCH_RESULT",
+          selection_key: "HOME",
+          selection_label: "Home win",
+          probability: 0.89,
+          probability_pct: 89.0,
+          threshold_pct: 80.0,
+          threshold_source: "GLOBAL_DEFAULT",
+          model_id: "model-a",
+          model_version: "v1",
+          forecast_id: "fc-1",
+          model_agreement_count: 1,
+          decimal_odds: 1.85,
+          bookmaker: "SportyBet NG",
+          bookmaker_key: "sportybet_ng",
+          odds_updated_at: "2026-12-17T09:25:00Z",
+          implied_probability_pct: 54.05,
+          estimated_ev_pct: 64.65,
+          rank_position: 1,
+          eligible_market_count: 5,
+          odds_matched_count: 3,
+          reasons: [
+            "Highest model probability (89.0%) among 3 odds-verified qualifying markets (SportyBet NG 1.85).",
+          ],
+        },
+      },
+    ],
     probability_only_fixtures: [
       {
         competition: {
@@ -256,5 +329,53 @@ describe("RecommendedPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next day" }));
 
     await waitFor(() => expect(screen.getByText("Request failed: 500")).toBeInTheDocument());
+  });
+
+  it("renders cross-market alignment summary when alignment metadata is present", async () => {
+    const resp = baseResponse();
+    resp.fixtures[0].selections[0].alignment = {
+      market_compatibility_score: 0.85,
+      independent_consensus_score: 0.62,
+      contradiction_strength_score: 0,
+      final_alignment_score: 0.76,
+      compatible_count: 4,
+      reinforcing_count: 2,
+      narrow_conflict_count: 0,
+      direct_contradiction_count: 0,
+      supporting_family_count: 2,
+      contradicting_family_count: 0,
+      comparable_outcome_count: 4,
+      eligible: true,
+    };
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(resp);
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-alignment-summary")).toBeInTheDocument());
+    expect(screen.getByTestId("recommended-alignment-summary")).toHaveTextContent(
+      "Alignment 76% · 2 independent families · 0 conflicts",
+    );
+  });
+
+  it("switches between Standard Recommendations and One Pick per Feature without re-fetching and shows empty state when feature_picks is empty", async () => {
+    const fetchSpy = vi.spyOn(api, "recommendedDay").mockResolvedValue(baseResponse());
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    expect(screen.getByTestId("tab-standard")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("tab-one-per-feature")).toHaveAttribute("aria-selected", "false");
+
+    fireEvent.click(screen.getByTestId("tab-one-per-feature"));
+    expect(screen.getByTestId("tab-one-per-feature")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByTestId("feature-pick-card")).toHaveLength(1);
+    expect(screen.getByText("Top qualifying prediction for this feature.")).toBeInTheDocument();
+    expect(screen.queryByTestId("recommended-fixture-fix-1")).not.toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Empty state on One Pick per Feature when feature_picks is empty
+    fetchSpy.mockResolvedValueOnce(baseResponse({ feature_picks: [] }));
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    await waitFor(() => expect(screen.getByText("No feature picks available")).toBeInTheDocument());
   });
 });

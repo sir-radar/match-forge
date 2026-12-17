@@ -5,14 +5,17 @@ import { api } from "@/lib/api";
 import type {
   ProbabilityOnlyFixture,
   RecommendedDayResponse,
+  RecommendedFeaturePick,
   RecommendedFixtureCard,
   RecommendedOddsProviderStatus,
+  RecommendedSelection,
 } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE, dayLabel, displayDay, isDateOnlyKickoff, validDay } from "@/lib/display-date";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { TeamName } from "@/components/team-name";
 
 type SortMode = "highest_odds" | "estimated_ev" | "kickoff" | "competition";
+type RecommendedTab = "standard" | "one_per_feature";
 
 function shiftDay(day: string, delta: number): string {
   const base = Date.parse(`${day}T00:00:00Z`);
@@ -78,6 +81,7 @@ function providerAlertMessage(provider: RecommendedOddsProviderStatus): { title:
 
 export function RecommendedPage() {
   const [date, setDate] = useState<string>(() => displayDay());
+  const [activeTab, setActiveTab] = useState<RecommendedTab>("standard");
   const [sortMode, setSortMode] = useState<SortMode>("highest_odds");
   const [competitionFilter, setCompetitionFilter] = useState<string>("ALL");
   const [showProbOnly, setShowProbOnly] = useState<boolean>(false);
@@ -154,10 +158,20 @@ export function RecommendedPage() {
     for (const card of data.fixtures) {
       seen.set(card.competition.id, card.competition.name);
     }
+    for (const fp of data.feature_picks) {
+      seen.set(fp.competition.id, fp.competition.name);
+    }
     return Array.from(seen.entries())
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [data]);
+
+  const visibleFeaturePicks = useMemo(() => {
+    if (!data) return [];
+    return competitionFilter === "ALL"
+      ? data.feature_picks
+      : data.feature_picks.filter((fp) => fp.competition.id === competitionFilter);
+  }, [data, competitionFilter]);
 
   const visibleFixtures = useMemo(() => {
     if (!data) return [];
@@ -197,8 +211,9 @@ export function RecommendedPage() {
             Recommended Daily Picks
           </h1>
           <p className="mt-1 text-sm text-mf-muted">
-            Up to two highest-odds verified selections per fixture from MatchForge&apos;s existing{" "}
-            {data ? `${data.global_default_threshold_pct.toFixed(0)}%+` : "80%+"} qualifying markets.
+            {activeTab === "standard"
+              ? `Probability-first, contradiction-aware selections (up to two per fixture) from MatchForge's ${data ? `${data.global_default_threshold_pct.toFixed(0)}%+` : "80%+"} qualifying markets.`
+              : `Single strongest qualifying prediction per feature for the selected match day.`}
           </p>
         </div>
 
@@ -271,23 +286,62 @@ export function RecommendedPage() {
         </div>
       )}
 
-      {data && data.fixtures.length > 0 && (
+      <div
+        role="tablist"
+        aria-label="Recommendation views"
+        className="flex flex-wrap gap-2 border-b border-mf-high pb-2"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "standard"}
+          data-testid="tab-standard"
+          onClick={() => setActiveTab("standard")}
+          className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            activeTab === "standard"
+              ? "bg-mf-primary text-mf-on-primary"
+              : "border border-mf-high bg-mf-container text-mf-muted hover:text-mf-ink"
+          }`}
+        >
+          Standard Recommendations
+          {data ? ` (${data.summary.total_recommendations})` : ""}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "one_per_feature"}
+          data-testid="tab-one-per-feature"
+          onClick={() => setActiveTab("one_per_feature")}
+          className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+            activeTab === "one_per_feature"
+              ? "bg-mf-primary text-mf-on-primary"
+              : "border border-mf-high bg-mf-container text-mf-muted hover:text-mf-ink"
+          }`}
+        >
+          One Pick per Feature
+          {data ? ` (${data.feature_picks.length})` : ""}
+        </button>
+      </div>
+
+      {data && (data.fixtures.length > 0 || data.feature_picks.length > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-mf-low px-3 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2 text-mf-muted">
-              <span>Sort by</span>
-              <select
-                aria-label="Sort recommendations"
-                value={sortMode}
-                onChange={(e) => setSortMode(e.target.value as SortMode)}
-                className="rounded border border-mf-high bg-mf-container px-2 py-1 text-mf-ink"
-              >
-                <option value="highest_odds">Highest odds</option>
-                <option value="estimated_ev">Estimated EV</option>
-                <option value="kickoff">Kickoff time</option>
-                <option value="competition">Competition</option>
-              </select>
-            </label>
+            {activeTab === "standard" && (
+              <label className="flex items-center gap-2 text-mf-muted">
+                <span>Sort by</span>
+                <select
+                  aria-label="Sort recommendations"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                  className="rounded border border-mf-high bg-mf-container px-2 py-1 text-mf-ink"
+                >
+                  <option value="highest_odds">Highest odds</option>
+                  <option value="estimated_ev">Estimated EV</option>
+                  <option value="kickoff">Kickoff time</option>
+                  <option value="competition">Competition</option>
+                </select>
+              </label>
+            )}
             <label className="flex items-center gap-2 text-mf-muted">
               <span>Competition</span>
               <select
@@ -306,7 +360,7 @@ export function RecommendedPage() {
             </label>
           </div>
           <span className="font-mono text-mf-muted">
-            Policy v{data.policy_version} · Max 2 picks/fixture
+            Policy v{data.policy_version} · {activeTab === "standard" ? "Max 2 picks/fixture" : "Max 1 pick/feature"}
           </span>
         </div>
       )}
@@ -319,7 +373,7 @@ export function RecommendedPage() {
       )}
       {error && <ResourceError message={error} retry={() => void loadDay(date)} />}
 
-      {data && visibleFixtures.length === 0 && !loading && (
+      {activeTab === "standard" && data && visibleFixtures.length === 0 && !loading && (
         <EmptyState
           title={
             data.summary.qualifying_fixtures === 0
@@ -334,110 +388,92 @@ export function RecommendedPage() {
         />
       )}
 
-      <div className="space-y-4">
-        {visibleFixtures.map((card) => (
-          <article
-            key={card.fixture.id}
-            data-testid={`recommended-fixture-${card.fixture.id}`}
-            className="rounded-xl border border-mf-high bg-mf-container p-4 shadow-sm"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mf-high pb-3">
+      {activeTab === "one_per_feature" && data && visibleFeaturePicks.length === 0 && !loading && (
+        <EmptyState
+          title="No feature picks available"
+          detail="No recommendation features had an eligible, contradiction-free SportyBet NG verified pick for this selection."
+        />
+      )}
+
+      {activeTab === "one_per_feature" && visibleFeaturePicks.length > 0 && (
+        <div className="grid gap-4 md:grid-cols-2" data-testid="feature-picks-grid">
+          {visibleFeaturePicks.map((fp: RecommendedFeaturePick) => (
+            <article
+              key={`${fp.feature_key}-${fp.fixture.id}-${fp.selection.market_id}-${fp.selection.selection_key}`}
+              data-testid="feature-pick-card"
+              className="flex flex-col justify-between rounded-xl border border-mf-high bg-mf-container p-4 shadow-sm"
+            >
               <div>
-                <p className="text-xs font-medium text-mf-muted">
-                  {card.competition.name} · {formatTime(card.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
-                  <span className="font-mono">{card.fixture.status}</span>
-                </p>
-                <h2 className="mt-1 flex flex-wrap items-center gap-2 text-lg font-semibold text-mf-ink">
-                  <TeamName team={card.fixture.home} />
-                  <span className="text-sm font-normal text-mf-muted">vs</span>
-                  <TeamName team={card.fixture.away} />
-                </h2>
-              </div>
-              <div className="text-right font-mono text-xs text-mf-muted">
-                <div>{card.selections.length} selected (max 2)</div>
-                <div>
-                  {card.odds_matched_count} odds-matched of {card.qualifying_markets_count} qualifying
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
-              {card.selections.slice(0, 2).map((sel) => (
-                <div
-                  key={`${sel.market_id}-${sel.selection_key}`}
-                  data-testid="recommended-selection"
-                  className="flex flex-col justify-between rounded-lg border border-mf-high bg-mf-low p-3.5"
-                >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mf-high pb-3">
                   <div>
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <span className="inline-block rounded bg-mf-high px-2 py-0.5 font-mono text-[11px] text-mf-muted">
-                          #{sel.rank_position} of {sel.eligible_market_count} eligible
-                        </span>
-                        <h3 className="mt-1.5 text-sm font-semibold text-mf-ink">
-                          {sel.market_name}
-                        </h3>
-                        <p className="text-base font-bold text-mf-primary">
-                          {sel.selection_label}
-                        </p>
-                      </div>
-                      <div className="text-right font-mono">
-                        <div className="rounded-md bg-mf-primary/15 px-2.5 py-1 text-lg font-bold text-mf-primary">
-                          {sel.decimal_odds.toFixed(2)}
-                        </div>
-                        <div className="mt-1 text-[11px] text-mf-muted">{sel.bookmaker}</div>
-                      </div>
-                    </div>
-
-                    <dl className="mt-3 grid grid-cols-3 gap-2 border-y border-mf-high py-2 font-mono text-xs">
-                      <div>
-                        <dt className="text-[10px] uppercase text-mf-muted">Model Prob</dt>
-                        <dd className="font-semibold text-mf-ink">{sel.probability_pct.toFixed(1)}%</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10px] uppercase text-mf-muted">Implied</dt>
-                        <dd className="text-mf-ink">{sel.implied_probability_pct.toFixed(1)}%</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[10px] uppercase text-mf-muted">Est. EV</dt>
-                        <dd className={sel.estimated_ev_pct >= 0 ? "text-emerald-400" : "text-mf-muted"}>
-                          {sel.estimated_ev_pct >= 0 ? "+" : ""}
-                          {sel.estimated_ev_pct.toFixed(1)}%
-                        </dd>
-                      </div>
-                    </dl>
-
-                    <div className="mt-3">
-                      <p className="text-xs font-semibold uppercase tracking-wide text-mf-ink">
-                        Why this pick?
-                      </p>
-                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-mf-secondary">
-                        {sel.reasons.map((reason, idx) => (
-                          <li key={idx}>{reason}</li>
-                        ))}
-                      </ul>
-                      {sel.comparison_note && (
-                        <p className="mt-2 rounded bg-mf-container px-2.5 py-1.5 text-xs text-mf-muted">
-                          {sel.comparison_note}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-mf-high pt-2 font-mono text-[11px] text-mf-muted">
-                    <span>
-                      {sel.model_id} · {sel.model_version}
+                    <span className="inline-block rounded bg-mf-primary/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-mf-primary">
+                      {fp.feature_label}
                     </span>
-                    <span>Updated {formatStamp(sel.odds_updated_at)}</span>
+                    <p className="mt-1 text-xs text-mf-muted">{fp.selection_note}</p>
+                  </div>
+                  <span className="font-mono text-[11px] text-mf-muted">
+                    1 of {fp.feature_candidate_count} eligible
+                  </span>
+                </div>
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-mf-muted">
+                    {fp.competition.name} · {formatTime(fp.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
+                    <span className="font-mono">{fp.fixture.status}</span>
+                  </p>
+                  <h2 className="mt-1 flex flex-wrap items-center gap-2 text-base font-semibold text-mf-ink">
+                    <TeamName team={fp.fixture.home} />
+                    <span className="text-xs font-normal text-mf-muted">vs</span>
+                    <TeamName team={fp.fixture.away} />
+                  </h2>
+                </div>
+                <div className="mt-3">
+                  <SelectionCard sel={fp.selection} />
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {activeTab === "standard" && (
+        <div className="space-y-4">
+          {visibleFixtures.map((card) => (
+            <article
+              key={card.fixture.id}
+              data-testid={`recommended-fixture-${card.fixture.id}`}
+              className="rounded-xl border border-mf-high bg-mf-container p-4 shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mf-high pb-3">
+                <div>
+                  <p className="text-xs font-medium text-mf-muted">
+                    {card.competition.name} · {formatTime(card.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
+                    <span className="font-mono">{card.fixture.status}</span>
+                  </p>
+                  <h2 className="mt-1 flex flex-wrap items-center gap-2 text-lg font-semibold text-mf-ink">
+                    <TeamName team={card.fixture.home} />
+                    <span className="text-sm font-normal text-mf-muted">vs</span>
+                    <TeamName team={card.fixture.away} />
+                  </h2>
+                </div>
+                <div className="text-right font-mono text-xs text-mf-muted">
+                  <div>{card.selections.length} selected (max 2)</div>
+                  <div>
+                    {card.odds_matched_count} odds-matched of {card.qualifying_markets_count} qualifying
                   </div>
                 </div>
-              ))}
-            </div>
-          </article>
-        ))}
-      </div>
+              </div>
 
-      {data && data.probability_only_fixtures.length > 0 && (
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                {card.selections.slice(0, 2).map((sel) => (
+                  <SelectionCard key={`${sel.market_id}-${sel.selection_key}`} sel={sel} />
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {activeTab === "standard" && data && data.probability_only_fixtures.length > 0 && (
         <div className="rounded-xl border border-mf-high bg-mf-low p-4">
           <button
             type="button"
@@ -484,6 +520,89 @@ export function RecommendedPage() {
         learning models.
       </p>
     </section>
+  );
+}
+
+function SelectionCard({ sel }: { sel: RecommendedSelection }) {
+  return (
+    <div
+      data-testid="recommended-selection"
+      className="flex flex-col justify-between rounded-lg border border-mf-high bg-mf-low p-3.5"
+    >
+      <div>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <span className="inline-block rounded bg-mf-high px-2 py-0.5 font-mono text-[11px] text-mf-muted">
+              #{sel.rank_position} of {sel.eligible_market_count} eligible
+            </span>
+            <h3 className="mt-1.5 text-sm font-semibold text-mf-ink">
+              {sel.market_name}
+            </h3>
+            <p className="text-base font-bold text-mf-primary">
+              {sel.selection_label}
+            </p>
+          </div>
+          <div className="text-right font-mono">
+            <div className="rounded-md bg-mf-primary/15 px-2.5 py-1 text-lg font-bold text-mf-primary">
+              {sel.decimal_odds.toFixed(2)}
+            </div>
+            <div className="mt-1 text-[11px] text-mf-muted">{sel.bookmaker}</div>
+          </div>
+        </div>
+
+        <dl className="mt-3 grid grid-cols-3 gap-2 border-y border-mf-high py-2 font-mono text-xs">
+          <div>
+            <dt className="text-[10px] uppercase text-mf-muted">Model Prob</dt>
+            <dd className="font-semibold text-mf-ink">{sel.probability_pct.toFixed(1)}%</dd>
+          </div>
+          <div>
+            <dt className="text-[10px] uppercase text-mf-muted">Implied</dt>
+            <dd className="text-mf-ink">{sel.implied_probability_pct.toFixed(1)}%</dd>
+          </div>
+          <div>
+            <dt className="text-[10px] uppercase text-mf-muted">Est. EV</dt>
+            <dd className={sel.estimated_ev_pct >= 0 ? "text-emerald-400" : "text-mf-muted"}>
+              {sel.estimated_ev_pct >= 0 ? "+" : ""}
+              {sel.estimated_ev_pct.toFixed(1)}%
+            </dd>
+          </div>
+        </dl>
+
+        <div className="mt-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-mf-ink">
+            Why this pick?
+          </p>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-mf-secondary">
+            {sel.reasons.map((reason, idx) => (
+              <li key={idx}>{reason}</li>
+            ))}
+          </ul>
+          {sel.comparison_note && (
+            <p className="mt-2 rounded bg-mf-container px-2.5 py-1.5 text-xs text-mf-muted">
+              {sel.comparison_note}
+            </p>
+          )}
+          {sel.alignment && sel.alignment.comparable_outcome_count > 0 && (
+            <p
+              data-testid="recommended-alignment-summary"
+              className="mt-2 rounded bg-mf-container px-2.5 py-1.5 font-mono text-[11px] text-mf-muted"
+            >
+              Alignment {(sel.alignment.final_alignment_score * 100).toFixed(0)}% ·{" "}
+              {sel.alignment.supporting_family_count} independent{" "}
+              {sel.alignment.supporting_family_count === 1 ? "family" : "families"} ·{" "}
+              {sel.alignment.direct_contradiction_count} conflicts
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-mf-high pt-2 font-mono text-[11px] text-mf-muted">
+        <span>
+          {sel.model_id} · {sel.model_version}
+        </span>
+        <span>Updated {formatStamp(sel.odds_updated_at)}</span>
+      </div>
+    </div>
   );
 }
 
