@@ -90,6 +90,18 @@ type ProbabilityOnlyFixture struct {
 	TopMarketLabel         string      `json:"top_market_label"`
 }
 
+// RecommendedFeaturePick is the single strongest eligible recommendation for one feature
+// on the selected match day, selected independently from the Standard tab's per-fixture picks.
+type RecommendedFeaturePick struct {
+	FeatureKey            string               `json:"feature_key"`
+	FeatureLabel          string               `json:"feature_label"`
+	SelectionNote         string               `json:"selection_note"`
+	Competition           Competition          `json:"competition"`
+	Fixture               Fixture              `json:"fixture"`
+	FeatureCandidateCount int                  `json:"feature_candidate_count"`
+	Selection             RecommendedSelection `json:"selection"`
+}
+
 // RecommendedDayResponse is the complete GET /v1/recommended HTTP payload.
 type RecommendedDayResponse struct {
 	Date                      string                        `json:"date"`
@@ -99,6 +111,7 @@ type RecommendedDayResponse struct {
 	OddsProvider              RecommendedOddsProviderStatus `json:"odds_provider"`
 	Summary                   RecommendedSummary            `json:"summary"`
 	Fixtures                  []RecommendedFixtureCard      `json:"fixtures"`
+	FeaturePicks              []RecommendedFeaturePick      `json:"feature_picks"`
 	ProbabilityOnlyFixtures   []ProbabilityOnlyFixture      `json:"probability_only_fixtures"`
 }
 
@@ -150,12 +163,14 @@ func BuildRecommendedDay(
 			QualifyingFixtures: len(input.Fixtures),
 		},
 		Fixtures:                []RecommendedFixtureCard{},
+		FeaturePicks:            []RecommendedFeaturePick{},
 		ProbabilityOnlyFixtures: []ProbabilityOnlyFixture{},
 	}
 
+	var featurePool []featurePoolCandidate
 	for _, item := range input.Fixtures {
 		resp.Summary.QualifyingMarketsEvaluated += item.QualifyingCount
-		card, probOnly := evaluateRecommendedFixture(
+		card, eligibleCands, probOnly := evaluateRecommendedFixture(
 			item, oddsAvailable, providerStatus, eventIndex, now, maxStaleness, &resp.Summary,
 		)
 		if probOnly != nil {
@@ -165,9 +180,17 @@ func BuildRecommendedDay(
 		resp.Summary.RecommendedFixtures++
 		resp.Summary.TotalRecommendations += len(card.Selections)
 		resp.Fixtures = append(resp.Fixtures, *card)
+		featurePool = appendFixtureToFeaturePool(featurePool, item, card.OddsMatchedCount, eligibleCands)
 	}
 
+	resp.FeaturePicks = selectOnePickPerFeature(featurePool)
+
 	sort.Slice(resp.Fixtures, func(i, j int) bool {
+		pi := highestSelectionProbability(resp.Fixtures[i].Selections)
+		pj := highestSelectionProbability(resp.Fixtures[j].Selections)
+		if pi != pj {
+			return pi > pj
+		}
 		hi := highestSelectionOdds(resp.Fixtures[i].Selections)
 		hj := highestSelectionOdds(resp.Fixtures[j].Selections)
 		if hi != hj {
@@ -187,18 +210,18 @@ func evaluateRecommendedFixture(
 	now time.Time,
 	maxStaleness time.Duration,
 	summary *RecommendedSummary,
-) (*RecommendedFixtureCard, *ProbabilityOnlyFixture) {
+) (*RecommendedFixtureCard, []rankedCandidate, *ProbabilityOnlyFixture) {
 	if !isActionableFixtureStatus(item.Fixture.Status) {
 		p := buildProbabilityOnlyFixture(
 			item,
 			"FIXTURE_NOT_ACTIONABLE",
 			fmt.Sprintf("Fixture status is %s; excluded from actionable recommendations.", item.Fixture.Status),
 		)
-		return nil, &p
+		return nil, nil, &p
 	}
 	if !oddsAvailable {
 		p := buildProbabilityOnlyFixture(item, "ODDS_PROVIDER_UNAVAILABLE", providerUnavailableFixtureReason(providerStatus))
-		return nil, &p
+		return nil, nil, &p
 	}
 
 	matchedEvent, ambiguous := matchOddsRelayEvent(item, eventIndex)
@@ -208,11 +231,11 @@ func evaluateRecommendedFixture(
 			"AMBIGUOUS_FIXTURE_MATCH",
 			"Multiple conflicting SportyBet NG events matched this fixture; excluded for safety.",
 		)
-		return nil, &p
+		return nil, nil, &p
 	}
 	if matchedEvent == nil {
 		p := buildProbabilityOnlyFixture(item, "FIXTURE_NOT_COVERED", "No matching SportyBet NG event was found for this fixture.")
-		return nil, &p
+		return nil, nil, &p
 	}
 
 	priceIndex := indexEventMarketPrices(*matchedEvent, now, maxStaleness)
@@ -227,7 +250,7 @@ func evaluateRecommendedFixture(
 			msg = "Matching SportyBet NG odds were excluded because they exceeded freshness limits."
 		}
 		p := buildProbabilityOnlyFixture(item, code, msg)
-		return nil, &p
+		return nil, nil, &p
 	}
 
 	alignmentByKey := EvaluateFixtureAlignment(item.Markets)
@@ -238,7 +261,7 @@ func evaluateRecommendedFixture(
 			"CONFLICTING_PREDICTIONS",
 			"Qualifying markets for this fixture had material cross-market contradictions or insufficient alignment; excluded for safety.",
 		)
-		return nil, &p
+		return nil, nil, &p
 	}
 
 	selections := selectTopTwoWithExplanations(eligibleCandidates, item.QualifyingCount, len(candidates))
@@ -248,7 +271,7 @@ func evaluateRecommendedFixture(
 		QualifyingMarketsCount: item.QualifyingCount,
 		OddsMatchedCount:       len(candidates),
 		Selections:             selections,
-	}, nil
+	}, eligibleCandidates, nil
 }
 
 func buildProviderStatus(snapshot oddsrelay.DayOddsSnapshot, providerErr error) RecommendedOddsProviderStatus {
@@ -574,29 +597,16 @@ func filterAndRankByAlignment(
 	return eligible
 }
 
-func alignmentTier(score float64) int {
-	switch {
-	case score >= 0.55:
-		return 2
-	case score >= 0.38:
-		return 1
-	default:
-		return 0
-	}
-}
-
 func sortRankedCandidatesByAlignment(candidates []rankedCandidate) {
 	sort.Slice(candidates, func(i, j int) bool {
-		ti := alignmentTier(candidates[i].alignment.FinalAlignmentScore)
-		tj := alignmentTier(candidates[j].alignment.FinalAlignmentScore)
-		if ti != tj {
-			return ti > tj
-		}
-		if candidates[i].decimalOdds != candidates[j].decimalOdds {
-			return candidates[i].decimalOdds > candidates[j].decimalOdds
+		if candidates[i].entry.Probability != candidates[j].entry.Probability {
+			return candidates[i].entry.Probability > candidates[j].entry.Probability
 		}
 		if candidates[i].alignment.FinalAlignmentScore != candidates[j].alignment.FinalAlignmentScore {
 			return candidates[i].alignment.FinalAlignmentScore > candidates[j].alignment.FinalAlignmentScore
+		}
+		if candidates[i].decimalOdds != candidates[j].decimalOdds {
+			return candidates[i].decimalOdds > candidates[j].decimalOdds
 		}
 		return compareCandidateFallback(candidates[i], candidates[j])
 	})
@@ -636,7 +646,7 @@ func pickSecondCandidateIdx(candidates []rankedCandidate) (idx int, found bool, 
 			if fallbackIdx == i {
 				return i, true, false
 			}
-			if candidates[i].decimalOdds >= candidates[fallbackIdx].decimalOdds*correlationOddsTolerance {
+			if candidates[i].entry.Probability >= candidates[fallbackIdx].entry.Probability-0.05 {
 				return i, true, true
 			}
 		}
@@ -713,18 +723,20 @@ func buildSelectionReasons(
 	}
 	if rank == 1 {
 		reasons = append(reasons, fmt.Sprintf(
-			"Highest available SportyBet NG odds (%.2f) among %d odds-verified qualifying %s.",
-			c.decimalOdds,
+			"Highest model probability (%.1f%%) among %d odds-verified qualifying %s (SportyBet NG %.2f).",
+			c.entry.ProbabilityPct,
 			matchedCount,
 			pluralMarket(matchedCount),
+			c.decimalOdds,
 		))
 	} else {
 		reasons = append(reasons, fmt.Sprintf(
-			"Ranked #%d by SportyBet NG odds (%.2f) among %d odds-verified qualifying %s.",
+			"Ranked #%d by model probability (%.1f%%) among %d odds-verified qualifying %s (SportyBet NG %.2f).",
 			rank,
-			c.decimalOdds,
+			c.entry.ProbabilityPct,
 			matchedCount,
 			pluralMarket(matchedCount),
+			c.decimalOdds,
 		))
 	}
 	if c.alignment.ComparableOutcomeCount > 0 {
@@ -818,4 +830,193 @@ func highestSelectionOdds(selections []RecommendedSelection) float64 {
 		}
 	}
 	return best
+}
+
+func highestSelectionProbability(selections []RecommendedSelection) float64 {
+	best := 0.0
+	for _, s := range selections {
+		if s.Probability > best {
+			best = s.Probability
+		}
+	}
+	return best
+}
+
+type featurePoolCandidate struct {
+	competition      Competition
+	fixture          Fixture
+	qualifyingCount  int
+	oddsMatchedCount int
+	candidate        rankedCandidate
+}
+
+func appendFixtureToFeaturePool(
+	pool []featurePoolCandidate,
+	item RecommendedFixtureInput,
+	oddsMatchedCount int,
+	eligible []rankedCandidate,
+) []featurePoolCandidate {
+	for _, c := range eligible {
+		pool = append(pool, featurePoolCandidate{
+			competition:      item.Competition,
+			fixture:          item.Fixture,
+			qualifyingCount:  item.QualifyingCount,
+			oddsMatchedCount: oddsMatchedCount,
+			candidate:        c,
+		})
+	}
+	return pool
+}
+
+func recommendedFeatureGroup(marketID, category string) (string, string) {
+	id := strings.ToUpper(strings.TrimSpace(marketID))
+	switch {
+	case strings.HasPrefix(id, "TOTAL_GOALS_"), id == "EXACT_TOTAL_GOALS", id == "GOAL_RANGE", id == "ODD_EVEN_GOALS":
+		return "TOTAL_GOALS", "Total Goals"
+	case id == "BTTS", id == "SCORING_TEAMS":
+		return "BTTS", "Both Teams to Score (BTTS)"
+	case id == "RESULT_1X2", id == "DOUBLE_CHANCE", id == "DRAW_NO_BET", id == "HOME_NO_BET", id == "AWAY_NO_BET", id == "WINNING_MARGIN":
+		return "MATCH_RESULT", "Match Result"
+	case id == "TEAM_GOALS", id == "TEAM_TO_SCORE", id == "TEAM_EXACT_GOALS", id == "TEAM_GOAL_RANGE", id == "CLEAN_SHEET", id == "WIN_TO_NIL":
+		return "TEAM_GOALS", "Team Goals"
+	case id == "ASIAN_GOAL_HANDICAP", id == "EUROPEAN_GOAL_HANDICAP":
+		return "HANDICAP", "Handicap"
+	case isCombinedMarketID(id):
+		return "COMBINED", "Combined Markets"
+	case id == "CORRECT_SCORE":
+		return "CORRECT_SCORE", "Correct Score"
+	default:
+		cat := strings.TrimSpace(category)
+		if cat != "" {
+			return strings.ToUpper(cat), cat
+		}
+		return id, id
+	}
+}
+
+func featureSortOrder(featureKey string) int {
+	switch featureKey {
+	case "MATCH_RESULT":
+		return 1
+	case "TOTAL_GOALS":
+		return 2
+	case "BTTS":
+		return 3
+	case "TEAM_GOALS":
+		return 4
+	case "HANDICAP":
+		return 5
+	case "COMBINED":
+		return 6
+	case "CORRECT_SCORE":
+		return 7
+	default:
+		return 99
+	}
+}
+
+func selectOnePickPerFeature(pool []featurePoolCandidate) []RecommendedFeaturePick {
+	if len(pool) == 0 {
+		return []RecommendedFeaturePick{}
+	}
+	type dedupKey struct {
+		featureKey   string
+		fixtureID    string
+		marketID     string
+		selectionKey string
+	}
+	deduped := make(map[dedupKey]featurePoolCandidate, len(pool))
+	labels := make(map[string]string)
+	for _, item := range pool {
+		fKey, fLabel := recommendedFeatureGroup(item.candidate.entry.MarketID, item.candidate.entry.Category)
+		labels[fKey] = fLabel
+		dk := dedupKey{
+			featureKey:   fKey,
+			fixtureID:    item.fixture.ID,
+			marketID:     item.candidate.entry.MarketID,
+			selectionKey: item.candidate.entry.SelectionKey,
+		}
+		if prev, ok := deduped[dk]; !ok || item.candidate.entry.Probability > prev.candidate.entry.Probability {
+			deduped[dk] = item
+		}
+	}
+
+	byFeature := make(map[string][]featurePoolCandidate)
+	for dk, item := range deduped {
+		byFeature[dk.featureKey] = append(byFeature[dk.featureKey], item)
+	}
+
+	picks := make([]RecommendedFeaturePick, 0, len(byFeature))
+	for fKey, items := range byFeature {
+		sortFeaturePoolCandidates(items)
+		best := items[0]
+		c := best.candidate
+		alCopy := c.alignment
+		picks = append(picks, RecommendedFeaturePick{
+			FeatureKey:            fKey,
+			FeatureLabel:          labels[fKey],
+			SelectionNote:         "Top qualifying prediction for this feature.",
+			Competition:           best.competition,
+			Fixture:               best.fixture,
+			FeatureCandidateCount: len(items),
+			Selection: RecommendedSelection{
+				MarketID:              c.entry.MarketID,
+				MarketName:            c.entry.MarketName,
+				Category:              c.entry.Category,
+				SelectionKey:          c.entry.SelectionKey,
+				SelectionLabel:        c.entry.SelectionLabel,
+				Probability:           c.entry.Probability,
+				ProbabilityPct:        c.entry.ProbabilityPct,
+				ThresholdPct:          c.entry.ThresholdPct,
+				ThresholdSource:       c.entry.ThresholdSource,
+				ModelID:               c.entry.ModelID,
+				ModelVersion:          c.entry.ModelVersion,
+				ForecastID:            c.entry.ForecastID,
+				ModelAgreementCount:   c.agreementCount,
+				DecimalOdds:           c.decimalOdds,
+				Bookmaker:             oddsrelay.DefaultBookTitle,
+				BookmakerKey:          oddsrelay.DefaultBookmaker,
+				OddsUpdatedAt:         c.oddsUpdatedAt,
+				ImpliedProbabilityPct: c.impliedProbPct,
+				EstimatedEVPct:        c.estimatedEVPct,
+				RankPosition:          1,
+				EligibleMarketCount:   best.qualifyingCount,
+				OddsMatchedCount:      best.oddsMatchedCount,
+				Reasons:               buildSelectionReasons(c, 1, best.qualifyingCount, len(items), false),
+				Outcome:               c.entry.Outcome,
+				Alignment:             &alCopy,
+			},
+		})
+	}
+
+	sort.Slice(picks, func(i, j int) bool {
+		oi, oj := featureSortOrder(picks[i].FeatureKey), featureSortOrder(picks[j].FeatureKey)
+		if oi != oj {
+			return oi < oj
+		}
+		return picks[i].FeatureKey < picks[j].FeatureKey
+	})
+	return picks
+}
+
+func sortFeaturePoolCandidates(items []featurePoolCandidate) {
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.candidate.entry.Probability != b.candidate.entry.Probability {
+			return a.candidate.entry.Probability > b.candidate.entry.Probability
+		}
+		if a.candidate.alignment.FinalAlignmentScore != b.candidate.alignment.FinalAlignmentScore {
+			return a.candidate.alignment.FinalAlignmentScore > b.candidate.alignment.FinalAlignmentScore
+		}
+		if a.candidate.decimalOdds != b.candidate.decimalOdds {
+			return a.candidate.decimalOdds > b.candidate.decimalOdds
+		}
+		if !a.fixture.KickoffAt.Equal(b.fixture.KickoffAt) {
+			return a.fixture.KickoffAt.Before(b.fixture.KickoffAt)
+		}
+		if a.fixture.ID != b.fixture.ID {
+			return a.fixture.ID < b.fixture.ID
+		}
+		return compareCandidateFallback(a.candidate, b.candidate)
+	})
 }

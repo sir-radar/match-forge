@@ -3164,6 +3164,16 @@ export type RecommendedFixtureCard = {
   selections: RecommendedSelection[];
 };
 
+export type RecommendedFeaturePick = {
+  feature_key: string;
+  feature_label: string;
+  selection_note: string;
+  competition: Competition;
+  fixture: Fixture;
+  feature_candidate_count: number;
+  selection: RecommendedSelection;
+};
+
 export type ProbabilityOnlyFixture = {
   competition: Competition;
   fixture: Fixture;
@@ -3182,6 +3192,7 @@ export type RecommendedDayResponse = {
   odds_provider: RecommendedOddsProviderStatus;
   summary: RecommendedSummary;
   fixtures: RecommendedFixtureCard[];
+  feature_picks: RecommendedFeaturePick[];
   probability_only_fixtures: ProbabilityOnlyFixture[];
 };
 
@@ -3202,6 +3213,42 @@ function parseRecommendedAlignment(value: unknown): RecommendedAlignmentScores |
     comparable_outcome_count: integer(a.comparable_outcome_count, "comparable_outcome_count", 0),
     eligible: boolean(a.eligible, "eligible"),
     rejection_reason: a.rejection_reason === undefined || a.rejection_reason === null ? undefined : String(a.rejection_reason),
+  };
+}
+
+function parseRecommendedSelection(rawSel: unknown): RecommendedSelection {
+  const s = object(rawSel, "recommended selection");
+  const entryOutcome = s.outcome === undefined || s.outcome === null
+    ? null
+    : oneOf(s.outcome, "selection.outcome", highProbabilityOutcomeStates);
+  const alignment = parseRecommendedAlignment(s.alignment);
+  return {
+    market_id: text(s.market_id, "market_id"),
+    market_name: text(s.market_name, "market_name"),
+    category: text(s.category, "category"),
+    selection_key: text(s.selection_key, "selection_key"),
+    selection_label: text(s.selection_label, "selection_label"),
+    probability: probability(s.probability, "probability"),
+    probability_pct: percentage(s.probability_pct, "probability_pct"),
+    threshold_pct: percentage(s.threshold_pct, "threshold_pct"),
+    threshold_source: text(s.threshold_source, "threshold_source"),
+    model_id: text(s.model_id, "model_id"),
+    model_version: text(s.model_version, "model_version"),
+    forecast_id: text(s.forecast_id, "forecast_id"),
+    model_agreement_count: integer(s.model_agreement_count, "model_agreement_count", 1),
+    decimal_odds: numeric(s.decimal_odds, "decimal_odds"),
+    bookmaker: text(s.bookmaker, "bookmaker"),
+    bookmaker_key: text(s.bookmaker_key, "bookmaker_key"),
+    odds_updated_at: timestamp(s.odds_updated_at, "odds_updated_at"),
+    implied_probability_pct: percentage(s.implied_probability_pct, "implied_probability_pct"),
+    estimated_ev_pct: numeric(s.estimated_ev_pct, "estimated_ev_pct"),
+    rank_position: integer(s.rank_position, "rank_position", 1),
+    eligible_market_count: integer(s.eligible_market_count, "eligible_market_count", 1),
+    odds_matched_count: integer(s.odds_matched_count, "odds_matched_count", 1),
+    reasons: array(s.reasons, "reasons").map((r) => text(r, "reason")),
+    comparison_note: s.comparison_note === undefined || s.comparison_note === null ? undefined : String(s.comparison_note),
+    ...(entryOutcome === null ? {} : { outcome: entryOutcome }),
+    ...(alignment === undefined ? {} : { alignment }),
   };
 }
 
@@ -3239,43 +3286,23 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
         fixture: parseFixture(card.fixture),
         qualifying_markets_count: integer(card.qualifying_markets_count, "qualifying_markets_count", 0),
         odds_matched_count: integer(card.odds_matched_count, "odds_matched_count", 0),
-        selections: array(card.selections, "selections").map((rawSel) => {
-          const s = object(rawSel, "recommended selection");
-          const entryOutcome = s.outcome === undefined || s.outcome === null
-            ? null
-            : oneOf(s.outcome, "selection.outcome", highProbabilityOutcomeStates);
-          const alignment = parseRecommendedAlignment(s.alignment);
-          return {
-            market_id: text(s.market_id, "market_id"),
-            market_name: text(s.market_name, "market_name"),
-            category: text(s.category, "category"),
-            selection_key: text(s.selection_key, "selection_key"),
-            selection_label: text(s.selection_label, "selection_label"),
-            probability: probability(s.probability, "probability"),
-            probability_pct: percentage(s.probability_pct, "probability_pct"),
-            threshold_pct: percentage(s.threshold_pct, "threshold_pct"),
-            threshold_source: text(s.threshold_source, "threshold_source"),
-            model_id: text(s.model_id, "model_id"),
-            model_version: text(s.model_version, "model_version"),
-            forecast_id: text(s.forecast_id, "forecast_id"),
-            model_agreement_count: integer(s.model_agreement_count, "model_agreement_count", 1),
-            decimal_odds: numeric(s.decimal_odds, "decimal_odds"),
-            bookmaker: text(s.bookmaker, "bookmaker"),
-            bookmaker_key: text(s.bookmaker_key, "bookmaker_key"),
-            odds_updated_at: timestamp(s.odds_updated_at, "odds_updated_at"),
-            implied_probability_pct: percentage(s.implied_probability_pct, "implied_probability_pct"),
-            estimated_ev_pct: numeric(s.estimated_ev_pct, "estimated_ev_pct"),
-            rank_position: integer(s.rank_position, "rank_position", 1),
-            eligible_market_count: integer(s.eligible_market_count, "eligible_market_count", 1),
-            odds_matched_count: integer(s.odds_matched_count, "odds_matched_count", 1),
-            reasons: array(s.reasons, "reasons").map((r) => text(r, "reason")),
-            comparison_note: s.comparison_note === undefined || s.comparison_note === null ? undefined : String(s.comparison_note),
-            ...(entryOutcome === null ? {} : { outcome: entryOutcome }),
-            ...(alignment === undefined ? {} : { alignment }),
-          };
-        }),
+        selections: array(card.selections, "selections").map(parseRecommendedSelection),
       };
     }),
+    feature_picks: root.feature_picks === undefined || root.feature_picks === null
+      ? []
+      : array(root.feature_picks, "feature_picks").map((raw) => {
+          const item = object(raw, "recommended feature pick");
+          return {
+            feature_key: text(item.feature_key, "feature_key"),
+            feature_label: text(item.feature_label, "feature_label"),
+            selection_note: text(item.selection_note, "selection_note"),
+            competition: parseCompetition(item.competition),
+            fixture: parseFixture(item.fixture),
+            feature_candidate_count: integer(item.feature_candidate_count, "feature_candidate_count", 1),
+            selection: parseRecommendedSelection(item.selection),
+          };
+        }),
     probability_only_fixtures: array(root.probability_only_fixtures, "probability_only_fixtures").map((raw) => {
       const f = object(raw, "probability-only fixture");
       return {

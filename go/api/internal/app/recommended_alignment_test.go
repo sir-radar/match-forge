@@ -217,8 +217,8 @@ func TestRecommendedSelectionScenarioDHighProbConflictRejected(t *testing.T) {
 			t.Fatalf("expected populated eligible Alignment on selection, got %+v", s.Alignment)
 		}
 	}
-	if sels[0].MarketID != "TOTAL_GOALS_2_5" || sels[1].MarketID != "RESULT_1X2" {
-		t.Fatalf("expected Under 2.5 and Home Win to be selected, got %+v", sels)
+	if sels[0].MarketID != "RESULT_1X2" || sels[1].MarketID != "TOTAL_GOALS_2_5" {
+		t.Fatalf("expected Home Win (85%%) and Under 2.5 (84%%) to be selected, got %+v", sels)
 	}
 }
 
@@ -351,5 +351,125 @@ func TestAlignmentScenarioIDuplicatesStaleVoidedAndFixtureIsolation(t *testing.T
 	resp := BuildRecommendedDay(input, snap, nil, now, 6*time.Hour)
 	if len(resp.Fixtures) != 2 {
 		t.Fatalf("expected both distinct canonical fixtures to remain isolated and eligible, got %d", len(resp.Fixtures))
+	}
+}
+
+func TestStandardProbabilityFirstPreventsAlignmentDisplacementRegression(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	kickoff := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+
+	// Reproduces the Dec 12-16 PR #1478 regression: AWAY_UNDER_4_5 (98.5%) has slightly lower
+	// alignment than TOTAL_GOALS_3_5 UNDER (82.0%), which has more independent-family support.
+	// Probability-first ranking must keep 98.5% ahead of 82.0%.
+	markets := []QualifyingMarketEntry{
+		{MarketID: "TEAM_GOALS", MarketName: "Team Goals", SelectionKey: "AWAY_UNDER_4_5", SelectionLabel: "Away Under 4.5", Probability: 0.985, ProbabilityPct: 98.5, ThresholdPct: 80},
+		{MarketID: "TOTAL_GOALS_3_5", MarketName: "O/U 3.5", SelectionKey: "UNDER", SelectionLabel: "Under 3.5", Probability: 0.82, ProbabilityPct: 82.0, ThresholdPct: 80},
+		{MarketID: "BTTS", MarketName: "BTTS", SelectionKey: "NO", SelectionLabel: "No", Probability: 0.81, ProbabilityPct: 81.0, ThresholdPct: 80},
+	}
+	input := RecommendedDayInput{
+		Date: "2026-12-17", Timezone: "Africa/Lagos", TotalFixtures: 1,
+		Fixtures: []RecommendedFixtureInput{testAlignmentFixtureInput("fix-reg", "Team A", "Team B", kickoff, markets)},
+	}
+	pt := func(v float64) *float64 { return &v }
+	snap := oddsrelay.DayOddsSnapshot{
+		Provider: "oddsrelay",
+		Events: []oddsrelay.EventOdds{{
+			EventID: "ev-reg", CommenceTime: kickoff, HomeTeam: "Team A", AwayTeam: "Team B", LastUpdate: now,
+			Markets: []oddsrelay.MarketOdds{
+				{Key: "team_total_away", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.08}}},
+				{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.35}}},
+				{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "No", Price: 1.85}}},
+			},
+		}},
+	}
+	resp := BuildRecommendedDay(input, snap, nil, now, 6*time.Hour)
+	sels := resp.Fixtures[0].Selections
+	if len(sels) != 2 || sels[0].SelectionKey != "AWAY_UNDER_4_5" {
+		t.Fatalf("expected 98.5%% AWAY_UNDER_4_5 to rank #1 ahead of 82%% Under 3.5, got %+v", sels)
+	}
+}
+
+func TestOnePickPerFeatureIndependentSelection(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	kickoff1 := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	kickoff2 := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+
+	// Fixture 1: Has strong TEAM_GOALS (97%, 96%) which dominate Standard top-2, PLUS BTTS NO (89%)
+	// which is NOT in Fixture 1's Standard top-2, and a conflicting Over 2.5 (95%) vs Under 2.5 (85%) pair.
+	// Fixture 2: Has TOTAL_GOALS_3_5 UNDER (91%) and MATCH_RESULT HOME (88%), plus weaker BTTS NO (82%).
+	// Expected FeaturePicks:
+	// - MATCH_RESULT -> Fixture 2 HOME (88%)
+	// - TOTAL_GOALS -> Fixture 2 Under 3.5 (91%) (since Fixture 1's Under 2.5/Over 2.5 are rejected as contradictory!)
+	// - BTTS -> Fixture 1 BTTS NO (89%) — proves independence from Standard tab's top-2!
+	// - TEAM_GOALS -> Fixture 1 AWAY_UNDER_4_5 (97%)
+	input := RecommendedDayInput{
+		Date: "2026-12-17", Timezone: "Africa/Lagos", TotalFixtures: 2,
+		Fixtures: []RecommendedFixtureInput{
+			testAlignmentFixtureInput("fix-f1", "Arsenal", "Burnley", kickoff1, []QualifyingMarketEntry{
+				{MarketID: "TEAM_GOALS", MarketName: "Team Goals", SelectionKey: "AWAY_UNDER_4_5", SelectionLabel: "Away Under 4.5", Probability: 0.97, ProbabilityPct: 97},
+				{MarketID: "TEAM_GOALS", MarketName: "Team Goals", SelectionKey: "HOME_UNDER_4_5", SelectionLabel: "Home Under 4.5", Probability: 0.96, ProbabilityPct: 96},
+				{MarketID: "BTTS", MarketName: "BTTS", SelectionKey: "NO", SelectionLabel: "No", Probability: 0.89, ProbabilityPct: 89},
+				{MarketID: "TOTAL_GOALS_2_5", MarketName: "O/U 2.5", SelectionKey: "OVER", SelectionLabel: "Over 2.5", Probability: 0.95, ProbabilityPct: 95},
+				{MarketID: "TOTAL_GOALS_2_5", MarketName: "O/U 2.5", SelectionKey: "UNDER", SelectionLabel: "Under 2.5", Probability: 0.85, ProbabilityPct: 85},
+			}),
+			testAlignmentFixtureInput("fix-f2", "Liverpool", "Wolves", kickoff2, []QualifyingMarketEntry{
+				{MarketID: "TOTAL_GOALS_3_5", MarketName: "O/U 3.5", SelectionKey: "UNDER", SelectionLabel: "Under 3.5", Probability: 0.91, ProbabilityPct: 91},
+				{MarketID: "RESULT_1X2", MarketName: "1X2", SelectionKey: "HOME", SelectionLabel: "Home win", Probability: 0.88, ProbabilityPct: 88},
+				{MarketID: "BTTS", MarketName: "BTTS", SelectionKey: "NO", SelectionLabel: "No", Probability: 0.82, ProbabilityPct: 82},
+			}),
+		},
+	}
+
+	pt := func(v float64) *float64 { return &v }
+	snap := oddsrelay.DayOddsSnapshot{
+		Provider: "oddsrelay",
+		Events: []oddsrelay.EventOdds{
+			{
+				EventID: "ev-f1", CommenceTime: kickoff1, HomeTeam: "Arsenal", AwayTeam: "Burnley", LastUpdate: now,
+				Markets: []oddsrelay.MarketOdds{
+					{Key: "team_total_away", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.08}}},
+					{Key: "team_total_home", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.10}}},
+					{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "No", Price: 1.70}}},
+					{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{
+						{Side: "over", Point: pt(2.5), Unit: "goals", Price: 2.10},
+						{Side: "under", Point: pt(2.5), Unit: "goals", Price: 1.75},
+					}},
+				},
+			},
+			{
+				EventID: "ev-f2", CommenceTime: kickoff2, HomeTeam: "Liverpool", AwayTeam: "Wolves", LastUpdate: now,
+				Markets: []oddsrelay.MarketOdds{
+					{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.45}}},
+					{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.40}}},
+					{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "No", Price: 1.80}}},
+				},
+			},
+		},
+	}
+
+	resp := BuildRecommendedDay(input, snap, nil, now, 6*time.Hour)
+	if len(resp.FeaturePicks) != 4 {
+		t.Fatalf("expected 4 feature picks (1 per non-empty feature), got %d: %+v", len(resp.FeaturePicks), resp.FeaturePicks)
+	}
+	byFeat := map[string]RecommendedFeaturePick{}
+	for _, fp := range resp.FeaturePicks {
+		if _, dup := byFeat[fp.FeatureKey]; dup {
+			t.Fatalf("duplicate feature pick for %s", fp.FeatureKey)
+		}
+		byFeat[fp.FeatureKey] = fp
+	}
+	if byFeat["MATCH_RESULT"].Fixture.ID != "fix-f2" || byFeat["MATCH_RESULT"].Selection.SelectionKey != "HOME" {
+		t.Fatalf("unexpected MATCH_RESULT pick: %+v", byFeat["MATCH_RESULT"])
+	}
+	if byFeat["TOTAL_GOALS"].Fixture.ID != "fix-f2" || byFeat["TOTAL_GOALS"].Selection.MarketID != "TOTAL_GOALS_3_5" {
+		t.Fatalf("expected TOTAL_GOALS to skip contradictory fix-f1 and pick fix-f2 Under 3.5, got %+v", byFeat["TOTAL_GOALS"])
+	}
+	if byFeat["BTTS"].Fixture.ID != "fix-f1" || byFeat["BTTS"].Selection.ProbabilityPct != 89 {
+		t.Fatalf("expected BTTS to independently pick fix-f1 BTTS NO (89%%) even though it was #3 in fix-f1 Standard tab, got %+v", byFeat["BTTS"])
+	}
+	if byFeat["TEAM_GOALS"].Fixture.ID != "fix-f1" || byFeat["TEAM_GOALS"].Selection.SelectionKey != "AWAY_UNDER_4_5" {
+		t.Fatalf("unexpected TEAM_GOALS pick: %+v", byFeat["TEAM_GOALS"])
 	}
 }
