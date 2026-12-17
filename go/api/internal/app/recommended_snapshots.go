@@ -608,3 +608,52 @@ func (store *PostgresProductStore) RecordRecommendationDecisionSettlements(
 	}
 	return inserted, nil
 }
+
+// loadSelectedDecisionSnapshots returns the latest immutable SELECTED pre-kickoff
+// decision snapshots for the given fixture IDs across STANDARD and ONE_PICK_PER_FEATURE.
+func (store *PostgresProductStore) loadSelectedDecisionSnapshots(
+	ctx context.Context,
+	fixtureIDs []string,
+) ([]RecommendationDecisionSnapshot, error) {
+	if len(fixtureIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := store.pool.Query(ctx, `
+		SELECT DISTINCT ON (d.strategy_id, d.fixture_id, d.market_id, d.selection_key)
+		       d.snapshot_id::text, d.strategy_id, d.policy_version, d.threshold_pct,
+		       d.fixture_id::text, d.kickoff_at, d.matchday_date::text, d.matchday_timezone, d.decision_at,
+		       d.forecast_id::text, d.model_id, d.model_version, d.provenance_key,
+		       d.feature_key, d.market_id, d.selection_key,
+		       d.raw_probability, d.calibrated_probability, d.calibration_version,
+		       d.odds_provider, d.decimal_odds, d.odds_observed_at,
+		       d.decision_status, d.ranking_position, d.rejection_reason
+		FROM football.recommendation_decision_snapshots d
+		WHERE d.fixture_id = ANY($1::uuid[])
+		  AND d.decision_status = 'SELECTED'
+		  AND d.strategy_id IN ('STANDARD', 'ONE_PICK_PER_FEATURE')
+		ORDER BY d.strategy_id, d.fixture_id, d.market_id, d.selection_key,
+		         d.policy_version DESC, d.decision_at DESC
+	`, fixtureIDs)
+	if err != nil {
+		return nil, productQueryError(err)
+	}
+	defer rows.Close()
+
+	out := make([]RecommendationDecisionSnapshot, 0)
+	for rows.Next() {
+		var s RecommendationDecisionSnapshot
+		if err := rows.Scan(
+			&s.SnapshotID, &s.StrategyID, &s.PolicyVersion, &s.ThresholdPct,
+			&s.FixtureID, &s.KickoffAt, &s.MatchdayDate, &s.MatchdayTimezone, &s.DecisionAt,
+			&s.ForecastID, &s.ModelID, &s.ModelVersion, &s.ProvenanceKey,
+			&s.FeatureKey, &s.MarketID, &s.SelectionKey,
+			&s.RawProbability, &s.CalibratedProbability, &s.CalibrationVersion,
+			&s.OddsProvider, &s.DecimalOdds, &s.OddsObservedAt,
+			&s.DecisionStatus, &s.RankingPosition, &s.RejectionReason,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}

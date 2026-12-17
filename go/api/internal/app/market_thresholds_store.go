@@ -305,23 +305,10 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 			entries, distinctCount := evaluateHighProbabilityMarkets(
 				recs, policy, catalogueMap, fix.Home.Name, fix.Away.Name,
 			)
-			var outcomeSummary *FixtureHighProbabilityOutcomeSummary
-			if persisted := persistedByFixture[fix.ID]; len(persisted) > 0 {
-				var used bool
-				entries, outcomeSummary, used = applyPersistedHighProbabilitySettlements(entries, persisted)
-				if !used {
-					_, outcomeSummary = SettleHighProbabilityMarkets(entries, fixtureSettlementContext{
-						Status:           fix.Status,
-						HomeScore:        fix.HomeScore,
-						AwayScore:        fix.AwayScore,
-						ResultScoreBasis: fix.ResultScoreBasis,
-						Disputed:         disputedByID[fix.ID],
-						HomeTeamName:     fix.Home.Name,
-						AwayTeamName:     fix.Away.Name,
-					})
-				}
-			} else {
-				_, outcomeSummary = SettleHighProbabilityMarkets(entries, fixtureSettlementContext{
+			_, outcomeSummary := ResolveHighProbabilitySettlements(
+				entries,
+				persistedByFixture[fix.ID],
+				fixtureSettlementContext{
 					Status:           fix.Status,
 					HomeScore:        fix.HomeScore,
 					AwayScore:        fix.AwayScore,
@@ -329,8 +316,8 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 					Disputed:         disputedByID[fix.ID],
 					HomeTeamName:     fix.Home.Name,
 					AwayTeamName:     fix.Away.Name,
-				})
-			}
+				},
+			)
 			if distinctCount > 0 {
 				fix.HighProbabilityMarkets = &FixtureHighProbabilitySummary{
 					QualifyingCount: distinctCount,
@@ -399,14 +386,11 @@ func (store *PostgresProductStore) FixtureHighProbabilityMarkets(
 		settlementCtx.HomeTeamName,
 		settlementCtx.AwayTeamName,
 	)
-	var outcomeSummary *FixtureHighProbabilityOutcomeSummary
-	var used bool
-	if persisted := persistedByFixture[canonicalID]; len(persisted) > 0 {
-		entries, outcomeSummary, used = applyPersistedHighProbabilitySettlements(entries, persisted)
-	}
-	if !used {
-		entries, outcomeSummary = SettleHighProbabilityMarkets(entries, settlementCtx)
-	}
+	entries, outcomeSummary := ResolveHighProbabilitySettlements(
+		entries,
+		persistedByFixture[canonicalID],
+		settlementCtx,
+	)
 	return FixtureHighProbabilityMarkets{
 		FixtureID:                 canonicalID,
 		QualifyingCount:           distinctCount,

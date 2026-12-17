@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type {
+  Fixture,
   ProbabilityOnlyFixture,
   RecommendedDayResponse,
   RecommendedFeaturePick,
@@ -11,6 +12,11 @@ import type {
   RecommendedSelection,
 } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE, dayLabel, displayDay, isDateOnlyKickoff, validDay } from "@/lib/display-date";
+import {
+  isFinalSettlementStatus,
+  MarketOutcomeBadge,
+  marketOutcomeCardClasses,
+} from "@/components/market-outcome-indicator";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { TeamName } from "@/components/team-name";
 
@@ -419,6 +425,13 @@ export function RecommendedPage() {
                   <p className="text-xs font-medium text-mf-muted">
                     {fp.competition.name} · {formatTime(fp.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
                     <span className="font-mono">{fp.fixture.status}</span>
+                    {isFinalSettlementStatus(fp.fixture.status) &&
+                      fp.fixture.home_score !== null &&
+                      fp.fixture.away_score !== null && (
+                        <span className="ml-2 rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-ink">
+                          FT {fp.fixture.home_score}–{fp.fixture.away_score}
+                        </span>
+                      )}
                   </p>
                   <h2 className="mt-1 flex flex-wrap items-center gap-2 text-base font-semibold text-mf-ink">
                     <TeamName team={fp.fixture.home} />
@@ -427,7 +440,7 @@ export function RecommendedPage() {
                   </h2>
                 </div>
                 <div className="mt-3">
-                  <SelectionCard sel={fp.selection} />
+                  <SelectionCard sel={fp.selection} fixture={fp.fixture} />
                 </div>
               </div>
             </article>
@@ -448,6 +461,13 @@ export function RecommendedPage() {
                   <p className="text-xs font-medium text-mf-muted">
                     {card.competition.name} · {formatTime(card.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
                     <span className="font-mono">{card.fixture.status}</span>
+                    {isFinalSettlementStatus(card.fixture.status) &&
+                      card.fixture.home_score !== null &&
+                      card.fixture.away_score !== null && (
+                        <span className="ml-2 rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-ink">
+                          FT {card.fixture.home_score}–{card.fixture.away_score}
+                        </span>
+                      )}
                   </p>
                   <h2 className="mt-1 flex flex-wrap items-center gap-2 text-lg font-semibold text-mf-ink">
                     <TeamName team={card.fixture.home} />
@@ -465,7 +485,7 @@ export function RecommendedPage() {
 
               <div className="mt-3 grid gap-3 md:grid-cols-2">
                 {card.selections.slice(0, 2).map((sel) => (
-                  <SelectionCard key={`${sel.market_id}-${sel.selection_key}`} sel={sel} />
+                  <SelectionCard key={`${sel.market_id}-${sel.selection_key}`} sel={sel} fixture={card.fixture} />
                 ))}
               </div>
             </article>
@@ -523,18 +543,23 @@ export function RecommendedPage() {
   );
 }
 
-function SelectionCard({ sel }: { sel: RecommendedSelection }) {
+function SelectionCard({ sel, fixture }: { sel: RecommendedSelection; fixture: Fixture }) {
+  const settledOutcome = isFinalSettlementStatus(fixture.status) ? (sel.outcome ?? undefined) : undefined;
   return (
     <div
       data-testid="recommended-selection"
-      className="flex flex-col justify-between rounded-lg border border-mf-high bg-mf-low p-3.5"
+      data-market-outcome={settledOutcome}
+      className={`flex flex-col justify-between rounded-lg border p-3.5 ${marketOutcomeCardClasses(sel.outcome, fixture.status, "border-mf-high bg-mf-low")}`}
     >
       <div>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <span className="inline-block rounded bg-mf-high px-2 py-0.5 font-mono text-[11px] text-mf-muted">
-              #{sel.rank_position} of {sel.eligible_market_count} eligible
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-block rounded bg-mf-high px-2 py-0.5 font-mono text-[11px] text-mf-muted">
+                #{sel.rank_position} of {sel.eligible_market_count} eligible
+              </span>
+              <MarketOutcomeBadge outcome={sel.outcome} fixtureStatus={fixture.status} />
+            </div>
             <h3 className="mt-1.5 text-sm font-semibold text-mf-ink">
               {sel.market_name}
             </h3>

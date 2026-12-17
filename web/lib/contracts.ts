@@ -2956,7 +2956,7 @@ export function parseProductEvent(value: unknown): ProductEvent {
   };
 }
 
-const highProbabilityOutcomeStates = ["WON", "LOST", "VOID"] as const;
+const highProbabilityOutcomeStates = ["WON", "LOST", "VOID", "PENDING"] as const;
 
 function parseHighProbabilityOutcomeSummary(value: unknown, field: string): FixtureHighProbabilityOutcomeSummary | null {
   if (value === undefined || value === null) return null;
