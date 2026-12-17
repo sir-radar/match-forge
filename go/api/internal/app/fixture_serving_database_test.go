@@ -642,9 +642,9 @@ func TestServingDatabaseFixtureForecastSupersessionAndInterpretation(t *testing.
 			work_id, work_type, semantic_key, input_hash, state, priority, available_at,
 			max_attempts, retry_base_seconds, retry_cap_seconds, retry_multiplier, dependencies_sealed
 		) VALUES (
-			$1, 'READ_MODEL_PROJECTION', 'test-interp-' || $1::text, repeat('1', 64), 'PENDING', 1, now(),
+			$1::uuid, 'READ_MODEL_PROJECTION', $2, repeat('1', 64), 'PENDING', 1, now(),
 			3, 1.0, 10.0, 2.0, true
-		)`, workID)
+		)`, workID, "test-interp-"+workID)
 
 	insertReport := func(fp string, registeredAt time.Time, marketsJSON string) {
 		inputJSON := fmt.Sprintf(
@@ -656,10 +656,10 @@ func TestServingDatabaseFixtureForecastSupersessionAndInterpretation(t *testing.
 				input_sha256, work_id, report_kind, scope_id, horizon, source_fingerprint,
 				source_observed_at, input_bytes, record_bytes, record_sha256, registered_at
 			) VALUES (
-				encode(sha256(convert_to($1, 'UTF8')), 'hex'),
-				$2, 'INTERPRETATION', $3, 'LATEST', $4,
-				$5, convert_to($1, 'UTF8'), convert_to($6, 'UTF8'),
-				encode(sha256(convert_to($6, 'UTF8')), 'hex'),
+				encode(sha256(convert_to($1::text, 'UTF8')), 'hex'),
+				$2::uuid, 'INTERPRETATION', $3::uuid, 'LATEST', $4::text,
+				$5, convert_to($1::text, 'UTF8'), convert_to($6::text, 'UTF8'),
+				encode(sha256(convert_to($6::text, 'UTF8')), 'hex'),
 				$7
 			)`, inputJSON, workID, newForecastID, fp, newCreated, marketsJSON, registeredAt)
 	}
