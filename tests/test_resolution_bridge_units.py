@@ -592,3 +592,43 @@ def test_remediation_dry_run_preserves_openfootball_quarantines():
     assert report["dry_run"] is True
     assert report["suspended_providers_preserved"] == ["openfootball"]
     assert report["quarantined_result_holds_untouched"] == 55045
+
+
+def test_resolution_remediation_stops_early_when_stop_triggers(monkeypatch, tmp_path):
+    from football.product import resolution_backlog_remediation as rem
+
+    class _FakeConn:
+        def execute(self, *_args, **_kwargs):
+            class _Cur:
+                def fetchone(self):
+                    return (False,)
+
+                def fetchall(self):
+                    return []
+
+            return _Cur()
+
+        def commit(self):
+            return None
+
+    monkeypatch.setattr(rem, "_cleanup_synthetic_providers", lambda _c: 0)
+    admitted_called = False
+
+    def fake_admit(*_args, **_kwargs):
+        nonlocal admitted_called
+        admitted_called = True
+        return {}, True
+
+    monkeypatch.setattr(rem, "_admit_pending_identities", fake_admit)
+    calls = 0
+
+    def stop_after_cleanup() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 2
+
+    state = rem.run_remediation(_FakeConn(), tmp_path, stop=stop_after_cleanup)
+    assert state["completed"] is False
+    assert state["synthetic_cleaned"] is True
+    assert not state.get("identities_admitted")
+    assert not admitted_called
