@@ -375,12 +375,19 @@ func (reconciler *backupReconciler) startSlowWork(ctx context.Context) error {
 	return nil
 }
 
-// cleanUp removes what a cancelled job left, and the staged files of failed jobs that
-// nobody retried in time.
+// cleanUp removes what a cancelled job left, the staged files of failed jobs without a
+// resumable checkpoint immediately, and expired checkpoints of failed jobs after 72h.
 func (reconciler *backupReconciler) cleanUp(ctx context.Context) error {
 	job, err := scanBackupJob(reconciler.runner.pool.QueryRow(ctx, backupJobSelect+`WHERE
-		(state = 'CANCELLING' AND current_run_id IS NULL) OR (state = 'FAILED' AND checkpoint <> '{}'
-		 AND (finished_at < $1 OR error_code = 'CHECKPOINT_EXPIRED')) LIMIT 1`, time.Now().Add(-backupCheckpointLifetime)))
+		(state = 'CANCELLING' AND current_run_id IS NULL)
+		OR (state = 'FAILED' AND current_run_id IS NULL AND checkpoint = '{}'
+			AND NOT EXISTS (
+				SELECT 1 FROM football.backup_events e
+				WHERE e.job_id = j.job_id AND e.kind IN ('CLEANED_UP', 'CLEANUP_INCOMPLETE')
+			))
+		OR (state = 'FAILED' AND checkpoint <> '{}'
+			AND (finished_at < $1 OR error_code = 'CHECKPOINT_EXPIRED'))
+		LIMIT 1`, time.Now().Add(-backupCheckpointLifetime)))
 	if errors.Is(err, errBackupNotFound) {
 		return nil
 	}

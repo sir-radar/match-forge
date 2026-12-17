@@ -7,6 +7,7 @@ paused. The command line runs the same pipeline without a job.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -39,7 +40,11 @@ from scripts.backup_pipeline import (
     remove_finished_staging,
     remove_unverified_upload,
 )
-from scripts.backup_recovery import recovery_estimate
+from scripts.backup_recovery import (
+    dump_compression_mode,
+    estimate_database_dump_bytes,
+    recovery_estimate,
+)
 from scripts.capture_architecture_v2_baseline import ROOT
 from scripts.recovery_files import RecoveryReferenceError
 from scripts.recovery_scope import GOVERNED_SCOPE, load_plan, validate_governed
@@ -90,6 +95,23 @@ def preview(
     estimate: dict[str, Any] = recovery_estimate(
         data_root(), recovery_plan, use_reviewed_estimate=use_reviewed_estimate, governed=governed
     )
+    preflight_unavail = estimate.pop("preflight_unavailable", 0)
+    preflight_unavail_sha = estimate.pop("preflight_unavailable_sha256", None)
+    preflight_excl_sha = estimate.pop("preflight_excluded_sha256", None)
+    if (
+        recovery_plan is not None
+        and use_reviewed_estimate
+        and (
+            preflight_unavail > 0
+            or preflight_unavail_sha != recovery_plan["unavailable_sha256"]
+            or preflight_excl_sha != recovery_plan.get("excluded_sha256")
+        )
+    ):
+        raise BackupError(
+            "MISSING_FILES",
+            "Registered dependencies changed since the reviewed recovery inventory was "
+            "created. Resolve missing files and refresh the governed recovery inventory.",
+        )
     database, files = database_estimate(estimate), estimate["referenced_bytes"]
     estimate["capture_bytes"] = database["dump_bytes"] + files
     low_space = False
@@ -124,20 +146,41 @@ def data_root() -> Path:
     return Path(os.environ.get("FOOTBALL_DATA_ROOT", str(ROOT / ".local/football-data")))
 
 
-def database_estimate(estimate: dict[str, Any]) -> dict[str, int]:
-    """The dump is uncompressed, so the last measured one predicts it better than the database."""
-    database_bytes = estimate["estimated_staging_bytes"] - estimate["referenced_bytes"]
+def database_estimate(estimate: dict[str, Any]) -> dict[str, Any]:
+    """Predict dump size from matching history or catalog TOAST/bytea stats."""
+    compress_mode = dump_compression_mode()
+    fallback_db_bytes = estimate["estimated_staging_bytes"] - estimate["referenced_bytes"]
+    measured_dump = 0
+    measured_db = 0
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
+        catalog = estimate_database_dump_bytes(connection, compress_mode)
         row = connection.execute("SELECT to_regclass('football.backup_jobs')").fetchone()
         if row is not None and row[0] is not None:
-            row = connection.execute(
-                "SELECT (summary->>'database_dump_bytes')::bigint FROM football.backup_jobs "
-                "WHERE state = 'COMPLETED' ORDER BY finished_at DESC LIMIT 1"
-            ).fetchone()
-    measured = row[0] if row is not None and row[0] is not None else 0
+            hist = connection.execute(
+                "SELECT (summary->>'database_dump_bytes')::bigint, "
+                "(summary->>'database_size_bytes')::bigint, "
+                "coalesce(summary->>'dump_compress', '0') "
+                "FROM football.backup_jobs "
+                "WHERE state = 'COMPLETED' AND (summary->>'database_dump_bytes') IS NOT NULL "
+                "ORDER BY finished_at DESC LIMIT 10"
+            ).fetchall()
+            for dump_sz, db_sz, mode in hist:
+                if mode == compress_mode and dump_sz and dump_sz > 0:
+                    measured_dump = int(dump_sz)
+                    measured_db = int(db_sz) if db_sz and db_sz > 0 else 0
+                    break
+    db_bytes = max(catalog["database_bytes"], fallback_db_bytes)
+    if measured_dump > 0:
+        scale = (db_bytes / measured_db) if measured_db > 0 else 1.0
+        dump_bytes = max(int(measured_dump * max(scale, 1.0)), catalog["low_bytes"])
+    else:
+        dump_bytes = catalog["estimated_bytes"]
     return {
-        "database_bytes": database_bytes,
-        "dump_bytes": max(int(measured), database_bytes),
+        "database_bytes": db_bytes,
+        "dump_bytes": dump_bytes,
+        "dump_low_bytes": catalog["low_bytes"],
+        "dump_high_bytes": catalog["high_bytes"],
+        "dump_compress": compress_mode,
     }
 
 
@@ -267,7 +310,7 @@ def failed_stage(job: JobControl, details: dict[str, Any]) -> Iterator[None]:
 
 
 def clean_up(job_id: str) -> dict[str, Any]:
-    """Remove what a cancelled or expired job left. Safe to repeat."""
+    """Remove what a cancelled or failed job left, never touching an active job. Safe to repeat."""
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
         row = connection.execute(
             "SELECT checkpoint FROM football.backup_jobs WHERE job_id = %s "
@@ -280,10 +323,19 @@ def clean_up(job_id: str) -> dict[str, Any]:
     job = LocalJob(STAGING / job_id)
     job.marker = "matchforge-run:" + job_id.replace("-", "")
     job.checkpoint = dict(row[0])
-    remove_staged(job.root)
-    if "upload_started" in job.checkpoint:
-        remove_unverified_upload(BackupConfig.selected(), job)
-    (STAGING / f"{job_id}.lock").unlink(missing_ok=True)
+    STAGING.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = STAGING / f"{job_id}.lock"
+    with lock_path.open("a") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BackupError(
+                "INCOMPLETE", "The backup process is still releasing its staging files."
+            ) from None
+        remove_staged(job.root)
+        if "upload_started" in job.checkpoint:
+            remove_unverified_upload(BackupConfig.selected(), job)
+    lock_path.unlink(missing_ok=True)
     return {"state": "CLEANED", "message": "Temporary files and unfinished uploads were removed."}
 
 

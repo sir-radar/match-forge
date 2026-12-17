@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -61,20 +62,90 @@ def _located_file(
     raise failure
 
 
+def _inspect_one(
+    ref: FileReference, roots: Mapping[str, Path], locations: Mapping[str, str]
+) -> tuple[FileReference | None, dict[str, Any] | None]:
+    try:
+        return _located_file(ref, roots, locations), None
+    except (OSError, ValueError) as error:
+        return None, {**asdict(ref), "error": type(error).__name__, "reason": str(error)}
+
+
 def inspect_references(
     refs: list[FileReference], roots: Mapping[str, Path], locations: Mapping[str, str]
 ) -> dict[str, Any]:
-    available = []
-    unavailable = []
-    for ref in refs:
-        try:
-            available.append(_located_file(ref, roots, locations))
-        except (OSError, ValueError) as error:
-            unavailable.append({**asdict(ref), "error": type(error).__name__, "reason": str(error)})
+    available: list[FileReference] = []
+    unavailable: list[dict[str, Any]] = []
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for ok, err in pool.map(lambda r: _inspect_one(r, roots, locations), refs):
+            if ok is not None:
+                available.append(ok)
+            elif err is not None:
+                unavailable.append(err)
     return {
         "references": available,
         "unavailable": unavailable,
         "logical_bytes": sum(ref.size or 0 for ref in available),
+    }
+
+
+def _stat_one(
+    ref: FileReference, roots: Mapping[str, Path], locations: Mapping[str, str]
+) -> tuple[int | None, dict[str, Any] | None]:
+    candidates = [ref]
+    if ref.sha256 is not None and ref.sha256 in locations:
+        candidates.append(replace(ref, source_path=locations[ref.sha256]))
+    failure: Exception = ValueError("no original location")
+    for candidate in candidates:
+        try:
+            path = regular_file(
+                roots["repository"] if candidate.source_path is not None else roots[candidate.root],
+                candidate.source_path if candidate.source_path is not None else candidate.path,
+            )
+            size = path.stat().st_size
+            if candidate.size is not None and size != candidate.size:
+                raise ValueError("registered size mismatch")
+            return size, None
+        except (OSError, ValueError) as error:
+            failure = error
+    return None, {**asdict(ref), "error": type(failure).__name__, "reason": str(failure)}
+
+
+def quick_preflight_check(
+    connection: Connection[Any],
+    data_root: Path,
+    repository_root: Path,
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    """Fast preflight check of live registered files and dispositions without hashing 25+ GB."""
+    require_inventory_database(connection, plan)
+    unresolved: list[dict[str, Any]] = []
+    refs = registered_files(
+        connection, data_root, unresolved=unresolved, repository_root=repository_root
+    )
+    roots = {"data": data_root, "repository": repository_root}
+    locations = plan.get("locations", {})
+    workers = min(8, os.cpu_count() or 4)
+    available_count = 0
+    logical_bytes = 0
+    missing: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for size, err in pool.map(lambda r: _stat_one(r, roots, locations), refs):
+            if size is not None:
+                available_count += 1
+                logical_bytes += size
+            elif err is not None:
+                missing.append(err)
+    recorded = recorded_dispositions(connection)
+    unavail, excl = exclude_disposed([*missing, *unresolved], recorded)
+    return {
+        "available_files": available_count,
+        "logical_bytes": logical_bytes,
+        "unavailable": unavail,
+        "excluded": excl,
+        "unavailable_sha256": unavailable_hash(unavail),
+        "excluded_sha256": unavailable_hash(excl),
     }
 
 

@@ -34,12 +34,19 @@ APPROVED_EVIDENCE = (
         "55918c7c023029c93046386d8393ea8f754176f2a70f62d130d4fd2ef5b7ffcb",
     ),
 )
+SUPPLEMENTAL_EVIDENCE = (
+    (
+        "docs/evidence/storage-recovery-gap-2026-12-17.json",
+        "db7ce2913609ec67f950e9d2ea501f1063e6f017a86616b09e8f5b0fb784dd77",
+    ),
+)
 SYNTHETIC_CLASSIFICATIONS = frozenset(
     {
         "SYNTHETIC_TEST_REGISTRATION_DERIVED",
         "SYNTHETIC_TEST_REGISTRATION_PLACEHOLDER_CHECKSUM",
     }
 )
+UNRECOVERABLE_RAW_FILE = "UNRECOVERABLE_RAW_FILE"
 CORRECTION = "MANIFEST_NEVER_WRITTEN_PATH_DIGEST"
 
 
@@ -55,6 +62,7 @@ class Retirement:
     sha256: str
     evidence_reference: str
     evidence_sha256: str
+    reason: str = "SYNTHETIC_TEST_LINEAGE"
 
 
 @dataclass(frozen=True)
@@ -107,6 +115,23 @@ def evidence_dispositions(
                     expected_sha256,
                 )
             )
+        elif finding["classification"] == UNRECOVERABLE_RAW_FILE and finding["table"] in (
+            "source_snapshots",
+            "source_resources",
+        ):
+            if finding["registered_sha256"] is None:
+                raise RecoveryDispositionError("unrecoverable raw file lacks a registered checksum")
+            retirements.append(
+                Retirement(
+                    finding["table"],
+                    identity,
+                    finding["path"],
+                    finding["registered_sha256"],
+                    reference,
+                    expected_sha256,
+                    reason=UNRECOVERABLE_RAW_FILE,
+                )
+            )
         elif finding["classification"] == CORRECTION and finding["table"] == "source_snapshots":
             corrections.append(Correction(identity, finding["path"], reference, expected_sha256))
         else:
@@ -114,10 +139,12 @@ def evidence_dispositions(
     return tuple(retirements), tuple(corrections)
 
 
-def approved_dispositions() -> tuple[tuple[Retirement, ...], tuple[Correction, ...]]:
+def approved_dispositions(
+    evidence: tuple[tuple[str, str], ...] = APPROVED_EVIDENCE,
+) -> tuple[tuple[Retirement, ...], tuple[Correction, ...]]:
     retirements: list[Retirement] = []
     corrections: list[Correction] = []
-    for reference, digest in APPROVED_EVIDENCE:
+    for reference, digest in evidence:
         found = evidence_dispositions(regular_file(ROOT, reference).read_bytes(), reference, digest)
         retirements.extend(found[0])
         corrections.extend(found[1])
@@ -128,11 +155,24 @@ def approved_dispositions() -> tuple[tuple[Retirement, ...], tuple[Correction, .
     return tuple(retirements), tuple(corrections)
 
 
+def supplemental_dispositions(
+    reference: str | None = None,
+) -> tuple[tuple[Retirement, ...], tuple[Correction, ...]]:
+    selected = (
+        tuple(pair for pair in SUPPLEMENTAL_EVIDENCE if pair[0] == reference)
+        if reference is not None
+        else SUPPLEMENTAL_EVIDENCE
+    )
+    if not selected:
+        raise RecoveryDispositionError(f"unknown supplemental evidence reference: {reference}")
+    return approved_dispositions(selected)
+
+
 _RETIREMENT_INSERT = (
     "INSERT INTO football.recovery_scope_retirements(registration_table,registration_id,"
     "reason,registered_path,registered_sha256,evidence_reference,evidence_sha256,"
     "decision_reference,recorded_at,code_commit_sha) "
-    "VALUES (%s,%s,'SYNTHETIC_TEST_LINEAGE',%s,%s,%s,%s,%s,%s,%s) "
+    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
     "ON CONFLICT (registration_table,registration_id) DO NOTHING"
 )
 _RETIREMENT_SELECT = (
@@ -162,9 +202,10 @@ def record_dispositions(
     """Insert every disposition in one transaction, or verify an identical earlier one."""
     statements: list[tuple[str, tuple[Any, ...], str, tuple[Any, ...], tuple[Any, ...]]] = []
     for item in retirements:
-        key: tuple[Any, ...] = (item.table, item.registration_id)
+        key: tuple[Any, ...] = (item.table, item.registration_id, item.reason)
+        select_key: tuple[Any, ...] = (item.table, item.registration_id)
         bound = (item.path, item.sha256, item.evidence_reference, item.evidence_sha256)
-        statements.append((_RETIREMENT_INSERT, key, _RETIREMENT_SELECT, key, bound))
+        statements.append((_RETIREMENT_INSERT, key, _RETIREMENT_SELECT, select_key, bound))
     for correction in corrections:
         key = (correction.source_snapshot_id,)
         bound = (
@@ -262,10 +303,18 @@ def main() -> None:
     parser.add_argument("--decision-reference", required=True)
     parser.add_argument("--code-commit-sha", required=True)
     parser.add_argument(
+        "--supplemental-evidence",
+        help="apply only one approved supplemental evidence file instead of APPROVED_EVIDENCE",
+    )
+    parser.add_argument(
         "--apply", action="store_true", help="write to DATABASE_URL; without it only validate"
     )
     args = parser.parse_args()
-    retirements, corrections = approved_dispositions()
+    retirements, corrections = (
+        supplemental_dispositions(args.supplemental_evidence)
+        if args.supplemental_evidence
+        else approved_dispositions()
+    )
     summary: dict[str, Any] = {
         "retirements": len(retirements),
         "corrections": len(corrections),

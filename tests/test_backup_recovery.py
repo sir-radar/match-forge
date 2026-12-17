@@ -157,3 +157,72 @@ def test_verify_capture_rejects_corrupted_dump_missing_file_and_incomplete_statu
     (capture / "database.dump").unlink()
     with pytest.raises(FileNotFoundError):
         verify_capture(capture)
+
+
+def test_dump_compression_mode_validates_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.backup_recovery import DEFAULT_DUMP_COMPRESS, dump_compression_mode
+
+    monkeypatch.delenv("MATCHFORGE_BACKUP_DUMP_COMPRESS", raising=False)
+    assert dump_compression_mode() == DEFAULT_DUMP_COMPRESS
+    monkeypatch.setenv("MATCHFORGE_BACKUP_DUMP_COMPRESS", "lz4")
+    assert dump_compression_mode() == "lz4"
+    monkeypatch.setenv("MATCHFORGE_BACKUP_DUMP_COMPRESS", "invalid-codec")
+    with pytest.raises(ValueError, match="unsupported backup dump compression"):
+        dump_compression_mode()
+
+
+def test_estimate_database_dump_bytes_accounts_for_bytea_toast_and_compression() -> None:
+    from unittest.mock import MagicMock
+
+    from scripts.backup_recovery import estimate_database_dump_bytes
+
+    conn = MagicMock()
+    conn.execute.side_effect = [
+        MagicMock(fetchone=lambda: (10_000_000_000,)),  # 10 GB physical db
+        MagicMock(
+            fetchall=lambda: [
+                (1_000_000_000, 8_000_000_000, True),  # 1 GB heap + 8 GB bytea TOAST
+                (500_000_000, 0, False),
+            ]
+        ),
+    ]
+    uncompressed = estimate_database_dump_bytes(conn, "0")
+    assert uncompressed["estimated_bytes"] > 50_000_000_000
+
+    conn.execute.side_effect = [
+        MagicMock(fetchone=lambda: (10_000_000_000,)),
+        MagicMock(
+            fetchall=lambda: [
+                (1_000_000_000, 8_000_000_000, True),
+                (500_000_000, 0, False),
+            ]
+        ),
+    ]
+    zstd = estimate_database_dump_bytes(conn, "zstd:1")
+    assert zstd["low_bytes"] < zstd["estimated_bytes"] < zstd["high_bytes"]
+    assert zstd["estimated_bytes"] < uncompressed["estimated_bytes"] * 0.25
+
+
+def test_pipeline_capture_removes_partial_payload_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.backup_destination import BackupConfig
+    from scripts.backup_job import LocalJob
+    from scripts.backup_pipeline import Pipeline
+
+    job = LocalJob(tmp_path / "job")
+    job.root.mkdir(parents=True)
+    config = BackupConfig(tmp_path / "drive", "uuid", "repo", str(tmp_path / "pw"), "")
+    pipeline = Pipeline(
+        config, job, "FULL_RECOVERY", None, tmp_path / "data", {"capture_bytes": 100}
+    )
+
+    def fail_capture(*_args: object, **_kwargs: object) -> dict[str, object]:
+        pipeline.payload.mkdir(parents=True, exist_ok=True)
+        (pipeline.payload / "database.dump").write_bytes(b"partial-81gb")
+        raise ValueError("unavailable dependencies changed")
+
+    monkeypatch.setattr("scripts.backup_pipeline.capture_recovery", fail_capture)
+    with pytest.raises(ValueError, match="unavailable dependencies"):
+        pipeline.capture()
+    assert not pipeline.payload.exists()

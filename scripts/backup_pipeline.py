@@ -173,14 +173,18 @@ class Pipeline:
     def capture(self) -> None:
         self.job.stage("CAPTURING", "Copying one consistent database snapshot and its files")
         remove_staged(self.payload)
-        captured = capture_recovery(
-            self.payload,
-            self.data_root,
-            self.plan,
-            governed=self.scope == GOVERNED_SCOPE,
-            meter=self.job,
-            expected_bytes=self.estimate["capture_bytes"],
-        )
+        try:
+            captured = capture_recovery(
+                self.payload,
+                self.data_root,
+                self.plan,
+                governed=self.scope == GOVERNED_SCOPE,
+                meter=self.job,
+                expected_bytes=self.estimate["capture_bytes"],
+            )
+        except BaseException:
+            remove_staged(self.payload)
+            raise
         if captured["status"] != VERIFIED[self.scope][0]:
             failures = captured["files"]["failures"]
             diagnostic(failed_dependencies=failures[:20], total_failed_dependencies=len(failures))
@@ -377,6 +381,8 @@ class Pipeline:
             ),
             "logical_bytes": sizes["payload_bytes"],
             "database_dump_bytes": sizes["dump_bytes"],
+            "database_size_bytes": captured.get("database_size_bytes"),
+            "dump_compress": captured.get("dump_compress", "0"),
             "data_added_bytes": uploaded["data_added"],
             "data_added_packed_bytes": uploaded["data_added_packed"],
             "capture_seconds": captured["duration_seconds"],
