@@ -338,6 +338,21 @@
       "kind": "derived",
       "writer": "matchforge_worker"
     },
+    "daily_recommendation_items": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "daily_recommendation_odds_state": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "daily_recommendation_snapshots": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
     "derived_standings_pending": {
       "direct_writes": false,
       "domain": "core",

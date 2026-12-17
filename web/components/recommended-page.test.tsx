@@ -510,4 +510,108 @@ describe("RecommendedPage", () => {
     expect(screen.getAllByTestId("feature-pick-card")).toHaveLength(1);
     unmount();
   });
+
+  it("preserves published order on odds refresh and renders DYNAMIC, TEMPORARILY_UNAVAILABLE, and LOCKED states", async () => {
+    const base = baseResponse();
+    const initial = baseResponse({
+      snapshot_id: "snap-1",
+      snapshot_status: "PUBLISHED",
+      published_at: "2026-12-17T08:00:00Z",
+      fixtures: [
+        {
+          ...base.fixtures[0],
+          fixture: { ...base.fixtures[0].fixture, id: "fix-a" },
+          selections: [
+            {
+              ...base.fixtures[0].selections[0],
+              decimal_odds: 1.85,
+              original_recommended_odds: 1.85,
+              current_odds: 1.85,
+              odds_lifecycle_state: "DYNAMIC",
+            },
+          ],
+        },
+        {
+          ...base.fixtures[0],
+          fixture: { ...base.fixtures[0].fixture, id: "fix-b" },
+          selections: [
+            {
+              ...base.fixtures[0].selections[1],
+              decimal_odds: 1.50,
+              original_recommended_odds: 1.50,
+              current_odds: 1.50,
+              odds_lifecycle_state: "TEMPORARILY_UNAVAILABLE",
+            },
+          ],
+        },
+      ],
+      feature_picks: [
+        {
+          ...base.feature_picks[0],
+          selection: {
+            ...base.feature_picks[0].selection,
+            decimal_odds: 0,
+            original_recommended_odds: undefined,
+            locked_odds: undefined,
+            odds_lifecycle_state: "LOCKED",
+            odds_locked_at: "2026-12-17T15:00:00Z",
+            odds_lock_reason: "FIXTURE_STARTED",
+          },
+        },
+      ],
+    });
+    const refreshed = baseResponse({
+      ...initial,
+      fixtures: [
+        {
+          ...initial.fixtures[0],
+          selections: [
+            {
+              ...initial.fixtures[0].selections[0],
+              decimal_odds: 1.74,
+              original_recommended_odds: 1.85,
+              current_odds: 1.74,
+              odds_lifecycle_state: "DYNAMIC",
+            },
+          ],
+        },
+        {
+          ...initial.fixtures[1],
+          selections: [
+            {
+              ...initial.fixtures[1].selections[0],
+              decimal_odds: 2.40,
+              original_recommended_odds: 1.50,
+              locked_odds: 2.40,
+              odds_lifecycle_state: "LOCKED",
+              odds_locked_at: "2026-12-17T14:55:00Z",
+            },
+          ],
+        },
+      ],
+    });
+
+    const spy = vi.spyOn(api, "recommendedDay").mockResolvedValueOnce(initial).mockResolvedValueOnce(refreshed);
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-a")).toBeInTheDocument());
+    expect(screen.getByText("Odds unavailable")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh odds" }));
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+
+    // Published order (fix-a before fix-b) is preserved even though fix-b now has higher odds (2.40 > 1.74).
+    const articles = screen.getAllByTestId(/^recommended-fixture-fix-/);
+    expect(articles.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "recommended-fixture-fix-a",
+      "recommended-fixture-fix-b",
+    ]);
+    expect(screen.getByText("Orig 1.85")).toBeInTheDocument();
+    expect(screen.getByText("Locked")).toBeInTheDocument();
+
+    // Feature pick with missing locked_odds displays "Unavailable" honestly without hiding the pick.
+    fireEvent.click(screen.getByTestId("tab-one-per-feature"));
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+    expect(screen.getByTestId("odds-lifecycle-badge")).toHaveTextContent("Locked");
+  });
 });
