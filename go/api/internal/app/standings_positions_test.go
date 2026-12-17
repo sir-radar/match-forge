@@ -607,3 +607,148 @@ func TestResolveLeaguePhaseAndSplitGroupSnapshots(t *testing.T) {
 		t.Fatalf("got (%d, %d), want (1, 4)", sh, sa)
 	}
 }
+
+func TestResolveFromSnapshotsGroupFallbackEdgeCases(t *testing.T) {
+	now := time.Date(2026, 12, 17, 1, 40, 0, 0, time.UTC)
+	northFix := Fixture{
+		ID:        "fix-north",
+		Status:    "SCHEDULED",
+		KickoffAt: now.Add(4 * time.Hour),
+		Home:      Team{ID: "north-h", Name: "Airbus UK"},
+		Away:      Team{ID: "north-a", Name: "Colwyn Bay"},
+	}
+	southFix := Fixture{
+		ID:        "fix-south",
+		Status:    "SCHEDULED",
+		KickoffAt: now.Add(4 * time.Hour),
+		Home:      Team{ID: "south-h", Name: "Llanelli"},
+		Away:      Team{ID: "south-a", Name: "Cambrian"},
+	}
+
+	makeSplitSnaps := func(legacy *standingSnapshot) []*standingSnapshot {
+		north := newStandingSnapshot("s-north", "faw", "2026", "GROUP", "cymru north", now.Add(-10*time.Minute))
+		north.addEntry("north-h", 2)
+		north.addEntry("north-a", 7)
+		south := newStandingSnapshot("s-south", "faw", "2026", "GROUP", "cymru south", now.Add(-8*time.Minute))
+		south.addEntry("south-h", 3)
+		south.addEntry("south-a", 9)
+		if legacy != nil {
+			return []*standingSnapshot{legacy, north, south}
+		}
+		return []*standingSnapshot{north, south}
+	}
+
+	t.Run("legacy empty-group snapshot with no positions falls through to group-specific snapshot", func(t *testing.T) {
+		legacy := newStandingSnapshot("s-legacy", "faw", "2026", "", "", now.Add(-70*time.Minute))
+		legacy.addEntry("south-h", 3)
+		legacy.addEntry("south-a", 9)
+		snaps := makeSplitSnaps(legacy)
+
+		key, h, a := resolveFromSnapshots(snaps, standingScopeLeague, "", "2026", northFix, now)
+		if key != "cymru north" || h != 2 || a != 7 {
+			t.Fatalf("north got (%q, %d, %d), want (cymru north, 2, 7)", key, h, a)
+		}
+		keyS, hS, aS := resolveFromSnapshots(snaps, standingScopeLeague, "", "2026", southFix, now)
+		if keyS != "cymru south" || hS != 3 || aS != 9 {
+			t.Fatalf("south got (%q, %d, %d), want (cymru south, 3, 9)", keyS, hS, aS)
+		}
+	})
+
+	t.Run("legacy snapshot with one position missing falls through to group-specific snapshot", func(t *testing.T) {
+		legacy := newStandingSnapshot("s-legacy-partial", "faw", "2026", "", "", now.Add(-5*time.Minute))
+		legacy.addEntry("north-h", 5)
+		snaps := makeSplitSnaps(legacy)
+
+		key, h, a := resolveFromSnapshots(snaps, standingScopeLeague, "", "2026", northFix, now)
+		if key != "cymru north" || h != 2 || a != 7 {
+			t.Fatalf("got (%q, %d, %d), want (cymru north, 2, 7)", key, h, a)
+		}
+	})
+
+	t.Run("valid legacy snapshot without newer group snapshot is still used", func(t *testing.T) {
+		legacy := newStandingSnapshot("s-legacy-ok", "faw", "2026", "", "", now.Add(-2*time.Minute))
+		legacy.addEntry("north-h", 1)
+		legacy.addEntry("north-a", 6)
+		snaps := []*standingSnapshot{legacy}
+
+		key, h, a := resolveFromSnapshots(snaps, standingScopeLeague, "", "2026", northFix, now)
+		if key != "" || h != 1 || a != 6 {
+			t.Fatalf("got (%q, %d, %d), want (\"\", 1, 6)", key, h, a)
+		}
+	})
+
+	t.Run("stale legacy ungrouped snapshot is superseded by newer group-specific snapshot", func(t *testing.T) {
+		legacy := newStandingSnapshot("s-legacy-stale", "faw", "2026", "", "", now.Add(-2*time.Hour))
+		legacy.addEntry("north-h", 4)
+		legacy.addEntry("north-a", 8)
+		snaps := makeSplitSnaps(legacy)
+
+		key, h, a := resolveFromSnapshots(snaps, standingScopeLeague, "", "2026", northFix, now)
+		if key != "cymru north" || h != 2 || a != 7 {
+			t.Fatalf("got (%q, %d, %d), want (cymru north, 2, 7)", key, h, a)
+		}
+	})
+
+	t.Run("wrong-group snapshot does not borrow positions across groups", func(t *testing.T) {
+		mixedFix := Fixture{
+			ID:        "fix-mixed",
+			Status:    "SCHEDULED",
+			KickoffAt: now.Add(4 * time.Hour),
+			Home:      Team{ID: "north-h", Name: "Airbus UK"},
+			Away:      Team{ID: "south-a", Name: "Cambrian"},
+		}
+		snaps := makeSplitSnaps(nil)
+		key, h, a := resolveFromSnapshots(snaps, standingScopeLeague, "", "2026", mixedFix, now)
+		if key != "" || h != 0 || a != 0 {
+			t.Fatalf("cross-group must return 0, got (%q, %d, %d)", key, h, a)
+		}
+		// Explicit groupKey must not fall back to another group.
+		keyE, hE, aE := resolveFromSnapshots(snaps, standingScopeGroup, "cymru south", "2026", northFix, now)
+		if keyE != "cymru south" || hE != 0 || aE != 0 {
+			t.Fatalf("explicit wrong group must return 0, got (%q, %d, %d)", keyE, hE, aE)
+		}
+	})
+
+	t.Run("wrong-stage snapshot is rejected", func(t *testing.T) {
+		lp := newStandingSnapshot("s-lp", "faw", "2026", "LEAGUE_PHASE", "cymru north", now.Add(-10*time.Minute))
+		lp.addEntry("north-h", 2)
+		lp.addEntry("north-a", 7)
+		key, h, a := resolveFromSnapshots([]*standingSnapshot{lp}, standingScopeLeague, "", "2026", northFix, now)
+		if key != "" || h != 0 || a != 0 {
+			t.Fatalf("LEAGUE_PHASE must not match LEAGUE scope, got (%q, %d, %d)", key, h, a)
+		}
+	})
+
+	t.Run("stale >14d group snapshot is rejected", func(t *testing.T) {
+		stale := newStandingSnapshot("s-old", "faw", "2026", "GROUP", "cymru north", now.Add(-15*24*time.Hour))
+		stale.addEntry("north-h", 2)
+		stale.addEntry("north-a", 7)
+		key, h, a := resolveFromSnapshots([]*standingSnapshot{stale}, standingScopeLeague, "", "2026", northFix, now)
+		if key != "" || h != 0 || a != 0 {
+			t.Fatalf("stale snapshot must be rejected, got (%q, %d, %d)", key, h, a)
+		}
+	})
+
+	t.Run("missing group-specific snapshot returns zero", func(t *testing.T) {
+		southOnly := newStandingSnapshot("s-south-only", "faw", "2026", "GROUP", "cymru south", now.Add(-10*time.Minute))
+		southOnly.addEntry("south-h", 3)
+		southOnly.addEntry("south-a", 9)
+		key, h, a := resolveFromSnapshots([]*standingSnapshot{southOnly}, standingScopeLeague, "", "2026", northFix, now)
+		if key != "" || h != 0 || a != 0 {
+			t.Fatalf("missing group must return 0, got (%q, %d, %d)", key, h, a)
+		}
+	})
+
+	t.Run("conflicting valid group-specific snapshots are not arbitrarily selected", func(t *testing.T) {
+		g1 := newStandingSnapshot("s-g1", "c", "2026", "GROUP", "group a", now.Add(-10*time.Minute))
+		g1.addEntry("north-h", 1)
+		g1.addEntry("north-a", 2)
+		g2 := newStandingSnapshot("s-g2", "c", "2026", "GROUP", "group b", now.Add(-10*time.Minute))
+		g2.addEntry("north-h", 3)
+		g2.addEntry("north-a", 4)
+		key, h, a := resolveFromSnapshots([]*standingSnapshot{g1, g2}, standingScopeLeague, "", "2026", northFix, now)
+		if key != "" || h != 0 || a != 0 {
+			t.Fatalf("conflicting groups must return 0, got (%q, %d, %d)", key, h, a)
+		}
+	})
+}
