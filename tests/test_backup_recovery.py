@@ -276,3 +276,25 @@ def test_globals_sql_for_bootstrap_role_skips_only_bootstrap_create(tmp_path: Pa
     assert "ALTER ROLE football WITH SUPERUSER;" in rendered
     assert "CREATE ROLE matchforge_owner;" in rendered
     assert "GRANT matchforge_owner TO football WITH INHERIT TRUE GRANTED BY football;" in rendered
+
+
+def test_restore_container_connect_kwargs_uses_tcp_on_darwin_and_socket_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.backup_recovery import _restore_container_connect_kwargs
+
+    sock = _restore_container_connect_kwargs("c1", "/tmp/sock", "football", "football", False)
+    assert sock["host"] == "/tmp/sock"
+    assert "port" not in sock
+    assert sock["user"] == "football"
+    assert "statement_timeout=" in sock["options"]
+
+    monkeypatch.setattr(
+        "scripts.backup_recovery.subprocess.check_output",
+        lambda *_args, **_kwargs: "127.0.0.1:54321\n",
+    )
+    tcp = _restore_container_connect_kwargs("c1", "/tmp/sock", "football", "football", True)
+    assert tcp["host"] == "127.0.0.1"
+    assert tcp["port"] == 54321
+    assert tcp["user"] == "football"
+    assert "statement_timeout=" in tcp["options"]
