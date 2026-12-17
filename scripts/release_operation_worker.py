@@ -1555,6 +1555,9 @@ class Worker:
                 self.remediate_external_predictions_backlog
             ),
             operations.IDENTITY_STANDINGS_REMEDIATION_HANDLER: self.remediate_identity_standings,
+            operations.IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER: (
+                self.remediate_identity_standings_v2
+            ),
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1958,6 +1961,39 @@ class Worker:
             progress,
             running,
             "Identity, competition redirect, and standings remediation completed.",
+        )
+
+    def remediate_identity_standings_v2(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product.identity_standings_remediation import (
+            run_identity_standings_remediation_v2,
+        )
+
+        key = operation["id"]
+        try:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
+                report = run_identity_standings_remediation_v2(db)
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(
+                f"Identity & standings remediation v2 failed: {progress['error']}"
+            ) from error
+
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", report)
+        progress["report"] = report
+        progress["serving_sha"] = running.get("sha")
+        return self.complete(
+            key,
+            progress,
+            running,
+            "Remaining Soccerway identity, classification, and standings remediation completed.",
         )
 
     def reconcile_global_fixtures(

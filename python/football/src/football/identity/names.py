@@ -137,7 +137,10 @@ _WOMEN_TEAM = re.compile(
     r"|vrouwen)\b"
 )
 _YOUTH_TEAM = re.compile(r"\bu ?(1[0-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
-_RESERVE_TEAM = re.compile(r"\b(b|c|ii|iii|res|reserves?|jong)\b")
+_RESERVE_TEAM = re.compile(
+    r"(?<=\s)(?:b|c)\b|\b(?:ii|iii|res|reserves?|jong)\b|(?<=[a-z])\s+2(?:\s+w)?$"
+)
+_AMATEUR_RESERVE = re.compile(r"\(\s*am\.?\s*\)", re.IGNORECASE)
 
 
 # Multi-letter dotted club abbreviations (e.g. F.C., F. C., C.F., C.S., D.C., A.C.D., F.B.C.)
@@ -154,9 +157,10 @@ _DOTTED_ABBR_COLLAPSE = re.compile(
 
 def team_category(name: str) -> frozenset[str]:
     """Women's, youth and reserve markers a team name carries."""
+    has_amateur_reserve = bool(_AMATEUR_RESERVE.search(name))
     cleaned = _DOTTED_CLUB_ABBR.sub(" ", name.casefold())
-    text = re.sub(r"[^a-z0-9]+", " ", cleaned)
-    return frozenset(
+    text = " ".join(re.sub(r"[^a-z0-9]+", " ", cleaned).split())
+    categories = {
         marker
         for marker, pattern in (
             ("women", _WOMEN_TEAM),
@@ -164,7 +168,10 @@ def team_category(name: str) -> frozenset[str]:
             ("reserve", _RESERVE_TEAM),
         )
         if pattern.search(text)
-    )
+    }
+    if has_amateur_reserve:
+        categories.add("reserve")
+    return frozenset(categories)
 
 
 _TRAILING_COUNTRY_TAG = re.compile(r"\s*\(([a-z]{3})\)\s*$")

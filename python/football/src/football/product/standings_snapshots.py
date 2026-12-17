@@ -86,6 +86,9 @@ _DOTTED_CLUB_AFFIX_RE = re.compile(
 )
 
 
+_RESERVE_SUFFIX_RE = re.compile(r"(?<=[a-z])\s+(?:2|res|reserves|b)$")
+
+
 def _strip_club_affixes(normalized: str) -> str:
     collapsed = " ".join(_DOTTED_CLUB_AFFIX_RE.sub(" ", normalized).split())
     tokens = [
@@ -93,7 +96,8 @@ def _strip_club_affixes(normalized: str) -> str:
         for tok in collapsed.split()
         if tok not in _CLUB_AFFIXES and not _YEAR_TOKEN_RE.match(tok)
     ]
-    return " ".join(tokens) if tokens else normalized
+    base = " ".join(tokens) if tokens else normalized
+    return _RESERVE_SUFFIX_RE.sub(" ii", base)
 
 
 _NON_NATION_COUNTRIES = frozenset(
@@ -572,7 +576,15 @@ def validate_standing_table(
 
     sorted_positions = sorted(seen_positions)
     is_split_lower_stage = any(
-        marker in stage.upper() for marker in ("RELEGATION", "FINAL B", "PLAY-OUT", "PLAYOUT")
+        marker in stage.upper()
+        for marker in (
+            "RELEGATION",
+            "FINAL B",
+            "PLAY-OUT",
+            "PLAY OUT",
+            "PLAYOUT",
+            "PLACEMENT GROUP",
+        )
     )
     if is_split_lower_stage:
         start_pos = sorted_positions[0]
