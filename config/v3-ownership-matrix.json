@@ -420,7 +420,7 @@
     "external_prediction_day_dismissals": {
       "domain": "external_predictions",
       "kind": "evidence",
-      "writer": "matchforge_worker"
+      "writer": "matchforge_api"
     },
     "external_prediction_deletions": {
       "domain": "external_predictions",
