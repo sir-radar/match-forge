@@ -1,6 +1,11 @@
 "use client";
 
-import type { Fixture, FixtureHighProbabilityMarkets, HighProbabilityMarketOutcome } from "@/lib/contracts";
+import type { Fixture, FixtureHighProbabilityMarkets } from "@/lib/contracts";
+import {
+  isFinalSettlementStatus,
+  MarketOutcomeBadge,
+  marketOutcomeCardClasses,
+} from "@/components/market-outcome-indicator";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 
 type Props = {
@@ -32,27 +37,6 @@ function marketDisplayName(marketID: string, marketName: string) {
   return marketName;
 }
 
-function optionOutcomeClasses(outcome: HighProbabilityMarketOutcome | null | undefined, hasFinalStatus: boolean): string {
-  if (!hasFinalStatus || !outcome || outcome === "VOID" || outcome === "PENDING") {
-    return "border-mf-high bg-mf-container";
-  }
-  if (outcome === "WON") {
-    return "border-mf-primary/40 bg-emerald-950/35";
-  }
-  return "border-mf-error/40 bg-rose-950/35";
-}
-
-function outcomeBadge(outcome: HighProbabilityMarketOutcome | null | undefined, hasFinalStatus: boolean) {
-  if (!hasFinalStatus) return null;
-  if (!outcome || outcome === "PENDING") {
-    return <span className="rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-muted">Pending</span>;
-  }
-  if (outcome === "VOID") {
-    return <span className="rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-muted">Void</span>;
-  }
-  return null;
-}
-
 export function HighProbabilityMarketsPanel({ data, fixtureStatus, loading, error, retry }: Props) {
   if (loading && !data) return <ResourceLoading label="Loading qualifying markets" />;
   if (error && !data) return <ResourceError message={error} retry={retry} />;
@@ -65,11 +49,7 @@ export function HighProbabilityMarketsPanel({ data, fixtureStatus, loading, erro
     );
   }
 
-  const hasFinalStatus =
-    fixtureStatus === "FINISHED" ||
-    fixtureStatus === "CANCELLED" ||
-    fixtureStatus === "ABANDONED" ||
-    fixtureStatus === "AWARDED";
+  const hasFinalStatus = isFinalSettlementStatus(fixtureStatus);
   const showOutcomeSummary =
     hasFinalStatus && data.outcome?.status === "SETTLED" && data.outcome.eligible_count > 0;
   const voidCount = data.outcome?.void_count ?? 0;
@@ -105,7 +85,7 @@ export function HighProbabilityMarketsPanel({ data, fixtureStatus, loading, erro
             <article
               key={`${entry.model_id}-${entry.model_version}-${entry.market_id}-${entry.selection_key}`}
               data-market-outcome={settledOutcome}
-              className={`rounded border p-3 ${optionOutcomeClasses(entry.outcome, hasFinalStatus)}`}
+              className={`rounded border p-3 ${marketOutcomeCardClasses(entry.outcome, fixtureStatus, "border-mf-high bg-mf-container")}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
@@ -116,7 +96,7 @@ export function HighProbabilityMarketsPanel({ data, fixtureStatus, loading, erro
                     <span className="rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-muted">
                       {entry.category}
                     </span>
-                    {outcomeBadge(entry.outcome, hasFinalStatus)}
+                    <MarketOutcomeBadge outcome={entry.outcome} fixtureStatus={fixtureStatus} />
                   </div>
                   <p className="mt-0.5 text-sm text-mf-secondary">{entry.selection_label}</p>
                 </div>
