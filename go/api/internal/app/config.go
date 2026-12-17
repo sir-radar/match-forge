@@ -50,6 +50,8 @@ type Config struct {
 	OperationalSyncInterval time.Duration
 	// FullSyncScheduleEnabled starts the daily Full Sync at 01:00 Africa/Lagos.
 	FullSyncScheduleEnabled bool
+	// ClubStrengthScheduleEnabled starts the daily StatsUltra club-strength sync at 02:30 Africa/Lagos.
+	ClubStrengthScheduleEnabled bool
 	HistorySyncEnabled      bool
 	HistorySyncInterval     time.Duration
 	ResultRecoveryInterval  time.Duration
@@ -194,7 +196,8 @@ func ConfigFromEnv(version string) (Config, error) {
 		ReadHeaderTimeout:          readHeaderTimeout,
 		ShutdownTimeout:            shutdownTimeout,
 		OperationalSyncInterval:    operationalSyncInterval,
-		FullSyncScheduleEnabled:    operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_FULL_SYNC_SCHEDULE") != "off",
+		FullSyncScheduleEnabled:     operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_FULL_SYNC_SCHEDULE") != "off",
+		ClubStrengthScheduleEnabled: operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_CLUB_STRENGTH_SCHEDULE") != "off",
 		HistorySyncEnabled:         os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
 		HistorySyncInterval:        historySyncInterval,
 		ResultRecoveryInterval:     resultRecoveryInterval,

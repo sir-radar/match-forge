@@ -53,6 +53,7 @@ const (
 	providerCoverageSyncMigration int64 = 20261210150000
 	soccerVitalSyncMigration      int64 = 20261211040000
 	backupJobsMigration           int64 = 20261212115817
+	clubStrengthMigration         int64 = 20261216134128
 	btfscoresSyncMigration        int64 = 20261216174604
 )
 
@@ -97,6 +98,7 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncSoccerVitalLive:          gooseMigrationAppliedProbe(soccerVitalSyncMigration),
 	SyncBTFScores:                gooseMigrationAppliedProbe(btfscoresSyncMigration),
 	SyncBTFScoresLive:            gooseMigrationAppliedProbe(btfscoresSyncMigration),
+	SyncClubStrength:             gooseMigrationAppliedProbe(clubStrengthMigration),
 }
 
 func requireProviderSyncSchema(

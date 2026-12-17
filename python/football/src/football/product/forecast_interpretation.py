@@ -574,3 +574,63 @@ def _aliases() -> dict[str, list[str]]:
         if entry.projection:
             names.setdefault(entry.projection, []).extend((entry.label, *entry.aliases))
     return names
+
+
+def club_strength_context_claims(
+    *,
+    home_rating: float | None,
+    away_rating: float | None,
+    home_form_gd: float | None,
+    away_form_gd: float | None,
+    home_advantage_intercept_diff: float,
+    model_algorithm_version: str,
+) -> dict[str, Any] | None:
+    """Build evidence-traced club-strength context without attributing unvalidated influence."""
+    if home_rating is None or away_rating is None:
+        return None
+    rating_diff = round(home_rating - away_rating, 2)
+    form_diff = (
+        round(home_form_gd - away_form_gd, 3)
+        if home_form_gd is not None and away_form_gd is not None
+        else None
+    )
+    if form_diff is None or rating_diff == 0.0 or form_diff == 0.0:
+        alignment = "NEUTRAL"
+    elif (rating_diff > 0.0 and form_diff > 0.0) or (rating_diff < 0.0 and form_diff < 0.0):
+        alignment = "AGREE"
+    else:
+        alignment = "CONFLICT"
+
+    material_influence = "club-strength" in model_algorithm_version
+    if alignment == "CONFLICT" and rating_diff < 0.0:
+        summary = (
+            "{home} has better recent form, while {away} holds higher underlying "
+            "StatsUltra club strength."
+        )
+    elif alignment == "CONFLICT" and rating_diff > 0.0:
+        summary = (
+            "{away} has better recent form, while {home} holds higher underlying "
+            "StatsUltra club strength."
+        )
+    elif alignment == "AGREE" and rating_diff != 0.0:
+        leader = "{home}" if rating_diff > 0.0 else "{away}"
+        summary = f"{leader} leads on both recent form and underlying StatsUltra club strength."
+    else:
+        summary = "Both clubs are closely matched on underlying StatsUltra club strength."
+
+    if not material_influence:
+        summary += (
+            " StatsUltra context is shown for monitoring only and did not alter "
+            "the published MVP forecast."
+        )
+
+    return {
+        "home_rating": home_rating,
+        "away_rating": away_rating,
+        "rating_diff": rating_diff,
+        "recent_form_comparison": form_diff,
+        "home_advantage_contribution": round(home_advantage_intercept_diff, 4),
+        "signal_alignment": alignment,
+        "material_influence": material_influence,
+        "summary": summary,
+    }

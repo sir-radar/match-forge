@@ -129,6 +129,8 @@ const (
 	// SyncBTFScores and SyncBTFScoresLive run BTFScores sync and live polling on dedicated lanes.
 	SyncBTFScores     SyncType = "BTFSCORES_SYNC"
 	SyncBTFScoresLive SyncType = "BTFSCORES_LIVE"
+	// SyncClubStrength runs daily external club-strength synchronisation (e.g. StatsUltra).
+	SyncClubStrength SyncType = "CLUB_STRENGTH_SYNC"
 )
 
 // providerIntegrityKinds are the assessment kinds a PROVIDER_INTEGRITY run may start.
@@ -2356,6 +2358,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncSoccerVitalLive:          "soccervital-live",
 		SyncBTFScores:                "btfscores-sync",
 		SyncBTFScoresLive:            "btfscores-live",
+		SyncClubStrength:             "club-strength-sync",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -2416,7 +2419,12 @@ func appendSoccerVitalArgs(args []string, request SyncRequest) []string {
 	return args
 }
 
+func appendClubStrengthArgs(args []string, _ SyncRequest) []string {
+	return append(args, "--provider", "statsultra")
+}
+
 var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
+	SyncClubStrength:             appendClubStrengthArgs,
 	SyncOfficialSources:          appendOfficialSourceArgs,
 	SyncSoccerwayBackfill:        appendSoccerwayBackfillArgs,
 	SyncSoccerwayFixtures:        appendSoccerwayFixturesArgs,
@@ -2614,7 +2622,8 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 			"soccerway_standings_enabled":          application.config.SoccerwayStandingsInterval > 0,
 			"btfscores_enabled":                    application.config.BTFScoresEnabled,
 		},
-		"full_sync_schedule": application.fullSyncScheduleView(time.Now()),
+		"full_sync_schedule":     application.fullSyncScheduleView(time.Now()),
+		"club_strength_schedule": application.clubStrengthScheduleView(time.Now()),
 	}
 	if coverage.Status != "" {
 		body["coverage_status"], body["coverage_computed_at"] = coverage.Status, coverage.ComputedAt

@@ -47,6 +47,7 @@ var syncTypeProviders = map[SyncType]string{
 	SyncSoccerVitalLive:   "soccervital",
 	SyncBTFScores:         "btfscores",
 	SyncBTFScoresLive:     "btfscores",
+	SyncClubStrength:      "statsultra",
 }
 
 // syncProvider names the one provider a sync fetches from, or "" for composite
