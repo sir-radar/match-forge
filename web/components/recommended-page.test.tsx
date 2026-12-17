@@ -1,0 +1,232 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RecommendedPage } from "@/components/recommended-page";
+import { api } from "@/lib/api";
+import type { RecommendedDayResponse } from "@/lib/contracts";
+
+function baseResponse(overrides: Partial<RecommendedDayResponse> = {}): RecommendedDayResponse {
+  return {
+    date: "2026-12-17",
+    timezone: "Africa/Lagos",
+    global_default_threshold_pct: 80,
+    policy_version: 1,
+    odds_provider: {
+      provider: "oddsrelay",
+      bookmaker: "sportybet_ng",
+      bookmaker_name: "SportyBet NG",
+      status: "OK",
+      cached: false,
+      fetched_at: "2026-12-17T09:30:00Z",
+    },
+    summary: {
+      total_fixtures: 2,
+      qualifying_fixtures: 2,
+      recommended_fixtures: 1,
+      total_recommendations: 2,
+      qualifying_markets_evaluated: 5,
+      odds_matched_markets: 3,
+      probability_only_fixtures: 1,
+    },
+    fixtures: [
+      {
+        competition: {
+          id: "c1",
+          name: "Premier League",
+          country: "England",
+          continent: "Europe",
+          division: 1,
+          type: "LEAGUE",
+          season: "2026/27",
+          availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: true, team_stats: true },
+          availability_status: "AVAILABLE",
+          sources: {},
+        },
+        fixture: {
+          id: "fix-1",
+          kickoff_at: "2026-12-17T15:00:00Z",
+          status: "SCHEDULED",
+          lifecycle_state: "UPCOMING",
+          home: { id: "h1", name: "Arsenal", crest_url: null },
+          away: { id: "a1", name: "Chelsea", crest_url: null },
+          home_score: null,
+          away_score: null,
+          result_score_basis: "UNKNOWN",
+          venue: null,
+          round: null,
+          forecast_availability: "AVAILABLE",
+          forecast: null,
+          provider: null,
+          provider_status: null,
+          match_minute: null,
+          added_time: null,
+          period: null,
+          last_successful_update: null,
+          stale: false,
+          goal_scorers: [],
+          rivalry: null,
+          version: 0,
+          stale_after: null,
+        },
+        qualifying_markets_count: 5,
+        odds_matched_count: 3,
+        selections: [
+          {
+            market_id: "RESULT_1X2",
+            market_name: "Match Result (1X2)",
+            category: "MATCH_RESULT",
+            selection_key: "HOME",
+            selection_label: "Home win",
+            probability: 0.82,
+            probability_pct: 82.0,
+            threshold_pct: 80.0,
+            threshold_source: "GLOBAL_DEFAULT",
+            model_id: "model-a",
+            model_version: "v1",
+            forecast_id: "fc-1",
+            model_agreement_count: 1,
+            decimal_odds: 2.20,
+            bookmaker: "SportyBet NG",
+            bookmaker_key: "sportybet_ng",
+            odds_updated_at: "2026-12-17T09:25:00Z",
+            implied_probability_pct: 45.45,
+            estimated_ev_pct: 80.4,
+            rank_position: 1,
+            eligible_market_count: 5,
+            odds_matched_count: 3,
+            reasons: [
+              "Qualifies at 82.0% under MatchForge's 80.0% High Probability Markets threshold (global default).",
+              "Highest available SportyBet NG odds (2.20) among 3 odds-verified qualifying markets.",
+            ],
+            comparison_note: "Chosen ahead of Both Teams to Score (BTTS) — Yes (1.95 odds, 85.0% model probability).",
+          },
+          {
+            market_id: "BTTS",
+            market_name: "Both Teams to Score (BTTS)",
+            category: "GOALS",
+            selection_key: "YES",
+            selection_label: "Yes",
+            probability: 0.85,
+            probability_pct: 85.0,
+            threshold_pct: 80.0,
+            threshold_source: "GLOBAL_DEFAULT",
+            model_id: "model-a",
+            model_version: "v1",
+            forecast_id: "fc-1",
+            model_agreement_count: 1,
+            decimal_odds: 1.95,
+            bookmaker: "SportyBet NG",
+            bookmaker_key: "sportybet_ng",
+            odds_updated_at: "2026-12-17T09:25:00Z",
+            implied_probability_pct: 51.28,
+            estimated_ev_pct: 65.75,
+            rank_position: 2,
+            eligible_market_count: 5,
+            odds_matched_count: 3,
+            reasons: [
+              "Ranked #2 by SportyBet NG odds (1.95) among 3 odds-verified qualifying markets.",
+            ],
+          },
+        ],
+      },
+    ],
+    probability_only_fixtures: [
+      {
+        competition: {
+          id: "c1",
+          name: "Premier League",
+          country: "England",
+          continent: "Europe",
+          division: 1,
+          type: "LEAGUE",
+          season: "2026/27",
+          availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: true, team_stats: true },
+          availability_status: "AVAILABLE",
+          sources: {},
+        },
+        fixture: {
+          id: "fix-2",
+          kickoff_at: "2026-12-17T18:00:00Z",
+          status: "SCHEDULED",
+          lifecycle_state: "UPCOMING",
+          home: { id: "h2", name: "Liverpool", crest_url: null },
+          away: { id: "a2", name: "Everton", crest_url: null },
+          home_score: null,
+          away_score: null,
+          result_score_basis: "UNKNOWN",
+          venue: null,
+          round: null,
+          forecast_availability: "AVAILABLE",
+          forecast: null,
+          provider: null,
+          provider_status: null,
+          match_minute: null,
+          added_time: null,
+          period: null,
+          last_successful_update: null,
+          stale: false,
+          goal_scorers: [],
+          rivalry: null,
+          version: 0,
+          stale_after: null,
+        },
+        qualifying_markets_count: 2,
+        reason_code: "FIXTURE_NOT_COVERED",
+        reason: "No matching SportyBet NG event was found for this fixture.",
+        top_probability_pct: 84.0,
+        top_market_label: "Double Chance — Home or Draw (1X)",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("RecommendedPage", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders recommendations with SportyBet NG odds, probabilities, and Why this pick explanations", async () => {
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(baseResponse());
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    expect(screen.getAllByTestId("recommended-selection")).toHaveLength(2);
+    expect(screen.getByText("2.20")).toBeInTheDocument();
+    expect(screen.getByText("82.0%")).toBeInTheDocument();
+    expect(screen.getByText("#1 of 5 eligible")).toBeInTheDocument();
+    expect(screen.getAllByText("Why this pick?")).toHaveLength(2);
+    expect(screen.getByText(/Chosen ahead of Both Teams to Score/)).toBeInTheDocument();
+    expect(screen.getByText(/Probability-qualified without verified SportyBet NG odds \(1\)/)).toBeInTheDocument();
+  });
+
+  it("shows clear degraded banner when OddsRelay subscription has expired", async () => {
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(
+      baseResponse({
+        odds_provider: {
+          provider: "oddsrelay",
+          bookmaker: "sportybet_ng",
+          bookmaker_name: "SportyBet NG",
+          status: "EXPIRED",
+          message: "subscription expired",
+          cached: false,
+        },
+        summary: {
+          total_fixtures: 1,
+          qualifying_fixtures: 1,
+          recommended_fixtures: 0,
+          total_recommendations: 0,
+          qualifying_markets_evaluated: 2,
+          odds_matched_markets: 0,
+          probability_only_fixtures: 1,
+        },
+        fixtures: [],
+      }),
+    );
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("OddsRelay subscription expired"));
+    expect(screen.getByText("No SportyBet NG verified recommendations")).toBeInTheDocument();
+  });
+});

@@ -5,6 +5,7 @@ import {
   parseContext,
   parseFixtureDay,
   parseFixtureHighProbabilityMarkets,
+  parseRecommendedDay,
   parseLiveMatch,
   parseForecast,
   parseForecastHistory,
@@ -111,6 +112,7 @@ export const api = {
     if (response.fixture_id !== fixtureId) throw new Error("high-probability markets fixture mismatch");
     return response;
   }, { signal }),
+  recommendedDay: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/recommended?${query}`, parseRecommendedDay, { signal }),
   marketReliability: (competitionId: string, signal?: AbortSignal) => request(`/v1/competitions/${encodeURIComponent(competitionId)}/market-reliability`, (value) => {
     const response = parseMarketReliability(value);
     if (response.competition_id !== competitionId) throw new Error("reliability competition mismatch");

@@ -49,4 +49,13 @@ describe("AppShell back-to-top control", () => {
     unmount();
     expect(removeEventListener).toHaveBeenCalledWith("scroll", expect.any(Function));
   });
+
+  it("exposes Recommended in primary and mobile navigation", () => {
+    navigation.pathname = "/recommended";
+    render(<AppShell><p>Recommended content</p></AppShell>);
+    const links = screen.getAllByRole("link", { name: "Recommended" });
+    expect(links.length).toBeGreaterThanOrEqual(1);
+    expect(links[0]).toHaveAttribute("href", "/recommended");
+    expect(links[0]).toHaveAttribute("aria-current", "page");
+  });
 });
