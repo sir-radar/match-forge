@@ -861,6 +861,20 @@ def _globals_sql_for_bootstrap_role(globals_path: Path, bootstrap_role: str) -> 
     return "".join(lines).encode("utf-8")
 
 
+def _restore_container_connect_kwargs(
+    container: str, sock_dir: str, admin: str, dbname: str, use_tcp: bool
+) -> dict[str, Any]:
+    """Build psycopg connect kwargs for the isolated restore container."""
+    options = f"-c statement_timeout={capture_statement_timeout_ms()}"
+    if not use_tcp:
+        return {"host": sock_dir, "user": admin, "dbname": dbname, "options": options}
+    mapped = subprocess.check_output(
+        ["docker", "port", container, "5432/tcp"], text=True, timeout=15
+    ).strip()
+    port = int(mapped.splitlines()[0].rsplit(":", 1)[-1])
+    return {"host": "127.0.0.1", "port": port, "user": admin, "dbname": dbname, "options": options}
+
+
 def _try_unified_docker_restore(
     root: Path,
     destination: Path,
@@ -894,8 +908,14 @@ def _try_unified_docker_restore(
     command = ["docker", "exec", container]
     jobs = str(min(max(os.cpu_count() or 2, 2), 4))
     started = time.monotonic()
+    use_tcp = sys.platform == "darwin"
     with tempfile.TemporaryDirectory(prefix="mf-pgsock-") as sock_dir:
         os.chmod(sock_dir, 0o777)
+        network_args = (
+            ["--publish", "127.0.0.1::5432"]
+            if use_tcp
+            else ["--network", "none", "-v", f"{Path(sock_dir).resolve()}:/var/run/postgresql"]
+        )
         try:
             subprocess.run(
                 [
@@ -905,12 +925,9 @@ def _try_unified_docker_restore(
                     "--pull=never",
                     "--name",
                     container,
-                    "--network",
-                    "none",
+                    *network_args,
                     "-v",
                     f"{root.resolve()}:/backup:ro",
-                    "-v",
-                    f"{Path(sock_dir).resolve()}:/var/run/postgresql",
                     "--env",
                     "POSTGRES_HOST_AUTH_METHOD=trust",
                     "--env",
@@ -975,7 +992,10 @@ def _try_unified_docker_restore(
             )
             meter.detail("Comparing every restored row and file with the original")
             verify_cluster_catalog(command, admin, report)
-            with psycopg.connect(host=sock_dir, user=admin, dbname=report["database"]) as restored:
+            connect_kwargs = _restore_container_connect_kwargs(
+                container, sock_dir, admin, report["database"], use_tcp
+            )
+            with psycopg.connect(**connect_kwargs) as restored:
                 restored.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 restored.execute("SET LOCAL TIME ZONE 'UTC'")
                 relations = capture_relation_digests(restored)
@@ -1019,7 +1039,7 @@ def _try_unified_docker_restore(
         "verified_at": datetime.now(UTC).isoformat(),
         "global_role_restore": {
             "status": "PASS",
-            "network": "none",
+            "network": "127.0.0.1" if use_tcp else "none",
             "globals_applied": True,
             "original_ownership_restored": True,
             "duration_seconds": duration,
