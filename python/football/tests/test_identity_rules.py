@@ -68,10 +68,62 @@ def test_fold_keeps_other_scripts() -> None:
         ("Sevilla B", {"reserve"}),
         ("Celtic Res", {"reserve"}),
         ("Jong Ajax", {"reserve"}),
+        ("Aurora F.C.", frozenset()),
+        ("Aurora F. C.", frozenset()),
+        ("D.C. United", frozenset()),
+        ("C.S. Cartaginés", frozenset()),
+        ("A.C.D. Nardo", frozenset()),
+        ("C.R.D. Libolo", frozenset()),
+        ("Independiente F.b.c.", frozenset()),
+        ("Puertollano C.F.", frozenset()),
+        ("Xerez D.F.C.", frozenset()),
+        ("Esteghlal F.C.", frozenset()),
+        ("K. Lierse S.K.", frozenset()),
+        ("U.N.A.M. - Pumas", frozenset()),
+        ("Shijiazhuang Y. J.", frozenset()),
+        ("F.C. Barcelona B", {"reserve"}),
+        ("Real Madrid C.F. C", {"reserve"}),
+        ("Team B.", {"reserve"}),
+        ("Team C.", {"reserve"}),
+        ("Chelsea F.C. W", {"women"}),
+        ("Arsenal W.F.C.", {"women"}),
+        ("K. Beerschot V.A. Reserve U21", {"reserve", "youth"}),
     ],
 )
 def test_one_reading_of_womens_youth_and_reserve_sides(name: str, category: set[str]) -> None:
     assert team_category(name) == category
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Aurora F.C.", "aurora"),
+        ("Aurora F. C.", "aurora"),
+        ("Aurora FC", "aurora"),
+        ("Aurora F C", "aurora"),
+        ("F. C. Tokyo", "tokyo"),
+        ("S.C. Internacional", "internacional"),
+        ("A.F.C. Bournemouth", "bournemouth"),
+        ("Esteghlal F.C.", "esteghlal"),
+        ("Puertollano C.F.", "puertollano"),
+        ("E.C. Bahia", "ec bahia"),
+        ("R.C. Lens", "rc lens"),
+        ("A.C. Milan", "ac milan"),
+        ("C.S. Cartaginés", "cs cartagines"),
+        ("D.C. United", "dc united"),
+        ("K. Lierse S.K.", "k lierse sk"),
+        ("K. Lierse SK", "k lierse sk"),
+        ("Xerez D.F.C.", "xerez dfc"),
+        ("Independiente F.b.c.", "independiente fbc"),
+        ("U.N.A.M. - Pumas", "unam pumas"),
+        ("F.C. Barcelona B", "barcelona b"),
+        ("Chelsea F.C. W", "chelsea w"),
+    ],
+)
+def test_normalize_team_name_collapses_and_strips_dotted_club_abbreviations(
+    raw: str, expected: str
+) -> None:
+    assert normalize_team_name(raw) == expected
 
 
 def test_different_kinds_of_side_are_never_one_team() -> None:
