@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -73,12 +75,25 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 	dayInput.Date = rawDate
 	dayInput.Timezone = location.String()
 
+	decisionAt := time.Now().UTC()
 	payload := BuildRecommendedDay(
 		dayInput,
 		snapshot,
 		providerErr,
-		time.Now().UTC(),
+		decisionAt,
 		application.config.OddsRelayMaxStaleness,
 	)
+	if recorder, ok := application.product.(decisionSnapshotRecorder); ok {
+		snapshots := BuildRecommendedDecisionSnapshots(dayInput, payload, decisionAt)
+		if len(snapshots) > 0 {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), defaultSnapshotBatchTimeout)
+				defer cancel()
+				if _, recErr := recorder.RecordRecommendationDecisionSnapshots(ctx, snapshots); recErr != nil {
+					log.Printf("recommended decision snapshot write failed: %v", recErr)
+				}
+			}()
+		}
+	}
 	application.respondProduct(response, payload, nil)
 }
