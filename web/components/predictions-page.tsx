@@ -77,6 +77,29 @@ const DEDICATED_PREDICTION_SOURCES: ReadonlyArray<{ code: DedicatedPredictionSou
   { code: "btfstats", label: "BTFStats" },
 ];
 
+type DismissedPrediction = {
+  prediction_id: string;
+  source_code: string;
+  source_name: string;
+  competition: string;
+  home_team: string;
+  away_team: string;
+  market: string;
+  selection: string;
+  dismissed_date: string;
+  reason: string;
+  dismissed_at: string;
+};
+
+type DayRemovalBanner = {
+  day: string;
+  kind: "ok" | "error";
+  text: string;
+  undo?: { predictionId: string; label: string };
+};
+
+const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set();
+
 export function PredictionsPage({
   initialDate,
   initialArchive,
@@ -110,9 +133,104 @@ export function PredictionsPage({
   // The whole selected scope, read in bounded chunks from its dedicated endpoint.
   const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery, endpoint);
   const { refresh: refreshPredictions } = predictions;
+  const [hiddenState, setHiddenState] = useState<{ day: string; ids: ReadonlySet<string> }>({
+    day: initialDate,
+    ids: EMPTY_HIDDEN_IDS,
+  });
+  const hiddenIds = hiddenState.day === day ? hiddenState.ids : EMPTY_HIDDEN_IDS;
+  const [removalBannerState, setRemovalBannerState] = useState<DayRemovalBanner | null>(null);
+  const removalBanner = removalBannerState?.day === day ? removalBannerState : null;
+  const [dismissedOpen, setDismissedOpen] = useState(false);
+  const [dismissedItems, setDismissedItems] = useState<DismissedPrediction[]>([]);
+  const [dismissedLoading, setDismissedLoading] = useState(false);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  const loadDismissed = useCallback(async (targetDay: string, sourceFilter: string) => {
+    setDismissedLoading(true);
+    setDismissedError(null);
+    try {
+      const params = new URLSearchParams({ date: targetDay });
+      if (sourceFilter) params.set("source", sourceFilter);
+      const response = await fetch(`/admin/api/external-predictions/dismissed?${params.toString()}`);
+      if (!response.ok) {
+        setDismissedError("Removed entries unavailable");
+        setDismissedItems([]);
+        return;
+      }
+      const data = (await response.json()) as { items?: DismissedPrediction[] };
+      setDismissedItems(Array.isArray(data.items) ? data.items : []);
+    } catch {
+      setDismissedError("Could not load removed entries");
+    } finally {
+      setDismissedLoading(false);
+    }
+  }, []);
+
   const refresh = useCallback(() => {
     refreshPredictions();
   }, [refreshPredictions]);
+
+  const handleDismiss = useCallback(async (item: ExternalPrediction): Promise<boolean> => {
+    const label = `${item.home_team} vs ${item.away_team}`;
+    try {
+      const response = await fetch(`/admin/api/external-predictions/${encodeURIComponent(item.id)}/dismiss`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: day, reason: "Removed from selected day view" }),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        setRemovalBannerState({ day, kind: "error", text: body.error ?? `Could not remove ${label} from ${day}` });
+        return false;
+      }
+      setHiddenState((current) => {
+        const base = current.day === day ? current.ids : EMPTY_HIDDEN_IDS;
+        return { day, ids: new Set([...base, item.id]) };
+      });
+      setRemovalBannerState({
+        day,
+        kind: "ok",
+        text: `Removed ${label} from ${day}. Canonical fixtures and historical records were kept.`,
+        undo: { predictionId: item.id, label },
+      });
+      refresh();
+      if (dismissedOpen) void loadDismissed(day, filters.source);
+      return true;
+    } catch {
+      setRemovalBannerState({ day, kind: "error", text: `Could not remove ${label} from ${day}` });
+      return false;
+    }
+  }, [day, dismissedOpen, filters.source, loadDismissed, refresh]);
+
+  const handleRestore = useCallback(async (predictionId: string, label: string) => {
+    setRestoringId(predictionId);
+    try {
+      const response = await fetch(`/admin/api/external-predictions/${encodeURIComponent(predictionId)}/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: day, reason: "Restored to selected day view" }),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        setRemovalBannerState({ day, kind: "error", text: body.error ?? `Could not restore ${label} to ${day}` });
+        return;
+      }
+      setHiddenState((current) => {
+        if (current.day !== day || !current.ids.has(predictionId)) return current;
+        const next = new Set(current.ids);
+        next.delete(predictionId);
+        return { day, ids: next };
+      });
+      setDismissedItems((current) => current.filter((entry) => entry.prediction_id !== predictionId));
+      setRemovalBannerState({ day, kind: "ok", text: `Restored ${label} to ${day}.` });
+      refresh();
+    } catch {
+      setRemovalBannerState({ day, kind: "error", text: `Could not restore ${label} to ${day}` });
+    } finally {
+      setRestoringId(null);
+    }
+  }, [day, refresh]);
 
   // Captures, settlement revisions and comparison reports arrive as committed
   // changes; a burst reloads the archive once. Settlement does not depend on
@@ -126,14 +244,23 @@ export function PredictionsPage({
   const reviewed = sourceItems.length;
   const tracked = sourceItems.reduce((sum, item) => sum + item.tracked_selections, 0);
 
+  const handleDayChange = (nextDay: string) => {
+    setDay(nextDay);
+    if (dismissedOpen) void loadDismissed(nextDay, filters.source);
+  };
   const updateFilter = (key: keyof FacetFilters, value: string) => {
     if (key === "source" && lockedSource) return;
     if (key === "rivalry") setRivalry(parseRivalryFilter(value));
-    else setFilters((current) => ({ ...current, [key]: value }));
+    else {
+      setFilters((current) => ({ ...current, [key]: value }));
+      if (key === "source" && dismissedOpen) void loadDismissed(day, value);
+    }
   };
   const resetFilters = () => {
-    setFilters({ ...EMPTY_FILTERS, source: lockedSource ?? "" });
+    const nextSource = lockedSource ?? "";
+    setFilters({ ...EMPTY_FILTERS, source: nextSource });
     setRivalry("");
+    if (dismissedOpen) void loadDismissed(day, nextSource);
   };
 
   return (
@@ -161,7 +288,7 @@ export function PredictionsPage({
           count={totalSelections}
           refreshing={predictions.refreshing}
           status={requestState(predictions)}
-          onDayChange={setDay}
+          onDayChange={handleDayChange}
           onFilterChange={updateFilter}
           onReset={resetFilters}
           onRefresh={refresh}
@@ -169,7 +296,60 @@ export function PredictionsPage({
 
         <ConsensusResource loading={predictions.loading} unavailable={predictions.consensusUnavailable} rows={consensus} />
 
-        <PredictionTableResource day={day} predictions={predictions} reset={resetFilters} />
+        {removalBanner && (
+          <div
+            role={removalBanner.kind === "error" ? "alert" : "status"}
+            className={`mx-auto mt-2 flex max-w-[1720px] flex-wrap items-center justify-between gap-2 rounded-sm border px-4 py-2 text-mf-11 ${mono} ${
+              removalBanner.kind === "error"
+                ? "border-mf-error/40 bg-rose-950/20 text-mf-error"
+                : "border-mf-primary/40 bg-emerald-950/20 text-mf-primary"
+            }`}
+          >
+            <span>{removalBanner.text}</span>
+            <div className="flex items-center gap-2">
+              {removalBanner.undo && (
+                <button
+                  type="button"
+                  disabled={restoringId === removalBanner.undo.predictionId}
+                  onClick={() => void handleRestore(removalBanner.undo!.predictionId, removalBanner.undo!.label)}
+                  className="rounded-sm border border-mf-primary/60 bg-mf-primary/15 px-2 py-0.5 text-mf-10 font-semibold text-mf-primary hover:bg-mf-primary/25 disabled:opacity-50"
+                >
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setRemovalBannerState(null)}
+                className="text-mf-muted hover:text-mf-ink"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
+        <PredictionTableResource
+          day={day}
+          predictions={predictions}
+          hiddenIds={hiddenIds}
+          onDismiss={handleDismiss}
+          reset={resetFilters}
+        />
+
+        <DismissedPredictionsPanel
+          day={day}
+          open={dismissedOpen}
+          loading={dismissedLoading}
+          error={dismissedError}
+          items={dismissedItems}
+          restoringId={restoringId}
+          onToggle={(isOpen) => {
+            setDismissedOpen(isOpen);
+            if (isOpen) void loadDismissed(day, filters.source);
+          }}
+          onRestore={(item) => void handleRestore(item.prediction_id, `${item.home_team} vs ${item.away_team}`)}
+        />
 
       </main>
       <PredictionsFooter />
@@ -190,17 +370,33 @@ function ConsensusResource({ loading, unavailable, rows }: {
 
 type Predictions = ReturnType<typeof usePredictionChunks>;
 
-function PredictionTableResource({ day, predictions, reset }: { day: string; predictions: Predictions; reset: () => void }) {
+function PredictionTableResource({
+  day,
+  predictions,
+  hiddenIds,
+  onDismiss,
+  reset,
+}: {
+  day: string;
+  predictions: Predictions;
+  hiddenIds: ReadonlySet<string>;
+  onDismiss: (item: ExternalPrediction) => Promise<boolean>;
+  reset: () => void;
+}) {
   const { loading, error, items } = predictions;
+  const visibleItems = useMemo(
+    () => (hiddenIds.size === 0 ? items : items.filter((item) => !hiddenIds.has(item.id))),
+    [items, hiddenIds],
+  );
   let content: ReactNode;
   if (loading) {
     content = <Loading />;
-  } else if (error && items.length === 0) {
+  } else if (error && visibleItems.length === 0) {
     content = <ErrorState label="External selections unavailable" message={error} retry={predictions.retry} />;
-  } else if (items.length === 0) {
+  } else if (visibleItems.length === 0) {
     content = <EmptyState day={day} reset={reset} />;
   } else {
-    content = <Results predictions={predictions} />;
+    content = <Results day={day} predictions={predictions} items={visibleItems} onDismiss={onDismiss} />;
   }
   return <section className="w-full bg-mf-surface px-4 py-3" aria-label="External prediction records"><div className="mx-auto max-w-[1720px]">{content}</div></section>;
 }
@@ -509,15 +705,33 @@ function Consensus({ rows }: { rows: ExternalConsensus[] }) {
   );
 }
 
-function Results({ predictions }: { predictions: Predictions }) {
-  const { items, total, refreshing, loadingMore, hasMore, error, complete } = predictions;
+function Results({
+  day,
+  predictions,
+  items,
+  onDismiss,
+}: {
+  day: string;
+  predictions: Predictions;
+  items: ExternalPrediction[];
+  onDismiss: (item: ExternalPrediction) => Promise<boolean>;
+}) {
+  const { total, refreshing, loadingMore, hasMore, error, complete } = predictions;
   const body = useRef<HTMLTableSectionElement>(null);
   const [showAll, setShowAll] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const { loadMore } = predictions;
   const nearEnd = useCallback(() => { if (hasMore && !error) void loadMore(); }, [hasMore, error, loadMore]);
   const rows = useWindowedRows(items.length, body, showAll, nearEnd);
   const count = total ?? items.length;
+  const confirmDismiss = async (item: ExternalPrediction) => {
+    setBusyId(item.id);
+    const ok = await onDismiss(item);
+    setBusyId(null);
+    if (ok) setConfirmingId(null);
+  };
   return (
     <div className="overflow-hidden rounded-sm border border-mf-high bg-mf-lowest" aria-busy={refreshing || loadingMore}>
       <div className="overflow-x-auto" tabIndex={0} aria-label="External selection records table">
@@ -561,7 +775,42 @@ function Results({ predictions }: { predictions: Predictions }) {
                   {item.settlement_verification_reason && <small className="mt-0.5 block text-mf-muted" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
                 <TD className={`text-right font-bold ${tone(item.agreement)}`}>{probability(item.matchforge_probability)}</TD>
                 <TD className="text-center"><span title={item.comparison_reason?.replaceAll("_", " ").toLowerCase()}><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></span></TD>
-                <TD className="text-center"><button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : item.id)} className="rounded-sm border border-mf-bright bg-mf-container px-1.5 py-0.5 text-mf-9 text-mf-muted hover:border-mf-secondary hover:text-mf-ink">{isExpanded ? "Hide" : "Details"}</button></TD>
+                <TD className="text-center">
+                  <div className="inline-flex items-center gap-1.5">
+                    <button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : item.id)} className="rounded-sm border border-mf-bright bg-mf-container px-1.5 py-0.5 text-mf-9 text-mf-muted hover:border-mf-secondary hover:text-mf-ink">{isExpanded ? "Hide" : "Details"}</button>
+                    {confirmingId === item.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          aria-label={`Confirm remove ${item.home_team} vs ${item.away_team} from ${day}`}
+                          onClick={() => void confirmDismiss(item)}
+                          className="rounded-sm border border-mf-error/60 bg-rose-950/30 px-1.5 py-0.5 text-mf-9 font-semibold text-mf-error hover:bg-rose-950/50 disabled:opacity-50"
+                        >
+                          {busyId === item.id ? "Removing…" : "Confirm"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => setConfirmingId(null)}
+                          className="rounded-sm border border-mf-high bg-mf-low px-1.5 py-0.5 text-mf-9 text-mf-muted hover:text-mf-ink"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.home_team} vs ${item.away_team} from ${day}`}
+                        title={`Hide this external prediction from ${day} without deleting the canonical fixture or historical records`}
+                        onClick={() => setConfirmingId(item.id)}
+                        className="rounded-sm border border-mf-high bg-mf-low px-1.5 py-0.5 text-mf-9 text-mf-muted hover:border-mf-error/60 hover:text-mf-error"
+                      >
+                        Remove from this day
+                      </button>
+                    )}
+                  </div>
+                </TD>
               </tr>
               {isExpanded && (
                 <tr data-detail-for={item.id} className="border-b border-mf-high/50 bg-[#121622] text-mf-10 text-mf-muted">
@@ -602,6 +851,67 @@ function Results({ predictions }: { predictions: Predictions }) {
         {(rows.windowed || showAll) && <label className="flex items-center gap-1"><input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} /> Show every loaded row (for screen readers and printing)</label>}
       </div>
     </div>
+  );
+}
+
+function DismissedPredictionsPanel({
+  day,
+  open,
+  loading,
+  error,
+  items,
+  restoringId,
+  onToggle,
+  onRestore,
+}: {
+  day: string;
+  open: boolean;
+  loading: boolean;
+  error: string | null;
+  items: DismissedPrediction[];
+  restoringId: string | null;
+  onToggle: (open: boolean) => void;
+  onRestore: (item: DismissedPrediction) => void;
+}) {
+  return (
+    <section className="w-full bg-mf-surface px-4 pb-4" aria-label="Removed external predictions">
+      <div className="mx-auto max-w-[1720px] rounded-sm border border-mf-high bg-mf-lowest px-3 py-2">
+        <details open={open} onToggle={(event) => onToggle((event.currentTarget as HTMLDetailsElement).open)}>
+          <summary className={`cursor-pointer select-none text-mf-10 font-semibold text-mf-muted hover:text-mf-ink ${mono}`}>
+            Removed from this day ({day}){open && !loading ? ` · ${items.length}` : ""}
+          </summary>
+          <div className="mt-2 space-y-1.5 text-mf-10">
+            {loading && <p className="text-mf-muted">Loading removed entries…</p>}
+            {error && <p className="text-mf-error">{error}</p>}
+            {!loading && !error && items.length === 0 && (
+              <p className="text-mf-muted">No external predictions have been removed from {day}.</p>
+            )}
+            {!loading && !error && items.length > 0 && (
+              <ul className="divide-y divide-mf-high/50">
+                {items.map((item) => (
+                  <li key={item.prediction_id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                      <span className={`font-semibold text-mf-ink ${mono}`}>{item.home_team} vs {item.away_team}</span>
+                      <span className="text-mf-muted">{item.source_name} · {item.competition || "No competition"} · {market(item.market)} ({item.selection})</span>
+                      <span className="text-mf-outline">{item.reason}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={restoringId === item.prediction_id}
+                      aria-label={`Restore ${item.home_team} vs ${item.away_team} to ${day}`}
+                      onClick={() => onRestore(item)}
+                      className={`rounded-sm border border-mf-primary/50 bg-mf-primary/15 px-2 py-0.5 text-mf-9 font-semibold text-mf-primary hover:bg-mf-primary/25 disabled:opacity-50 ${mono}`}
+                    >
+                      {restoringId === item.prediction_id ? "Restoring…" : "Restore"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </details>
+      </div>
+    </section>
   );
 }
 

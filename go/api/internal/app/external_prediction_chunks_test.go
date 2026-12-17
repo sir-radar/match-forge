@@ -205,3 +205,17 @@ func TestLightweightExternalPredictionSQLOmitsHeavyJoinsWhenUnused(t *testing.T)
 		t.Fatalf("light query with rivalry filter must include fixture_rivalry: %s", withRivalry)
 	}
 }
+
+func TestExternalCurrentScopeIncludesDateCorrections(t *testing.T) {
+	day := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	query, args := filteredExternalPredictionsLight(ExternalPredictionFilters{
+		Date:   day,
+		Source: "statarea",
+	})
+	if !strings.Contains(query, "football.external_prediction_date_corrections") {
+		t.Fatalf("expected date-scoped query to include external_prediction_date_corrections, got %s", query)
+	}
+	if len(args) < 2 {
+		t.Fatalf("expected date and source args, got %d", len(args))
+	}
+}

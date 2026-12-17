@@ -190,29 +190,33 @@ func externalCurrentScope(filters ExternalPredictionFilters, args *[]any) string
 		*args = append(*args, filters.FixtureID)
 		return fmt.Sprintf("ARRAY(SELECT football.external_fixture_prediction_ids($%d::uuid))", len(*args))
 	}
-	scope := ""
+	dateScope := ""
+	correctedScope := ""
 	for _, bound := range []struct {
 		operator string
 		day      time.Time
 	}{{"=", filters.Date}, {">=", filters.DateFrom}, {"<=", filters.DateTo}} {
 		if !bound.day.IsZero() {
 			*args = append(*args, bound.day)
-			scope += fmt.Sprintf(" AND dated.prediction_date%s$%d::date", bound.operator, len(*args))
+			dateScope += fmt.Sprintf(" AND dated.prediction_date%s$%d::date", bound.operator, len(*args))
+			correctedScope += fmt.Sprintf(" AND dc.corrected_prediction_date%s$%d::date", bound.operator, len(*args))
 		}
 	}
-	if scope == "" {
+	if dateScope == "" {
 		return ""
 	}
 	// Revisions are ranked per source, so other sources cannot change the result.
+	sourceScope := ""
 	if filters.Source != "" {
 		*args = append(*args, filters.Source)
-		scope += fmt.Sprintf(" AND dated.source_code=$%d", len(*args))
+		sourceScope += fmt.Sprintf(" AND dated.source_code=$%d", len(*args))
 	}
 	if len(filters.ExcludeSources) > 0 {
 		*args = append(*args, filters.ExcludeSources)
-		scope += fmt.Sprintf(" AND NOT (dated.source_code=ANY($%d::text[]))", len(*args))
+		sourceScope += fmt.Sprintf(" AND NOT (dated.source_code=ANY($%d::text[]))", len(*args))
 	}
-	return "ARRAY(SELECT dated.prediction_id FROM football.external_predictions dated WHERE true" + scope + ")"
+	return "ARRAY(SELECT dated.prediction_id FROM football.external_predictions dated WHERE true" + dateScope + sourceScope +
+		" UNION SELECT dc.prediction_id FROM football.external_prediction_date_corrections dc JOIN football.external_predictions dated ON dated.prediction_id=dc.prediction_id WHERE true" + correctedScope + sourceScope + ")"
 }
 
 func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []any) {

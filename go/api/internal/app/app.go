@@ -35,6 +35,7 @@ type App struct {
 	scoreRefreshStarts map[string]time.Time
 	scoreRefreshDay    string
 	scoreRefreshTZ     string
+	externalDismissals externalDismissalStore
 }
 
 // New constructs the operational API without starting network listeners.
@@ -212,6 +213,9 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/external-sources/runs/{run_id}/{action}", application.controlExternalSourceRun)
 	mux.HandleFunc("POST /v1/admin/external-sources/actions", application.externalSourceAction)
 	mux.HandleFunc("POST /v1/admin/external-sources/predictz/import-html", application.importPredictZHTML)
+	mux.HandleFunc("POST /v1/admin/external-predictions/{prediction_id}/dismiss", application.dismissExternalPredictionForDay)
+	mux.HandleFunc("POST /v1/admin/external-predictions/{prediction_id}/restore", application.restoreExternalPredictionForDay)
+	mux.HandleFunc("GET /v1/admin/external-predictions/dismissed", application.listDismissedExternalPredictions)
 	mux.HandleFunc("POST /v1/admin/external-sources/retry-failed", application.retryFailedExternalSources)
 	mux.HandleFunc("POST /v1/admin/owner-session", application.startOwnerSession)
 	mux.HandleFunc("GET /v1/admin/owner-session", application.checkOwnerSession)

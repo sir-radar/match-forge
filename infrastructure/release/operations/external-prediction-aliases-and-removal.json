@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-external-prediction-day-dismissals-migration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that migration 20261217080502 applied football.external_prediction_day_dismissals and updated football.external_prediction_effective.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261217080502"],
+      "depends_on": []
+    },
+    {
+      "id": "remediate-external-predictions-aliases-and-dates",
+      "handler": "remediate-external-predictions-backlog@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Seed newly verified canonical team aliases, repair off-by-one date corrections to match kickoff UTC date, and rematch open external predictions.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": ["verify-external-prediction-day-dismissals-migration"]
+    }
+  ]
+}

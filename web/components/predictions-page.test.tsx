@@ -930,6 +930,75 @@ describe("PredictionsPage", () => {
     expect(await panel.findByRole("button", { name: "Settle Predictions" })).toBeEnabled();
     expect(screen.queryByText(/invalid sync_type/i)).toBeNull();
   });
+
+  it("removes an external prediction from the selected day with confirmation and supports undo", async () => {
+    let dismissed = false;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/dismiss") && init?.method === "POST") {
+        dismissed = true;
+        return Response.json({ prediction_id: "prediction-1", date: "2026-09-28", status: "dismissed", already_applied: false });
+      }
+      if (url.endsWith("/restore") && init?.method === "POST") {
+        dismissed = false;
+        return Response.json({ prediction_id: "prediction-1", date: "2026-09-28", status: "restored", already_applied: false });
+      }
+      if (url.includes("/admin/api/external-predictions/dismissed")) {
+        return Response.json({
+          date: "2026-09-28",
+          items: dismissed ? [{
+            prediction_id: "prediction-1",
+            source_code: source.code,
+            source_name: source.name,
+            competition: "Premier League",
+            home_team: "Arsenal",
+            away_team: "Chelsea",
+            market: "RESULT_1X2",
+            selection: "Home Win (Arsenal)",
+            dismissed_date: "2026-09-28",
+            reason: "Removed from selected day view",
+            dismissed_at: "2026-09-28T10:00:00Z",
+          }] : [],
+        });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage(dismissed ? [] : [prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Arsenal vs Chelsea from 2026-09-28" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm remove Arsenal vs Chelsea from 2026-09-28" }));
+
+    expect(await screen.findByText(/Removed Arsenal vs Chelsea from 2026-09-28/)).toBeInTheDocument();
+    expect(screen.queryByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeNull();
+
+    // Undo restores the entry
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText(/Restored Arsenal vs Chelsea to 2026-09-28/)).toBeInTheDocument();
+    expect(await screen.findByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeInTheDocument();
+  });
+
+  it("keeps the row visible and reports an error if removing from day fails", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/dismiss") && init?.method === "POST") {
+        return Response.json({ error: "Removal failed" }, { status: 500 });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove Arsenal vs Chelsea from 2026-09-28" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm remove Arsenal vs Chelsea from 2026-09-28" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Removal failed");
+    expect(screen.getByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeInTheDocument();
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

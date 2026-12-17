@@ -1447,7 +1447,14 @@ def test_confirmed_alias_seed_forwards_team_category() -> None:
 
     cursor = MagicMock()
     canonical_id = UUID(int=42)
-    cursor.execute.return_value.fetchall.return_value = [{"canonical_team_id": str(canonical_id)}]
+    comp_id = UUID(int=77)
+    cursor.execute.return_value.fetchall.side_effect = [
+        [{"lowered": "uefa europa conference league", "competition_id": str(comp_id)}],
+        *[
+            [{"canonical_team_id": str(canonical_id)}]
+            for _ in CURATED_CANONICAL_TEAM_ALIASES
+        ],
+    ]
     cursor.execute.return_value.fetchone.side_effect = [
         {"team_id": str(canonical_id)},
         {"alias_id": str(UUID(int=99))},
@@ -1514,3 +1521,413 @@ def test_egyptian_case_a_both_sides_aliased_and_hold_prevents_ping_pong() -> Non
         },
     )
     assert hold == "ALREADY_AUTO_MATCHED"
+
+
+def test_supplied_european_vietnam_and_indonesia_aliases_resolve_correctly() -> None:
+    from uuid import NAMESPACE_URL, uuid5
+
+    pred_day = date(2026, 12, 17)
+    uecl_id = uuid5(NAMESPACE_URL, "comp:uecl")
+    vleague_id = uuid5(NAMESPACE_URL, "comp:vleague")
+    liga1_id = uuid5(NAMESPACE_URL, "comp:liga1")
+    countries = COUNTRIES | {
+        "lithuania",
+        "georgia",
+        "finland",
+        "vietnam",
+        "indonesia",
+        "andorra",
+        "denmark",
+        "germany",
+        "czech-republic",
+    }
+
+    def team_uuid(name: str) -> UUID:
+        return uuid5(NAMESPACE_URL, f"team:{name}")
+
+    # 1. Inter Club d'Escaldes vs Aarhus (AGF)
+    agf_id = team_uuid("Aarhus")
+    agf_dup_id = team_uuid("AGF")
+    escaldes_id = team_uuid("Inter Club d'Escaldes")
+    f_escaldes = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:escaldes-agf"),
+        kickoff_at=datetime(2026, 12, 17, 20, 0, tzinfo=UTC),
+        home_names=("Inter Club d'Escaldes",),
+        away_names=("Aarhus",),
+        home_team_id=escaldes_id,
+        away_team_id=agf_id,
+        competition_id=uecl_id,
+        competition_name="UEFA Europa Conference League",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:escaldes-agf"),
+        home_aliases=(
+            TeamAliasEntry(
+                name="Inter Club D Escaldes",
+                alias_kind="PROVIDER_LABEL",
+                provenance="BTFStats",
+                scope="COMPETITION",
+                competition_id=uecl_id,
+                club=frozenset({escaldes_id}),
+            ),
+            TeamAliasEntry(
+                name="Inter Club dEscaldes",
+                alias_kind="PROVIDER_LABEL",
+                provenance="Statarea",
+                scope="COMPETITION",
+                competition_id=uecl_id,
+                club=frozenset({escaldes_id}),
+            ),
+        ),
+        away_aliases=(
+            TeamAliasEntry(
+                name="AGF",
+                alias_kind="ABBREVIATION",
+                provenance="AGF",
+                scope="COMPETITION",
+                competition_id=uecl_id,
+                club=frozenset({agf_id, agf_dup_id}),
+            ),
+        ),
+    )
+    known = TeamIndex(
+        {"agf": (agf_dup_id,), "aarhus": (agf_id,)},
+        catalogued={"agf": (agf_dup_id,), "aarhus": (agf_id,)},
+        countries={agf_id: frozenset({"denmark"}), agf_dup_id: frozenset({"denmark"})},
+    )
+    for home_txt, away_txt in (
+        ("Inter Club D Escaldes", "Agf"),
+        ("Inter Club d'Escaldes", "Aarhus"),
+        ("Inter Club dEscaldes", "AGF"),
+    ):
+        dec = decide(
+            source(
+                home_txt,
+                away_txt,
+                prediction_date=pred_day,
+                competition="UEFA Europa Conference League",
+                source_code="btfstats",
+            ),
+            [f_escaldes],
+            countries,
+            known_teams=known,
+        )
+        assert dec.classification == "CONTEXTUAL_MATCH", (home_txt, away_txt, dec)
+        assert dec.fixture_id == f_escaldes.fixture_id
+
+    # 2. Kauno Žalgiris vs SC Freiburg (must not match FK Žalgiris Vilnius)
+    kauno_id = team_uuid("Kauno Žalgiris")
+    vilnius_id = team_uuid("FK Žalgiris Vilnius")
+    freiburg_id = team_uuid("SC Freiburg")
+    f_kauno = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:kauno-freiburg"),
+        kickoff_at=datetime(2026, 12, 17, 20, 0, tzinfo=UTC),
+        home_names=("Kauno Žalgiris",),
+        away_names=("SC Freiburg",),
+        home_team_id=kauno_id,
+        away_team_id=freiburg_id,
+        competition_id=uecl_id,
+        competition_name="UEFA Europa Conference League",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:kauno-freiburg"),
+        home_aliases=(
+            TeamAliasEntry(
+                name="FK Zalgiris Kaunas",
+                alias_kind="PROVIDER_LABEL",
+                provenance="Kauno",
+                scope="COMPETITION",
+                competition_id=uecl_id,
+                club=frozenset({kauno_id}),
+            ),
+        ),
+    )
+    f_vilnius = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:vilnius-freiburg"),
+        kickoff_at=datetime(2026, 12, 17, 20, 0, tzinfo=UTC),
+        home_names=("FK Žalgiris Vilnius",),
+        away_names=("SC Freiburg",),
+        home_team_id=vilnius_id,
+        away_team_id=freiburg_id,
+        competition_id=uecl_id,
+        competition_name="UEFA Europa Conference League",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:vilnius-freiburg"),
+    )
+    dec_kauno = decide(
+        source(
+            "FK Zalgiris Kaunas",
+            "SC Freiburg",
+            prediction_date=pred_day,
+            competition="UEFA Conference League",
+            source_code="statarea",
+        ),
+        [f_kauno, f_vilnius],
+        countries,
+        known_teams=known,
+    )
+    assert dec_kauno.classification == "CONTEXTUAL_MATCH"
+    assert dec_kauno.fixture_id == f_kauno.fixture_id
+
+    # 3. FK Jablonec vs FC Iberia 1999 (Saburtalo)
+    jablonec_id = team_uuid("FK Jablonec")
+    iberia_id = team_uuid("FC Iberia 1999")
+    f_jablonec = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:jablonec-iberia"),
+        kickoff_at=datetime(2026, 12, 17, 20, 0, tzinfo=UTC),
+        home_names=("FK Jablonec",),
+        away_names=("FC Iberia 1999",),
+        home_team_id=jablonec_id,
+        away_team_id=iberia_id,
+        competition_id=uecl_id,
+        competition_name="UEFA Europa Conference League",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:jablonec-iberia"),
+        away_aliases=(
+            TeamAliasEntry(
+                name="Saburtalo",
+                alias_kind="CLUB_RENAME",
+                provenance="Saburtalo",
+                scope="COMPETITION",
+                competition_id=uecl_id,
+                club=frozenset({iberia_id}),
+            ),
+        ),
+    )
+    dec_jablonec = decide(
+        source(
+            "Jablonec",
+            "Saburtalo",
+            prediction_date=pred_day,
+            competition="UEFA Conference League",
+            source_code="eaglepredict",
+        ),
+        [f_jablonec],
+        countries,
+        known_teams=known,
+    )
+    assert dec_jablonec.classification == "CONTEXTUAL_MATCH"
+    assert dec_jablonec.fixture_id == f_jablonec.fixture_id
+
+    # 4. FC Nordsjælland vs KuPS (Kuopio scoped to UECL, NOT global)
+    nordsj_id = team_uuid("FC Nordsjælland")
+    kups_id = team_uuid("KuPS")
+    f_kups = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:nordsj-kups"),
+        kickoff_at=datetime(2026, 12, 17, 20, 0, tzinfo=UTC),
+        home_names=("FC Nordsjælland",),
+        away_names=("KuPS",),
+        home_team_id=nordsj_id,
+        away_team_id=kups_id,
+        competition_id=uecl_id,
+        competition_name="UEFA Europa Conference League",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:nordsj-kups"),
+        away_aliases=(
+            TeamAliasEntry(
+                name="Kuopio",
+                alias_kind="ABBREVIATION",
+                provenance="Kuopio",
+                scope="COMPETITION",
+                competition_id=uecl_id,
+                club=frozenset({kups_id}),
+            ),
+        ),
+    )
+    dec_kups = decide(
+        source(
+            "Nordsjælland",
+            "Kuopio",
+            prediction_date=pred_day,
+            competition="Europa Conference League",
+            source_code="matchoutlook",
+        ),
+        [f_kups],
+        countries,
+        known_teams=known,
+    )
+    assert dec_kups.classification == "CONTEXTUAL_MATCH"
+    assert dec_kups.fixture_id == f_kups.fixture_id
+
+    # Country-scoped Kuopio alias must NOT match in an unrelated non-Finnish competition
+    other_comp_id = uuid5(NAMESPACE_URL, "comp:friendly-intl")
+    f_kups_country_only = replace(
+        f_kups,
+        competition_id=other_comp_id,
+        competition_name="Club Friendly",
+        away_aliases=(
+            TeamAliasEntry(
+                name="Kuopio",
+                alias_kind="ABBREVIATION",
+                provenance="Kuopio",
+                scope="COUNTRY",
+                country="Finland",
+                club=frozenset({kups_id}),
+            ),
+        ),
+    )
+    dec_kups_other = decide(
+        source(
+            "Nordsjælland",
+            "Kuopio",
+            prediction_date=pred_day,
+            competition="Club Friendly",
+            source_code="matchoutlook",
+        ),
+        [f_kups_country_only],
+        countries,
+        known_teams=known,
+    )
+    assert dec_kups_other.classification != "CONTEXTUAL_MATCH"
+
+    # 5. Thanh Hóa vs Hà Nội FC (Vietnam V.League 1)
+    thanh_id = team_uuid("Thanh Hóa")
+    hanoi_id = team_uuid("Ha Noi")
+    hanoi_dup_id = team_uuid("Hanoi FC")
+    f_vn = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:thanh-hanoi"),
+        kickoff_at=datetime(2026, 12, 17, 10, 0, tzinfo=UTC),
+        home_names=("Thanh Hóa",),
+        away_names=("Ha Noi",),
+        home_team_id=thanh_id,
+        away_team_id=hanoi_id,
+        competition_id=vleague_id,
+        competition_name="V.League 1",
+        competition_country="Vietnam",
+        competition_type="LEAGUE",
+        division=1,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:thanh-hanoi"),
+        home_aliases=(
+            TeamAliasEntry(
+                name="FLC Thanh Hoa",
+                alias_kind="SPONSOR_NAME",
+                provenance="FLC",
+                scope="COUNTRY",
+                country="Vietnam",
+                club=frozenset({thanh_id}),
+            ),
+        ),
+        away_aliases=(
+            TeamAliasEntry(
+                name="Hanoi FC",
+                alias_kind="PROVIDER_LABEL",
+                provenance="Hanoi FC",
+                scope="COUNTRY",
+                country="Vietnam",
+                club=frozenset({hanoi_id, hanoi_dup_id}),
+            ),
+        ),
+    )
+    known_vn = TeamIndex(
+        {"thanh hoa": (thanh_id,), "ha noi": (hanoi_id,), "hanoi fc": (hanoi_dup_id,)},
+        catalogued={"thanh hoa": (thanh_id,), "ha noi": (hanoi_id,), "hanoi fc": (hanoi_dup_id,)},
+        countries={
+            thanh_id: frozenset({"vietnam"}),
+            hanoi_id: frozenset({"vietnam"}),
+            hanoi_dup_id: frozenset({"vietnam"}),
+        },
+    )
+    for home_txt, away_txt in (("Thanh Hoa", "Hanoi FC"), ("FLC Thanh Hoa", "Ha Noi")):
+        dec_vn = decide(
+            source(
+                home_txt,
+                away_txt,
+                prediction_date=pred_day,
+                competition="Vietnam V.League 1",
+                source_code="eaglepredict",
+            ),
+            [f_vn],
+            countries,
+            known_teams=known_vn,
+        )
+        assert dec_vn.classification == "CONTEXTUAL_MATCH", (home_txt, away_txt, dec_vn)
+        assert dec_vn.fixture_id == f_vn.fixture_id
+
+    # 6. Dewa United vs Isenmulang Kalteng (Adhyaksa rename in Indonesia Liga 1)
+    dewa_id = team_uuid("Dewa United")
+    isen_id = team_uuid("Isenmulang Kalteng")
+    f_idn = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:dewa-isenmulang"),
+        kickoff_at=datetime(2026, 12, 17, 12, 0, tzinfo=UTC),
+        home_names=("Dewa United",),
+        away_names=("Isenmulang Kalteng",),
+        home_team_id=dewa_id,
+        away_team_id=isen_id,
+        competition_id=liga1_id,
+        competition_name="Liga 1",
+        competition_country="Indonesia",
+        competition_type="LEAGUE",
+        division=1,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:dewa-isenmulang"),
+        away_aliases=(
+            TeamAliasEntry(
+                name="Adhyaksa",
+                alias_kind="CLUB_RENAME",
+                provenance="Adhyaksa FC renamed Isenmulang Kalteng",
+                scope="COUNTRY",
+                country="Indonesia",
+                club=frozenset({isen_id}),
+            ),
+        ),
+    )
+    dec_idn = decide(
+        source(
+            "Dewa United",
+            "Adhyaksa",
+            prediction_date=pred_day,
+            competition="Indonesia Liga 1",
+            source_code="eaglepredict",
+        ),
+        [f_idn],
+        countries,
+        known_teams=known_vn,
+    )
+    assert dec_idn.classification == "CONTEXTUAL_MATCH"
+    assert dec_idn.fixture_id == f_idn.fixture_id
+
+    # 7. The Vissai Ninh Binh must NOT auto-match Phu Dong (distinct legal sporting entities)
+    hatinh_id = team_uuid("Hồng Lĩnh Hà Tĩnh")
+    phudong_id = team_uuid("Phu Dong")
+    f_phudong = CandidateFixture(
+        fixture_id=uuid5(NAMESPACE_URL, "fix:hatinh-phudong"),
+        kickoff_at=datetime(2026, 12, 17, 11, 0, tzinfo=UTC),
+        home_names=("Hồng Lĩnh Hà Tĩnh",),
+        away_names=("Phu Dong",),
+        home_team_id=hatinh_id,
+        away_team_id=phudong_id,
+        competition_id=vleague_id,
+        competition_name="V.League 1",
+        competition_country="Vietnam",
+        competition_type="LEAGUE",
+        division=1,
+        identity_status="VERIFIED",
+        effective_fixture_id=uuid5(NAMESPACE_URL, "fix:hatinh-phudong"),
+    )
+    dec_vissai = decide(
+        source(
+            "Hong Linh Ha Tinh",
+            "The Vissai Ninh Binh",
+            prediction_date=pred_day,
+            competition="VIETNAM - V-LEAGUE",
+            source_code="statarea",
+        ),
+        [f_phudong],
+        countries,
+        known_teams=known_vn,
+    )
+    assert dec_vissai.classification != "CONTEXTUAL_MATCH"
