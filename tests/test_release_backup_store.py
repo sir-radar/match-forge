@@ -489,3 +489,206 @@ def test_copies_go_newest_first_and_only_verified_copies_count(
     # Every source point is still in the primary repository.
     kept = {s["id"] for s in json.loads(restic(primary, primary_password, "snapshots", "--json"))}
     assert {p["snapshot_id"] for p in points} <= kept
+
+
+def test_idle_backup_maintenance_yields_between_points_when_merge_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.release_agent import ResticDestination
+
+    waiting = [False]
+    primary_spec = {
+        "name": "internal-ssd",
+        "kind": "LOCAL_REPOSITORY",
+        "repository": str(tmp_path / "primary"),
+        "repository_id": "primary-id",
+        "retention": {"keep_last": 7, "keep_daily": 14, "keep_weekly": 8},
+    }
+    copy_spec = {
+        "name": "ntc",
+        "kind": "ENROLLED_DRIVE",
+        "independent": True,
+        "copy": True,
+    }
+    backups = _backups(tmp_path, backup_destinations=(primary_spec, copy_spec))
+    backups.deployment_waiting = lambda: waiting[0]
+    backups.clock = lambda: datetime(2026, 12, 14, 12, tzinfo=UTC)
+
+    primary = ResticDestination(
+        name="internal-ssd",
+        repository=str(tmp_path / "primary"),
+        environment={"RESTIC_PASSWORD_FILE": str(tmp_path / "p.pw")},
+        repository_id="primary-id",
+        policy=POLICY,
+    )
+    copy_dest = ResticDestination(
+        name="ntc",
+        repository=str(tmp_path / "ntc"),
+        environment={"RESTIC_PASSWORD_FILE": str(tmp_path / "c.pw")},
+        repository_id="copy-id",
+        copy=True,
+    )
+    points = [
+        {
+            "snapshot_id": "s1",
+            "repository_id": "primary-id",
+            "captured_at": "2026-12-14T10:00:00Z",
+            "verified_at": "2026-12-14T10:05:00Z",
+            "kind": "RELEASE",
+            "filename": "p1.dump",
+            "sha256": "a" * 64,
+            "copies": {},
+        },
+        {
+            "snapshot_id": "s2",
+            "repository_id": "primary-id",
+            "captured_at": "2026-12-14T11:00:00Z",
+            "verified_at": "2026-12-14T11:05:00Z",
+            "kind": "RELEASE",
+            "filename": "p2.dump",
+            "sha256": "b" * 64,
+            "copies": {},
+        },
+    ]
+    backups.save_catalog({"points": points, "checks": {}})
+
+    copied_snaps: list[str] = []
+    integrity_calls: list[bool] = []
+    retention_calls: list[str] = []
+
+    monkeypatch.setattr(backups, "reachable", lambda: ([primary, copy_dest], {}))
+    monkeypatch.setattr(backups, "scheduled_point", lambda _now: None)
+    monkeypatch.setattr(backups, "describe_destinations", lambda _d, _r: [])
+    monkeypatch.setattr(backups, "report_object_problems", lambda _s: None)
+    monkeypatch.setattr(backups, "check_integrity", lambda _d: integrity_calls.append(True))
+    monkeypatch.setattr(
+        backups, "apply_retention", lambda target, _k: retention_calls.append(target.name) or {}
+    )
+
+    def fake_run(_target: ResticDestination, *args: str, **_kwargs: Any) -> str:
+        if args[0] == "copy":
+            copied_snaps.append(args[-1])
+            return ""
+        if args[0] == "snapshots":
+            return json.dumps([{"id": f"c-{s}", "original": s} for s in copied_snaps])
+        return ""
+
+    def fake_verify(_target: ResticDestination, _snap: str, filename: str, *_args: Any) -> int:
+        # Simulate a PR merging while the first (newest) point finishes verifying.
+        waiting[0] = True
+        return 1
+
+    monkeypatch.setattr(backups, "run", fake_run)
+    monkeypatch.setattr(backups, "verify", fake_verify)
+
+    report = backups.maintain(True, lambda _s: None)
+    assert copied_snaps == ["s2"]
+    catalog = backups.catalog()
+    by_snap = {p["snapshot_id"]: p for p in catalog["points"]}
+    assert by_snap["s2"]["copies"]["ntc"] == "COPIED"
+    assert "ntc" not in by_snap["s1"]["copies"]
+    assert report["copies"]["ntc"] == "PENDING"
+    assert "failures" not in catalog.get("copy_attempts", {}).get("ntc", {})
+    assert "next_attempt_at" not in catalog.get("copy_attempts", {}).get("ntc", {})
+    assert integrity_calls == []
+    assert retention_calls == []
+
+
+def test_backup_maintenance_skips_when_already_waiting_and_preserves_busy_overdue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.release_agent import ResticDestination
+
+    primary_spec = {
+        "name": "internal-ssd",
+        "kind": "LOCAL_REPOSITORY",
+        "repository": str(tmp_path / "primary"),
+        "repository_id": "primary-id",
+        "retention": {"keep_last": 7, "keep_daily": 14, "keep_weekly": 8},
+    }
+    copy_spec = {
+        "name": "ntc",
+        "kind": "ENROLLED_DRIVE",
+        "independent": True,
+        "copy": True,
+    }
+    backups = _backups(
+        tmp_path, backup_destinations=(primary_spec, copy_spec), copy_overdue_hours=6
+    )
+    backups.deployment_waiting = lambda: True
+    backups.clock = lambda: datetime(2026, 12, 14, 12, tzinfo=UTC)
+
+    primary = ResticDestination(
+        name="internal-ssd",
+        repository=str(tmp_path / "primary"),
+        environment={"RESTIC_PASSWORD_FILE": str(tmp_path / "p.pw")},
+        repository_id="primary-id",
+        policy=POLICY,
+    )
+    copy_dest = ResticDestination(
+        name="ntc",
+        repository=str(tmp_path / "ntc"),
+        environment={"RESTIC_PASSWORD_FILE": str(tmp_path / "c.pw")},
+        repository_id="copy-id",
+        copy=True,
+    )
+    points = [
+        {
+            "snapshot_id": "old",
+            "repository_id": "primary-id",
+            "captured_at": "2026-12-14T00:00:00Z",
+            "verified_at": "2026-12-14T00:05:00Z",
+            "kind": "RELEASE",
+            "filename": "old.dump",
+            "sha256": "a" * 64,
+            "copies": {},
+        },
+        {
+            "snapshot_id": "new",
+            "repository_id": "primary-id",
+            "captured_at": "2026-12-14T11:00:00Z",
+            "verified_at": "2026-12-14T11:05:00Z",
+            "kind": "RELEASE",
+            "filename": "new.dump",
+            "sha256": "b" * 64,
+            "copies": {},
+        },
+    ]
+    backups.save_catalog({"points": points, "checks": {}})
+
+    scheduled_calls: list[bool] = []
+    copied_snaps: list[str] = []
+    integrity_calls: list[bool] = []
+    retention_calls: list[str] = []
+
+    monkeypatch.setattr(backups, "reachable", lambda: ([primary, copy_dest], {}))
+    monkeypatch.setattr(backups, "scheduled_point", lambda _now: scheduled_calls.append(True))
+    monkeypatch.setattr(backups, "describe_destinations", lambda _d, _r: [])
+    monkeypatch.setattr(backups, "report_object_problems", lambda _s: None)
+    monkeypatch.setattr(backups, "check_integrity", lambda _d: integrity_calls.append(True))
+    monkeypatch.setattr(
+        backups, "apply_retention", lambda target, _k: retention_calls.append(target.name) or {}
+    )
+
+    def fake_run(_target: ResticDestination, *args: str, **_kwargs: Any) -> str:
+        if args[0] == "copy":
+            copied_snaps.append(args[-1])
+            return ""
+        if args[0] == "snapshots":
+            return json.dumps([{"id": f"c-{s}", "original": s} for s in copied_snaps])
+        return ""
+
+    monkeypatch.setattr(backups, "run", fake_run)
+    monkeypatch.setattr(backups, "verify", lambda *_args, **_kwargs: 1)
+
+    idle_report = backups.maintain(True, lambda _s: None)
+    assert scheduled_calls == []
+    assert copied_snaps == []
+    assert integrity_calls == []
+    assert retention_calls == []
+    assert idle_report["copies"]["ntc"] == "PENDING"
+
+    # Busy cycles must still copy the newest overdue point even if a merge is waiting.
+    busy_report = backups.maintain(False, lambda _s: None)
+    assert copied_snaps == ["new"]
+    assert busy_report["copies"]["ntc"] == "PENDING"

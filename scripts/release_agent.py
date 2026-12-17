@@ -1521,10 +1521,31 @@ class ResticBackups:
     TAG = "matchforge-release-point"
     CATALOG_LIMIT = 500
 
-    def __init__(self, config: Config, environment: dict[str, str], database: Database) -> None:
+    def __init__(
+        self,
+        config: Config,
+        environment: dict[str, str],
+        database: Database,
+        deployment_waiting: Callable[[], bool] | None = None,
+    ) -> None:
         self.config, self.environment, self.database = config, environment, database
         self.restic = str(config.workspace / ".tools/bin/restic")
         self.clock: Callable[[], datetime] = utcnow
+        self.deployment_waiting: Callable[[], bool] = deployment_waiting or (lambda: False)
+
+    def _yield_checker(self, idle: bool) -> Callable[[], bool]:
+        """Yield idle maintenance once a waiting merge is seen; busy cycles never yield."""
+        yielded = False
+
+        def stop() -> bool:
+            nonlocal yielded
+            if not idle:
+                return False
+            if not yielded and self.deployment_waiting():
+                yielded = True
+            return yielded
+
+        return stop
 
     def compose(self, program: str, *args: str) -> list[str]:
         from scripts.capture_architecture_v2_baseline import compose_command
@@ -2509,13 +2530,15 @@ class ResticBackups:
         destinations: list[ResticDestination],
         idle: bool,
         publish_copy: Callable[[str, str], None],
+        stop: Callable[[], bool] | None = None,
     ) -> dict[str, str]:
         """Copy verified points to each attached copy destination and verify each copy.
 
-        Idle cycles copy everything pending. Busy cycles copy only the newest pending
-        point, at most hourly, once the oldest has waited ``copy_overdue_hours``: a
-        steady stream of merges must not leave the newest point on one disk for days.
-        A failed attempt is recorded with its cause and retried after a backoff.
+        Idle cycles copy everything pending until a merge is waiting. Busy cycles
+        copy only the newest pending point, at most hourly, once the oldest has
+        waited ``copy_overdue_hours``: a steady stream of merges must not leave the
+        newest point on one disk for days. A failed attempt is recorded with its
+        cause and retried after a backoff.
         """
         catalog = self.catalog()
         now = self.clock()
@@ -2539,13 +2562,17 @@ class ResticBackups:
             batch = self.copy_batch(available, record, idle, now)
             if not batch:
                 continue
+            if stop is not None and stop():
+                break
             publish_copy(name, "RUNNING")
-            done = self.attempt_copy(catalog, target, sources, batch, record, idle)
+            copied = self.attempt_copy(catalog, target, sources, batch, record, idle, stop=stop)
             results[name] = (
-                "FAILED" if not done else "COMPLETED" if len(batch) == len(pending) else "PENDING"
+                "FAILED" if copied is None else "COMPLETED" if copied == len(pending) else "PENDING"
             )
             self.save_catalog(catalog)
             publish_copy(name, results[name])
+            if stop is not None and stop():
+                break
         return results
 
     def attempt_copy(
@@ -2556,7 +2583,8 @@ class ResticBackups:
         batch: list[dict[str, Any]],
         record: dict[str, Any],
         idle: bool,
-    ) -> bool:
+        stop: Callable[[], bool] | None = None,
+    ) -> int | None:
         """Copy and verify one batch; record the cause and the next retry on failure."""
         now = self.clock()
         record["last_attempt_at"] = iso(now)
@@ -2566,7 +2594,7 @@ class ResticBackups:
             # Only locks Restic itself judges stale (no refresh for 30 minutes, or a
             # dead process on this host) are removed; locks of live processes stay.
             self.run(target, "unlock", timeout=300)
-            self.copy_and_verify(catalog, target, sources, batch)
+            copied = self.copy_and_verify(catalog, target, sources, batch, stop=stop)
         except (Block, Retry, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
             failures = int(record.get("failures") or 0) + 1
             record.update(
@@ -2575,11 +2603,11 @@ class ResticBackups:
                 failed_at=iso(now),
                 next_attempt_at=iso(now + timedelta(minutes=copy_retry_delay(failures))),
             )
-            return False
+            return None
         for key in ("failures", "error", "failed_at", "next_attempt_at"):
             record.pop(key, None)
         record["last_success_at"] = iso(self.clock())
-        return True
+        return copied
 
     def copy_batch(
         self,
@@ -2698,7 +2726,8 @@ class ResticBackups:
         target: ResticDestination,
         sources: dict[str, ResticDestination],
         pending: list[dict[str, Any]],
-    ) -> None:
+        stop: Callable[[], bool] | None = None,
+    ) -> int:
         """Copy and verify one point at a time, in the order given.
 
         Each point is marked ``COPIED`` and saved only after its copy passes the
@@ -2706,7 +2735,10 @@ class ResticBackups:
         every point already verified and the next batch carries on from there.
         Restic skips data the destination already holds.
         """
+        copied_count = 0
         for point in pending:
+            if stop is not None and stop():
+                break
             source = sources[point["repository_id"]]
             self.run(
                 target,
@@ -2741,6 +2773,8 @@ class ResticBackups:
                 )
             point.setdefault("copies", {})[target.name] = "COPIED"
             self.save_catalog(catalog)
+            copied_count += 1
+        return copied_count
 
     def scheduled_point(self, now: datetime) -> None:
         points = [
@@ -2779,9 +2813,10 @@ class ResticBackups:
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Take scheduled points, check integrity and sync copies between releases."""
         now = self.clock()
+        stop = self._yield_checker(idle)
         status: dict[str, Any] = {"observed_at": iso(now), "destinations": [], "message": ""}
         status |= self.idle_clean_up(idle)
-        if idle and self.config.backup_destinations:
+        if idle and self.config.backup_destinations and not stop():
             try:
                 self.scheduled_point(now)
             except (Block, Retry) as reason:
@@ -2793,7 +2828,7 @@ class ResticBackups:
             status["destinations"] = self.describe_destinations(destinations, reasons)
             publish(status)
 
-        status["copies"] = self.copy_points(destinations, idle, publish_copy)
+        status["copies"] = self.copy_points(destinations, idle, publish_copy, stop=stop)
         available = {d.name for d in destinations}
         status["copy_status"] = {
             spec["name"]: self.copy_status(
@@ -2802,12 +2837,14 @@ class ResticBackups:
             for spec in self.config.backup_destinations
             if spec.get("copy") is True
         }
-        if idle:
+        if idle and not stop():
             try:
                 self.check_integrity(destinations)
             except Block as reason:
                 status["message"] = str(reason)
             for target in destinations:
+                if stop():
+                    break
                 if target.policy is not None:
                     try:
                         status["retention"] = self.apply_retention(target, set())
@@ -4732,6 +4769,8 @@ class Agent:
 
     def maintain_backups(self, idle: bool) -> None:
         """Scheduled points, integrity checks and copies run only between releases."""
+        if idle and self.git.new_merge_waiting():
+            return
         previous = self.state.get("backups") or {}
 
         def publish(status: dict[str, Any]) -> None:
@@ -4742,7 +4781,11 @@ class Agent:
             with resource_lock(self.config.state_dir, "release-backups") as acquired:
                 status = self.backups.maintain(idle, publish) if acquired else previous
                 maintain_physical = getattr(self.backups, "maintain_physical", None)
-                if acquired and maintain_physical is not None:
+                if (
+                    acquired
+                    and maintain_physical is not None
+                    and not (idle and self.git.new_merge_waiting())
+                ):
                     physical = maintain_physical(idle)
                     if physical is not None:
                         status = status | {"physical": physical}
@@ -6564,14 +6607,17 @@ def build_agent(config: Config) -> Agent:
         config.migration_statement_timeout_seconds,
         config.migration_lock_timeout_seconds,
     )
+    git = Git(mirror, config.remote_url, config.branch)
     return Agent(
         config=config,
         github=GitHubCLI(config.repository, config.required_checks, config.branch),
-        git=Git(mirror, config.remote_url, config.branch),
+        git=git,
         builder=ScriptBuilder(config, mirror),
         database=database,
         services=CommandServices(config.services),
-        backups=ResticBackups(config, environment, database),
+        backups=ResticBackups(
+            config, environment, database, deployment_waiting=git.new_merge_waiting
+        ),
     )
 
 
