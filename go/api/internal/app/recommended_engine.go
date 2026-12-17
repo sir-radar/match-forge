@@ -116,11 +116,13 @@ type RecommendedDayResponse struct {
 }
 
 type matchedOutcomePrice struct {
-	DecimalOdds   float64
-	UpdatedAt     time.Time
-	Stale         bool
-	BookmakerKey  string
-	BookmakerName string
+	DecimalOdds     float64
+	UpdatedAt       time.Time
+	Stale           bool
+	BookmakerKey    string
+	BookmakerName   string
+	ProviderQuoteID string
+	MarketPeriod    string
 }
 
 type rankedCandidate struct {
@@ -544,11 +546,13 @@ func indexEventsMarketPrices(events []*oddsrelay.EventOdds, now time.Time, maxSt
 				existing, exists := out[composite]
 				if !exists || (!stale && existing.Stale) || (stale == existing.Stale && oc.Price > existing.DecimalOdds) {
 					out[composite] = matchedOutcomePrice{
-						DecimalOdds:   oc.Price,
-						UpdatedAt:     updatedAt.UTC(),
-						Stale:         stale,
-						BookmakerKey:  bkKey,
-						BookmakerName: bkName,
+						DecimalOdds:     oc.Price,
+						UpdatedAt:       updatedAt.UTC(),
+						Stale:           stale,
+						BookmakerKey:    bkKey,
+						BookmakerName:   bkName,
+						ProviderQuoteID: oc.QuoteID,
+						MarketPeriod:    oc.Period,
 					}
 				}
 			}

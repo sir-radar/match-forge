@@ -41,6 +41,10 @@ type RecommendationOddsQuote struct {
 	CapturedAt       time.Time  `json:"captured_at"`
 	CaptureBucketUTC time.Time  `json:"capture_bucket_utc"`
 	ErrorCode        *string    `json:"error_code,omitempty"`
+	ProviderEventID  *string    `json:"provider_event_id,omitempty"`
+	ProviderQuoteID  *string    `json:"provider_quote_id,omitempty"`
+	MarketPeriod     *string    `json:"market_period,omitempty"`
+	QuoteClosedAt    *time.Time `json:"quote_closed_at,omitempty"`
 }
 
 // OddsQuoteCaptureWriterStats exposes observability counters for async quote capture.
@@ -292,7 +296,7 @@ func appendFixtureOddsQuotes(
 	if providerUnavailable || fixtureErrCode != nil || len(matchedEvents) == 0 {
 		for _, entry := range uniqueEntries {
 			dst = append(dst, buildSingleOddsQuote(
-				item.Fixture.ID, matchdayDate, providerName, defaultBookKey, defaultBookName,
+				item.Fixture.ID, matchdayDate, providerName, defaultBookKey, defaultBookName, "",
 				entry, nil, providerUnavailable, providerErrCode, fixtureErrCode, capturedUTC, bucketUTC,
 			))
 		}
@@ -311,7 +315,7 @@ func appendFixtureOddsQuotes(
 		priceIndex := indexEventMarketPrices(*ev, capturedUTC, maxStaleness)
 		for _, entry := range uniqueEntries {
 			dst = append(dst, buildSingleOddsQuote(
-				item.Fixture.ID, matchdayDate, providerName, bkKey, bkName,
+				item.Fixture.ID, matchdayDate, providerName, bkKey, bkName, ev.EventID,
 				entry, priceIndex, false, nil, nil, capturedUTC, bucketUTC,
 			))
 		}
@@ -320,7 +324,7 @@ func appendFixtureOddsQuotes(
 }
 
 func buildSingleOddsQuote(
-	fixtureID, matchdayDate, providerName, bookmakerKey, bookmakerName string,
+	fixtureID, matchdayDate, providerName, bookmakerKey, bookmakerName, providerEventID string,
 	entry QualifyingMarketEntry,
 	priceIndex map[string]matchedOutcomePrice,
 	providerUnavailable bool,
@@ -337,6 +341,10 @@ func buildSingleOddsQuote(
 		SelectionKey:     entry.SelectionKey,
 		CapturedAt:       capturedUTC,
 		CaptureBucketUTC: bucketUTC,
+	}
+	if strings.TrimSpace(providerEventID) != "" {
+		evID := strings.TrimSpace(providerEventID)
+		q.ProviderEventID = &evID
 	}
 	if !isOddsRelaySupportedMarketID(entry.MarketID) {
 		q.QuoteStatus = quoteStatusUnsupported
@@ -357,6 +365,14 @@ func buildSingleOddsQuote(
 	if !found {
 		q.QuoteStatus = quoteStatusMissing
 		return q
+	}
+	if price.ProviderQuoteID != "" {
+		qid := price.ProviderQuoteID
+		q.ProviderQuoteID = &qid
+	}
+	if price.MarketPeriod != "" {
+		mp := price.MarketPeriod
+		q.MarketPeriod = &mp
 	}
 	if price.Stale {
 		q.QuoteStatus = quoteStatusStale
@@ -406,11 +422,13 @@ func (store *PostgresProductStore) RecordRecommendationOddsQuotes(
 		INSERT INTO football.recommendation_odds_quotes (
 			fixture_id, matchday_date, provider, bookmaker_key, bookmaker_name,
 			market_id, selection_key, quote_status, decimal_odds,
-			quote_observed_at, captured_at, capture_bucket_utc, error_code
+			quote_observed_at, captured_at, capture_bucket_utc, error_code,
+			provider_event_id, provider_quote_id, market_period, quote_closed_at
 		) VALUES (
 			$1::uuid, $2::date, $3, $4, $5,
 			$6, $7, $8, $9,
-			$10, $11, $12, $13
+			$10, $11, $12, $13,
+			$14, $15, $16, $17
 		)
 		ON CONFLICT (
 			fixture_id, provider, bookmaker_key,
@@ -422,6 +440,7 @@ func (store *PostgresProductStore) RecordRecommendationOddsQuotes(
 			q.FixtureID, q.MatchdayDate, q.Provider, q.BookmakerKey, q.BookmakerName,
 			q.MarketID, q.SelectionKey, q.QuoteStatus, q.DecimalOdds,
 			q.QuoteObservedAt, q.CapturedAt, q.CaptureBucketUTC, q.ErrorCode,
+			q.ProviderEventID, q.ProviderQuoteID, q.MarketPeriod, q.QuoteClosedAt,
 		)
 		if execErr != nil {
 			return inserted, productQueryError(execErr)
@@ -475,4 +494,143 @@ func (store *PostgresProductStore) ListUncapturedPreKickoffFixtures(
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// RecordOddsProviderUsage appends one durable request-unit usage entry for monthly budget tracking.
+func (store *PostgresProductStore) RecordOddsProviderUsage(
+	ctx context.Context,
+	provider string,
+	monthStartUTC time.Time,
+	scope string,
+	requestUnits, httpRequests int,
+	status string,
+) error {
+	monthDate := time.Date(monthStartUTC.UTC().Year(), monthStartUTC.UTC().Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	_, err := store.pool.Exec(ctx, `
+		INSERT INTO football.odds_provider_request_usage (
+			provider, usage_month, scope, request_units, http_requests, status
+		) VALUES ($1, $2::date, $3, $4, $5, $6)
+	`, provider, monthDate, scope, requestUnits, httpRequests, status)
+	if err != nil {
+		return productQueryError(err)
+	}
+	return nil
+}
+
+// MonthlyOddsProviderUnitsUsed returns total request units recorded for provider in the UTC month of monthStartUTC.
+func (store *PostgresProductStore) MonthlyOddsProviderUnitsUsed(
+	ctx context.Context,
+	provider string,
+	monthStartUTC time.Time,
+) (int, error) {
+	monthDate := time.Date(monthStartUTC.UTC().Year(), monthStartUTC.UTC().Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	var total int
+	err := store.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(request_units), 0)::int
+		FROM football.odds_provider_request_usage
+		WHERE provider = $1
+		  AND usage_month = $2::date
+	`, provider, monthDate).Scan(&total)
+	if err != nil {
+		return 0, productQueryError(err)
+	}
+	return total, nil
+}
+
+// TargetPreKickoffFixture is a canonical upcoming fixture with approved team aliases.
+type TargetPreKickoffFixture struct {
+	FixtureID       string
+	MatchdayDate    string
+	CompetitionID   string
+	CompetitionName string
+	CountryName     string
+	KickoffAtUTC    time.Time
+	HomeTeamID      string
+	HomeTeamName    string
+	HomeAliases     []string
+	AwayTeamID      string
+	AwayTeamName    string
+	AwayAliases     []string
+}
+
+// ListUpcomingPreKickoffTargetFixtures returns verified upcoming fixtures and their canonical/product aliases.
+func (store *PostgresProductStore) ListUpcomingPreKickoffTargetFixtures(
+	ctx context.Context,
+	startUTC, endUTC time.Time,
+	limit int,
+) ([]TargetPreKickoffFixture, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := store.pool.Query(ctx, `
+		SELECT
+			pf.fixture_id::text,
+			(pf.kickoff_at AT TIME ZONE 'Africa/Lagos')::date::text AS matchday_date,
+			pf.competition_id::text,
+			COALESCE(pc.name, '') AS competition_name,
+			COALESCE(pc.geographic_scope, pc.country, '') AS country_name,
+			pf.kickoff_at,
+			ht.team_id::text,
+			ht.name,
+			at.team_id::text,
+			at.name
+		FROM football.product_fixtures pf
+		LEFT JOIN football.product_competitions pc
+		  ON pc.competition_id = pf.competition_id
+		JOIN football.product_teams ht
+		  ON ht.team_id = pf.home_team_id
+		JOIN football.product_teams at
+		  ON at.team_id = pf.away_team_id
+		WHERE pf.identity_status = 'VERIFIED'
+		  AND pf.status NOT IN ('FINISHED', 'POSTPONED', 'CANCELLED', 'ABANDONED', 'AWARDED')
+		  AND pf.kickoff_at >= $1
+		  AND pf.kickoff_at <= $2
+		ORDER BY pf.kickoff_at ASC, pf.fixture_id ASC
+		LIMIT $3
+	`, startUTC.UTC(), endUTC.UTC(), limit)
+	if err != nil {
+		return nil, productQueryError(err)
+	}
+	defer rows.Close()
+
+	var targets []TargetPreKickoffFixture
+	teamIDSet := make(map[string]struct{})
+	for rows.Next() {
+		var tf TargetPreKickoffFixture
+		if err := rows.Scan(
+			&tf.FixtureID, &tf.MatchdayDate, &tf.CompetitionID, &tf.CompetitionName, &tf.CountryName,
+			&tf.KickoffAtUTC, &tf.HomeTeamID, &tf.HomeTeamName, &tf.AwayTeamID, &tf.AwayTeamName,
+		); err != nil {
+			return nil, err
+		}
+		tf.KickoffAtUTC = tf.KickoffAtUTC.UTC()
+		tf.HomeAliases = []string{tf.HomeTeamName}
+		tf.AwayAliases = []string{tf.AwayTeamName}
+		targets = append(targets, tf)
+		if tf.HomeTeamID != "" {
+			teamIDSet[tf.HomeTeamID] = struct{}{}
+		}
+		if tf.AwayTeamID != "" {
+			teamIDSet[tf.AwayTeamID] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		return targets, nil
+	}
+
+	teamIDs := make([]string, 0, len(teamIDSet))
+	for id := range teamIDSet {
+		teamIDs = append(teamIDs, id)
+	}
+	aliasesByTeam, err := store.loadCanonicalTeamAliases(ctx, teamIDs)
+	if err == nil {
+		for i := range targets {
+			targets[i].HomeAliases = append(targets[i].HomeAliases, aliasesByTeam[targets[i].HomeTeamID]...)
+			targets[i].AwayAliases = append(targets[i].AwayAliases, aliasesByTeam[targets[i].AwayTeamID]...)
+		}
+	}
+	return targets, nil
 }

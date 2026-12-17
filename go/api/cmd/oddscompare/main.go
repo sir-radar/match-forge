@@ -97,13 +97,32 @@ func main() {
 
 	if *persist && feedsEnabled && feedsErr == nil && len(feedsCol.Snapshot.Events) > 0 {
 		store := app.NewPostgresProductStore(pool)
-		dayInput := buildDayInputForCapture(targets, now)
-		quotes := app.BuildRecommendationOddsQuotes(dayInput, feedsCol.Snapshot, feedsErr, now, 6*time.Hour)
+		appTargets := make([]app.TargetPreKickoffFixture, 0, len(targets))
+		for _, t := range targets {
+			appTargets = append(appTargets, app.TargetPreKickoffFixture{
+				FixtureID:       t.FixtureID,
+				MatchdayDate:    t.MatchdayDate,
+				CompetitionID:   t.CompetitionID,
+				CompetitionName: t.CompetitionName,
+				CountryName:     t.CountryName,
+				KickoffAtUTC:    t.KickoffAtUTC,
+				HomeTeamID:      t.HomeTeamID,
+				HomeTeamName:    t.HomeTeamName,
+				HomeAliases:     t.HomeAliases,
+				AwayTeamID:      t.AwayTeamID,
+				AwayTeamName:    t.AwayTeamName,
+				AwayAliases:     t.AwayAliases,
+			})
+		}
+		quotes := app.BuildOddFeedsQuotesFromCollection(appTargets, feedsCol, now, 6*time.Hour)
 		inserted, perr := store.RecordRecommendationOddsQuotes(ctx, quotes)
 		if perr != nil {
 			log.Printf("warning: failed to persist OddFeeds quotes: %v", perr)
 		} else {
-			fmt.Printf("Persisted %d OddFeeds quotes to football.recommendation_odds_quotes\n", inserted)
+			fmt.Printf("Persisted %d/%d OddFeeds quotes to football.recommendation_odds_quotes\n", inserted, len(quotes))
+		}
+		if uerr := store.RecordOddsProviderUsage(ctx, oddfeeds.ProviderName, now, "oddscompare", feedsCol.UnitsUsed, feedsCol.RequestsSent, "OK"); uerr != nil {
+			log.Printf("warning: failed to record OddFeeds usage: %v", uerr)
 		}
 	}
 
@@ -264,40 +283,6 @@ func uniqueCountries(targets []oddscompare.TargetFixture) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func buildDayInputForCapture(targets []oddscompare.TargetFixture, now time.Time) app.RecommendedDayInput {
-	fixtures := make([]app.RecommendedFixtureInput, 0, len(targets))
-	entries := []app.QualifyingMarketEntry{
-		{MarketID: "TEAM_GOALS", SelectionKey: "HOME_UNDER_3_5"},
-		{MarketID: "TEAM_GOALS", SelectionKey: "HOME_UNDER_4_5"},
-		{MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_3_5"},
-		{MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_4_5"},
-		{MarketID: "TEAM_GOALS", SelectionKey: "HOME_OVER_3_5"},
-		{MarketID: "TEAM_GOALS", SelectionKey: "AWAY_OVER_3_5"},
-		{MarketID: "RESULT_1X2", SelectionKey: "HOME"},
-		{MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER"},
-	}
-	for _, t := range targets {
-		fixtures = append(fixtures, app.RecommendedFixtureInput{
-			Competition: app.Competition{ID: t.CompetitionID, Name: t.CompetitionName, Country: t.CountryName},
-			Fixture: app.Fixture{
-				ID:        t.FixtureID,
-				KickoffAt: t.KickoffAtUTC,
-				Status:    "SCHEDULED",
-				Home:      app.Team{ID: t.HomeTeamID, Name: t.HomeTeamName},
-				Away:      app.Team{ID: t.AwayTeamID, Name: t.AwayTeamName},
-			},
-			HomeAliases: t.HomeAliases,
-			AwayAliases: t.AwayAliases,
-			Markets:     entries,
-		})
-	}
-	return app.RecommendedDayInput{
-		Date:     now.UTC().Format("2006-01-02"),
-		Timezone: "UTC",
-		Fixtures: fixtures,
-	}
 }
 
 func positiveEnvInt(name string, fallback int) int {

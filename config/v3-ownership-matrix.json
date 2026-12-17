@@ -688,6 +688,11 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "odds_provider_request_usage": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
     "official_result_applications": {
       "domain": "results",
       "kind": "accepted_fact",

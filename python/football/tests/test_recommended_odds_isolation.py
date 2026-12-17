@@ -10,10 +10,14 @@ FORBIDDEN_IMPORTS = frozenset({"oddsrelay", "odds_relay"})
 FORBIDDEN_TOKENS = ("ODDS_RELAY_API_KEY", "oddsrelay", "odds_relay", "sportybet_ng")
 ODDFEEDS_FORBIDDEN_IMPORTS = frozenset({"oddfeeds", "odd_feeds"})
 ODDFEEDS_FORBIDDEN_TOKENS = ("ODD_FEEDS_API_KEY", "oddfeeds", "odd_feeds")
-# market_catalogue.py and market_coverage.py only list bookmaker aliases in static metadata.
+# market_catalogue.py and market_coverage.py only list bookmaker aliases in static metadata;
+# recommendation_evaluation.py and recommendation_team_goals.py only read the boolean
+# eligibility key on offline evaluation candidates (never importing or querying OddsRelay).
 EXEMPT_RELATIVE_PATHS = frozenset(
     {
         "forecasting/market_catalogue.py",
+        "forecasting/recommendation_evaluation.py",
+        "forecasting/recommendation_team_goals.py",
         "product/market_coverage.py",
     }
 )

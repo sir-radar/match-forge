@@ -114,9 +114,11 @@ type Config struct {
 	OddFeedsEnabled         bool
 	OddFeedsAPIKey          string
 	OddFeedsBaseURL         string
-	OddFeedsMaxRequestUnits int
-	OddFeedsRateLimitPerMin int
-	OddFeedsBookmakerIDs    []int
+	OddFeedsMaxRequestUnits     int
+	OddFeedsRateLimitPerMin     int
+	OddFeedsMonthlyBudgetUnits  int
+	OddFeedsCollectionInterval  time.Duration
+	OddFeedsBookmakerIDs        []int
 }
 
 // requiredEnvs reads each variable in order and reports the first one missing.
@@ -222,6 +224,8 @@ func ConfigFromEnv(version string) (Config, error) {
 		OddFeedsBaseURL:            strings.TrimSpace(os.Getenv("ODDFEEDS_BASE_URL")),
 		OddFeedsMaxRequestUnits:    positiveIntFromEnv("ODDFEEDS_MAX_REQUEST_UNITS", 20),
 		OddFeedsRateLimitPerMin:    positiveIntFromEnv("ODDFEEDS_RATE_LIMIT_PER_MIN", 8),
+		OddFeedsMonthlyBudgetUnits: positiveIntFromEnv("ODDFEEDS_MONTHLY_BUDGET_UNITS", 900),
+		OddFeedsCollectionInterval: nonNegativeDurationFromEnv("ODDFEEDS_COLLECTION_INTERVAL", 0),
 		OddFeedsBookmakerIDs:       intListFromEnv("ODDFEEDS_BOOKMAKER_IDS"),
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
@@ -287,6 +291,18 @@ func positiveIntFromEnv(name string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func nonNegativeDurationFromEnv(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" || raw == "0" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return fallback
+	}
+	return d
 }
 
 func intListFromEnv(name string) []int {

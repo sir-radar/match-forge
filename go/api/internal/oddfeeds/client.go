@@ -728,10 +728,12 @@ func buildDaySnapshot(
 			pt = &v
 		}
 		outcome := oddsrelay.OutcomeOdds{
-			Name:  q.SelectionKey,
-			Price: q.DecimalOdds,
-			Side:  q.Side,
-			Point: pt,
+			Name:    q.SelectionKey,
+			Price:   q.DecimalOdds,
+			Side:    q.Side,
+			Point:   pt,
+			QuoteID: strconv.FormatInt(q.QuoteID, 10),
+			Period:  "FULL_TIME",
 		}
 		switch q.MarketKey {
 		case "double_chance":

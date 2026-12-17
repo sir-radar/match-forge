@@ -137,3 +137,28 @@ func TestBuildReportMatchingAndDistributions(t *testing.T) {
 		t.Fatalf("missing expected distribution rows: sporty=%v 1xbet=%v", foundSportyOverround, found1xBetNoOverround)
 	}
 }
+
+func TestIdentityPreservesSquadCategories(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	kickoff := now.Add(2 * time.Hour)
+
+	targets := []TargetFixture{
+		{FixtureID: "fix-senior", KickoffAtUTC: kickoff, HomeTeamName: "Arsenal", AwayTeamName: "Chelsea"},
+		{FixtureID: "fix-bteam", KickoffAtUTC: kickoff, HomeTeamName: "Barcelona", AwayTeamName: "Real Madrid"},
+	}
+	feedsCol := oddfeeds.DayCollection{
+		Snapshot: oddsrelay.DayOddsSnapshot{
+			Provider: "oddfeeds",
+			Events: []oddsrelay.EventOdds{
+				{EventID: "u21", HomeTeam: "Arsenal U21", AwayTeam: "Chelsea U21", CommenceTime: kickoff, BookmakerKey: "oddfeeds_7_1xbet", BookmakerName: "1xBet"},
+				{EventID: "bteam", HomeTeam: "Barcelona B", AwayTeam: "Real Madrid B", CommenceTime: kickoff, BookmakerKey: "oddfeeds_7_1xbet", BookmakerName: "1xBet"},
+				{EventID: "women", HomeTeam: "Arsenal Women", AwayTeam: "Chelsea Women", CommenceTime: kickoff, BookmakerKey: "oddfeeds_7_1xbet", BookmakerName: "1xBet"},
+			},
+		},
+	}
+
+	report := BuildReport(targets, now, now.Add(24*time.Hour), now, oddsrelay.DayOddsSnapshot{}, nil, feedsCol, nil)
+	if report.Coverage.OddFeedsFound != 0 {
+		t.Fatalf("expected 0 matches when only U21/B/Women events exist, got %d", report.Coverage.OddFeedsFound)
+	}
+}

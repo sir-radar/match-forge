@@ -335,6 +335,9 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	if application.config.SoccerVitalLiveEnabled {
 		go application.runSoccerVitalPostMatchSchedule(ctx)
 	}
+	if application.config.OddFeedsEnabled && application.config.OddFeedsCollectionInterval > 0 {
+		go application.runOddFeedsCollectionSchedule(ctx)
+	}
 }
 
 func (application *App) serve(ctx context.Context, server *http.Server, listener net.Listener) error {
