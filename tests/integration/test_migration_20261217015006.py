@@ -11,8 +11,8 @@ from psycopg.errors import CheckViolation
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261216222500"
-VERSION = "20261217000827"
+PREVIOUS = "20261217011331"
+VERSION = "20261217015006"
 
 
 def test_soccerway_standings_lane_migration() -> None:
