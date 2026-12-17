@@ -159,14 +159,14 @@ func TestTeamGoalsShadowAppendImmutabilityAndInterruptedWriteRecovery(t *testing
 
 	// Simulate an interrupted write with one valid line followed by a truncated trailing line.
 	initial := TeamGoalsShadowObservation{
-		FixtureID:  "fx-1",
-		TeamSide:   "HOME",
-		DecisionAt: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
-		Under35Prob: shadowFloatPtr(0.95),
-		Under35Odds: shadowFloatPtr(1.16),
+		FixtureID:         "fx-1",
+		TeamSide:          "HOME",
+		DecisionAt:        time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC),
+		Under35Prob:       shadowFloatPtr(0.95),
+		Under35Odds:       shadowFloatPtr(1.16),
 		StrategyDecisions: map[string]string{"B_STRICT_U35": "UNDER_3_5"},
-		Under35Outcome: HighProbOutcomePending,
-		Under45Outcome: HighProbOutcomePending,
+		Under35Outcome:    HighProbOutcomePending,
+		Under45Outcome:    HighProbOutcomePending,
 	}
 	raw, _ := json.Marshal(initial)
 	corruptedFile := string(raw) + "\n{\"fixture_id\":\"fx-partial\",\"team_side\":\"AW"
@@ -178,13 +178,13 @@ func TestTeamGoalsShadowAppendImmutabilityAndInterruptedWriteRecovery(t *testing
 	updatedHome := initial
 	updatedHome.Under35Odds = shadowFloatPtr(1.25)
 	newAway := TeamGoalsShadowObservation{
-		FixtureID:  "fx-1",
-		TeamSide:   "AWAY",
-		DecisionAt: time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC),
-		Under35Prob: shadowFloatPtr(0.97),
+		FixtureID:         "fx-1",
+		TeamSide:          "AWAY",
+		DecisionAt:        time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC),
+		Under35Prob:       shadowFloatPtr(0.97),
 		StrategyDecisions: map[string]string{"B_STRICT_U35": "UNDER_3_5"},
-		Under35Outcome: HighProbOutcomePending,
-		Under45Outcome: HighProbOutcomePending,
+		Under35Outcome:    HighProbOutcomePending,
+		Under45Outcome:    HighProbOutcomePending,
 	}
 
 	added, err := AppendTeamGoalsShadowObservations(path, []TeamGoalsShadowObservation{updatedHome, newAway})
