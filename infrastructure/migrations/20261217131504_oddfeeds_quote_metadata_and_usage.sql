@@ -7,7 +7,7 @@ ALTER TABLE football.recommendation_odds_quotes
     ADD COLUMN IF NOT EXISTS market_period text,
     ADD COLUMN IF NOT EXISTS quote_closed_at timestamptz;
 
-CREATE TABLE football.odds_provider_request_usage (
+CREATE TABLE IF NOT EXISTS football.odds_provider_request_usage (
     usage_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     provider text NOT NULL,
     usage_month date NOT NULL,
@@ -18,7 +18,7 @@ CREATE TABLE football.odds_provider_request_usage (
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
-CREATE INDEX odds_provider_request_usage_month_idx
+CREATE INDEX IF NOT EXISTS odds_provider_request_usage_month_idx
     ON football.odds_provider_request_usage (provider, usage_month, recorded_at);
 
 -- +goose Down
