@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import date
 
@@ -34,7 +35,7 @@ def test_external_prediction_day_dismissals_migration() -> None:
                     'RESULT_1X2', 'HOME_WIN', 'UNMATCHED', '{}'::jsonb
                 )
                 """,
-                (pred_id, f"rev-{pred_id}", source_code),
+                (pred_id, hashlib.sha256(pred_id.encode()).hexdigest(), source_code),
             )
 
         _migrate(url, "up-to", VERSION)

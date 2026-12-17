@@ -1530,7 +1530,17 @@ def test_supplied_european_vietnam_and_indonesia_aliases_resolve_correctly() -> 
     uecl_id = uuid5(NAMESPACE_URL, "comp:uecl")
     vleague_id = uuid5(NAMESPACE_URL, "comp:vleague")
     liga1_id = uuid5(NAMESPACE_URL, "comp:liga1")
-    countries = COUNTRIES | {"lithuania", "georgia", "finland", "vietnam", "indonesia", "andorra", "denmark", "germany", "czech-republic"}
+    countries = COUNTRIES | {
+        "lithuania",
+        "georgia",
+        "finland",
+        "vietnam",
+        "indonesia",
+        "andorra",
+        "denmark",
+        "germany",
+        "czech-republic",
+    }
 
     def team_uuid(name: str) -> UUID:
         return uuid5(NAMESPACE_URL, f"team:{name}")

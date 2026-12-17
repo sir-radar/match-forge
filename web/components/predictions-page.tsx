@@ -4,7 +4,7 @@ import { ExternalSettlementControl } from "@/components/settlement-panel";
 import { formatMinProbability, ModelAgreementFilter } from "@/components/model-agreement-filter";
 import { SettlementBadge } from "@/components/settlement-badge";
 import Link from "next/link";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
@@ -92,10 +92,13 @@ type DismissedPrediction = {
 };
 
 type DayRemovalBanner = {
+  day: string;
   kind: "ok" | "error";
   text: string;
   undo?: { predictionId: string; label: string };
 };
+
+const EMPTY_HIDDEN_IDS: ReadonlySet<string> = new Set();
 
 export function PredictionsPage({
   initialDate,
@@ -130,8 +133,13 @@ export function PredictionsPage({
   // The whole selected scope, read in bounded chunks from its dedicated endpoint.
   const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery, endpoint);
   const { refresh: refreshPredictions } = predictions;
-  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [removalBanner, setRemovalBanner] = useState<DayRemovalBanner | null>(null);
+  const [hiddenState, setHiddenState] = useState<{ day: string; ids: ReadonlySet<string> }>({
+    day: initialDate,
+    ids: EMPTY_HIDDEN_IDS,
+  });
+  const hiddenIds = hiddenState.day === day ? hiddenState.ids : EMPTY_HIDDEN_IDS;
+  const [removalBannerState, setRemovalBannerState] = useState<DayRemovalBanner | null>(null);
+  const removalBanner = removalBannerState?.day === day ? removalBannerState : null;
   const [dismissedOpen, setDismissedOpen] = useState(false);
   const [dismissedItems, setDismissedItems] = useState<DismissedPrediction[]>([]);
   const [dismissedLoading, setDismissedLoading] = useState(false);
@@ -159,14 +167,6 @@ export function PredictionsPage({
     }
   }, []);
 
-  useEffect(() => {
-    setHiddenIds(new Set());
-    setRemovalBanner(null);
-    if (dismissedOpen) {
-      void loadDismissed(day, filters.source);
-    }
-  }, [day, filters.source, dismissedOpen, loadDismissed]);
-
   const refresh = useCallback(() => {
     refreshPredictions();
   }, [refreshPredictions]);
@@ -181,11 +181,15 @@ export function PredictionsPage({
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { error?: string };
-        setRemovalBanner({ kind: "error", text: body.error ?? `Could not remove ${label} from ${day}` });
+        setRemovalBannerState({ day, kind: "error", text: body.error ?? `Could not remove ${label} from ${day}` });
         return false;
       }
-      setHiddenIds((current) => new Set([...current, item.id]));
-      setRemovalBanner({
+      setHiddenState((current) => {
+        const base = current.day === day ? current.ids : EMPTY_HIDDEN_IDS;
+        return { day, ids: new Set([...base, item.id]) };
+      });
+      setRemovalBannerState({
+        day,
         kind: "ok",
         text: `Removed ${label} from ${day}. Canonical fixtures and historical records were kept.`,
         undo: { predictionId: item.id, label },
@@ -194,7 +198,7 @@ export function PredictionsPage({
       if (dismissedOpen) void loadDismissed(day, filters.source);
       return true;
     } catch {
-      setRemovalBanner({ kind: "error", text: `Could not remove ${label} from ${day}` });
+      setRemovalBannerState({ day, kind: "error", text: `Could not remove ${label} from ${day}` });
       return false;
     }
   }, [day, dismissedOpen, filters.source, loadDismissed, refresh]);
@@ -209,20 +213,20 @@ export function PredictionsPage({
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { error?: string };
-        setRemovalBanner({ kind: "error", text: body.error ?? `Could not restore ${label} to ${day}` });
+        setRemovalBannerState({ day, kind: "error", text: body.error ?? `Could not restore ${label} to ${day}` });
         return;
       }
-      setHiddenIds((current) => {
-        if (!current.has(predictionId)) return current;
-        const next = new Set(current);
+      setHiddenState((current) => {
+        if (current.day !== day || !current.ids.has(predictionId)) return current;
+        const next = new Set(current.ids);
         next.delete(predictionId);
-        return next;
+        return { day, ids: next };
       });
       setDismissedItems((current) => current.filter((entry) => entry.prediction_id !== predictionId));
-      setRemovalBanner({ kind: "ok", text: `Restored ${label} to ${day}.` });
+      setRemovalBannerState({ day, kind: "ok", text: `Restored ${label} to ${day}.` });
       refresh();
     } catch {
-      setRemovalBanner({ kind: "error", text: `Could not restore ${label} to ${day}` });
+      setRemovalBannerState({ day, kind: "error", text: `Could not restore ${label} to ${day}` });
     } finally {
       setRestoringId(null);
     }
@@ -240,14 +244,23 @@ export function PredictionsPage({
   const reviewed = sourceItems.length;
   const tracked = sourceItems.reduce((sum, item) => sum + item.tracked_selections, 0);
 
+  const handleDayChange = (nextDay: string) => {
+    setDay(nextDay);
+    if (dismissedOpen) void loadDismissed(nextDay, filters.source);
+  };
   const updateFilter = (key: keyof FacetFilters, value: string) => {
     if (key === "source" && lockedSource) return;
     if (key === "rivalry") setRivalry(parseRivalryFilter(value));
-    else setFilters((current) => ({ ...current, [key]: value }));
+    else {
+      setFilters((current) => ({ ...current, [key]: value }));
+      if (key === "source" && dismissedOpen) void loadDismissed(day, value);
+    }
   };
   const resetFilters = () => {
-    setFilters({ ...EMPTY_FILTERS, source: lockedSource ?? "" });
+    const nextSource = lockedSource ?? "";
+    setFilters({ ...EMPTY_FILTERS, source: nextSource });
     setRivalry("");
+    if (dismissedOpen) void loadDismissed(day, nextSource);
   };
 
   return (
@@ -275,7 +288,7 @@ export function PredictionsPage({
           count={totalSelections}
           refreshing={predictions.refreshing}
           status={requestState(predictions)}
-          onDayChange={setDay}
+          onDayChange={handleDayChange}
           onFilterChange={updateFilter}
           onReset={resetFilters}
           onRefresh={refresh}
@@ -307,7 +320,7 @@ export function PredictionsPage({
               <button
                 type="button"
                 aria-label="Dismiss notification"
-                onClick={() => setRemovalBanner(null)}
+                onClick={() => setRemovalBannerState(null)}
                 className="text-mf-muted hover:text-mf-ink"
               >
                 ×

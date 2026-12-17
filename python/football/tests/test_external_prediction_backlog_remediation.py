@@ -151,7 +151,7 @@ def test_reconcile_wrong_dates_never_moves_same_day_match_onto_adjacent_day(
 
     # Prediction is already on 2026-12-16, matching Lyon W vs Häcken W at 20:00 UTC on 2026-12-16.
     # Suppose another fixture in the catalogue happens to be on 2026-12-17, so candidate_dates
-    # includes 2026-12-17. Probing 2026-12-17 must NOT move the 2026-12-16 prediction onto 2026-12-17.
+    # includes 2026-12-17. Probing 2026-12-17 must NOT move 2026-12-16 onto 2026-12-17.
     cursor.execute.return_value.fetchall.return_value = [
         {
             "prediction_id": pred_id,
