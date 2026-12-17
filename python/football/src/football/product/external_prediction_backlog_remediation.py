@@ -97,6 +97,7 @@ def run_remediation(
     connection: Connection[Any],
     *,
     dry_run: bool = False,
+    allow_delete: bool = False,
     time_budget_seconds: float = 240.0,
     progress: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -119,8 +120,9 @@ def run_remediation(
             "stage4_done",
             lambda: _rematch_open_predictions(connection, state, started, time_budget_seconds),
         ),
-        ("stage5_done", lambda: _delete_irreconcilable_predictions(connection, state)),
     )
+    if allow_delete:
+        stages = (*stages, ("stage5_done", lambda: _delete_irreconcilable_predictions(connection, state)))
     for flag, fn in stages:
         if not state.get(flag):
             fn()

@@ -222,3 +222,30 @@ def test_repair_corrupted_date_corrections_restores_kickoff_utc_date() -> None:
     insert_call = cursor.execute.call_args_list[1]
     assert insert_call[0][1][0] == pred_id
     assert insert_call[0][1][1] == date(2026, 12, 16)
+
+
+def test_run_remediation_skips_stage5_deletion_by_default(monkeypatch: Any) -> None:
+    conn = MagicMock()
+    baseline = {
+        "total_predictions": 50,
+        "unmatched_total": 5,
+        "unmatched_by_reason": {"NO_CORRESPONDING_FIXTURE": 5},
+        "unmatched_by_source": {"r2bet": 5},
+        "date_mismatched_associated": 0,
+    }
+    monkeypatch.setattr(rem, "dry_run_report", lambda _c: baseline)
+    monkeypatch.setattr(rem, "_run_stage1", lambda _c, _s: None)
+    monkeypatch.setattr(rem, "_resolve_duplicate_clusters", lambda _c, _s, _t, _b: None)
+    monkeypatch.setattr(rem, "_run_stage3", lambda _c, _s, _t, _b: None)
+    monkeypatch.setattr(rem, "_rematch_open_predictions", lambda _c, _s, _t, _b: None)
+    deleted_called = False
+
+    def _forbid_delete(_c: Any, _s: Any) -> None:
+        nonlocal deleted_called
+        deleted_called = True
+
+    monkeypatch.setattr(rem, "_delete_irreconcilable_predictions", _forbid_delete)
+    state = rem.run_remediation(conn, dry_run=False)
+    assert state["completed"] is True
+    assert state["deleted"] == 0
+    assert not deleted_called
