@@ -2749,3 +2749,59 @@ def test_execute_records_new_failure_if_handler_blocks_again(
     assert final["reason"] == "New failure on new sha"
     assert final["failure"]["sha"] == new_sha
     assert final["failure"]["error"] == "New failure on new sha"
+
+
+@pytest.mark.parametrize(
+    ("method_name", "module_path", "handler_id"),
+    [
+        (
+            "remediate_external_predictions_backlog",
+            "football.product.external_prediction_backlog_remediation",
+            operations.REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER,
+        ),
+        (
+            "remediate_resolution_backlog",
+            "football.product.resolution_backlog_remediation",
+            operations.REMEDIATE_RESOLUTION_BACKLOG_HANDLER,
+        ),
+    ],
+)
+def test_backlog_remediation_handlers_yield_on_cutover_and_admin_pause(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method_name: str,
+    module_path: str,
+    handler_id: str,
+) -> None:
+    import importlib
+
+    module = importlib.import_module(module_path)
+    op = ledger_operation(id="backlog-op", handler=handler_id)
+    worker = stub_worker(tmp_path, serving_state(op, releases=[]))
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeConnection())
+    monkeypatch.setattr(module, "dry_run_report", lambda _db: {"dry_run": True})
+
+    captured: dict[str, Any] = {}
+
+    def fake_run_remediation(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured["time_budget_seconds"] = kwargs["time_budget_seconds"]
+        captured["stop_cutover"] = kwargs["stop"]()
+        monkeypatch.setattr(worker, "cutover_waiting", lambda: False)
+        pause_dir = worker.directory / operations.PAUSE_DIRECTORY
+        pause_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(pause_dir / "backlog-op.json", {"operation_id": "backlog-op"})
+        captured["stop_pause"] = kwargs["stop"]()
+        return {"completed": False, "rematched": 3}
+
+    monkeypatch.setattr(module, "run_remediation", fake_run_remediation)
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: True)
+
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    result = getattr(worker, method_name)(op, progress, {"sha": "a" * 40})
+    assert result is False
+    assert captured["time_budget_seconds"] <= 300.0
+    assert captured["stop_cutover"] is True
+    assert captured["stop_pause"] is True
+    assert progress["remediation_state"] == {"completed": False, "rematched": 3}
+    saved = operations.read_status(worker.directory, "backlog-op")
+    assert saved["remediation_state"] == {"completed": False, "rematched": 3}

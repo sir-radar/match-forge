@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time as clock
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -208,9 +209,17 @@ def _cleanup_synthetic_providers(connection: Connection[Any]) -> int:
     return int(res.rowcount or 0)
 
 
+def _should_stop(deadline: float, stop: Callable[[], bool] | None) -> bool:
+    return (stop is not None and stop()) or clock.monotonic() >= deadline
+
+
 def _admit_pending_identities(
-    connection: Connection[Any], data_root: Path, suspended: tuple[str, ...]
-) -> dict[str, int]:
+    connection: Connection[Any],
+    data_root: Path,
+    suspended: tuple[str, ...],
+    deadline: float | None = None,
+    stop: Callable[[], bool] | None = None,
+) -> tuple[dict[str, int], bool]:
     providers = [
         r[0]
         for r in connection.execute(
@@ -231,11 +240,13 @@ def _admit_pending_identities(
     ]
     admitted: dict[str, int] = {}
     for provider in providers:
+        if deadline is not None and _should_stop(deadline, stop):
+            return admitted, False
         decisions = admit_provider_mappings(connection, data_root, provider, commit_each=True)
         admitted[provider] = sum(
             1 for d in decisions if d.get("disposition") in {"ORIGIN_ANCHOR", "CROSSWALK"}
         )
-    return admitted
+    return admitted, True
 
 
 def _reconcile_settled_natives_batch(
@@ -400,6 +411,7 @@ def run_remediation(
     dry_run: bool = False,
     time_budget_seconds: float = 300.0,
     progress: dict[str, Any] | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Execute bounded, resumable Resolution Center backlog remediation."""
     if dry_run:
@@ -409,18 +421,21 @@ def run_remediation(
     deadline = clock.monotonic() + time_budget_seconds
     suspended = _suspended_providers(connection)
 
-    if not state.get("synthetic_cleaned"):
+    if not state.get("synthetic_cleaned") and not _should_stop(deadline, stop):
         state["synthetic_providers_cleaned"] = _cleanup_synthetic_providers(connection)
         state["synthetic_cleaned"] = True
 
-    if not state.get("identities_admitted") and clock.monotonic() < deadline:
-        state["identities_admitted_counts"] = _admit_pending_identities(
-            connection, data_root, suspended
+    if not state.get("identities_admitted") and not _should_stop(deadline, stop):
+        admitted, completed = _admit_pending_identities(
+            connection, data_root, suspended, deadline=deadline, stop=stop
         )
-        state["identities_admitted"] = True
+        counts = dict(state.get("identities_admitted_counts") or {})
+        counts.update(admitted)
+        state["identities_admitted_counts"] = counts
+        state["identities_admitted"] = completed
 
     promoted = int(state.get("provisional_promoted", 0))
-    while not state.get("provisional_drained") and clock.monotonic() < deadline:
+    while not state.get("provisional_drained") and not _should_stop(deadline, stop):
         ids: list[UUID] = requalify_provisional_unlocked(connection, limit=500, batch_size=50)
         connection.commit()
         promoted += len(ids)
@@ -429,7 +444,7 @@ def run_remediation(
             state["provisional_drained"] = True
 
     settled = int(state.get("settled_natives_reconciled", 0))
-    while not state.get("settled_natives_drained") and clock.monotonic() < deadline:
+    while not state.get("settled_natives_drained") and not _should_stop(deadline, stop):
         count = _reconcile_settled_natives_batch(connection, suspended, limit=BATCH_SIZE)
         settled += count
         state["settled_natives_reconciled"] = settled
@@ -437,7 +452,7 @@ def run_remediation(
             state["settled_natives_drained"] = True
 
     disposed = int(state.get("unbound_natives_disposed", 0))
-    while not state.get("unbound_natives_drained") and clock.monotonic() < deadline:
+    while not state.get("unbound_natives_drained") and not _should_stop(deadline, stop):
         count = _dispose_unbound_stale_natives_batch(connection, suspended, limit=BATCH_SIZE)
         disposed += count
         state["unbound_natives_disposed"] = disposed

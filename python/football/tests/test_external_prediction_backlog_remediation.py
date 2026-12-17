@@ -235,9 +235,9 @@ def test_run_remediation_skips_stage5_deletion_by_default(monkeypatch: Any) -> N
     }
     monkeypatch.setattr(rem, "dry_run_report", lambda _c: baseline)
     monkeypatch.setattr(rem, "_run_stage1", lambda _c, _s: None)
-    monkeypatch.setattr(rem, "_resolve_duplicate_clusters", lambda _c, _s, _t, _b: None)
-    monkeypatch.setattr(rem, "_run_stage3", lambda _c, _s, _t, _b: None)
-    monkeypatch.setattr(rem, "_rematch_open_predictions", lambda _c, _s, _t, _b: None)
+    monkeypatch.setattr(rem, "_resolve_duplicate_clusters", lambda *_: None)
+    monkeypatch.setattr(rem, "_run_stage3", lambda *_: None)
+    monkeypatch.setattr(rem, "_rematch_open_predictions", lambda *_: None)
     deleted_called = False
 
     def _forbid_delete(_c: Any, _s: Any) -> None:
@@ -249,3 +249,38 @@ def test_run_remediation_skips_stage5_deletion_by_default(monkeypatch: Any) -> N
     assert state["completed"] is True
     assert state["deleted"] == 0
     assert not deleted_called
+
+
+def test_run_remediation_stops_early_when_stop_callback_triggers(monkeypatch: Any) -> None:
+    conn = MagicMock()
+    baseline = {
+        "total_predictions": 50,
+        "unmatched_total": 5,
+        "unmatched_by_reason": {"KICKOFF_MISMATCH": 5},
+        "unmatched_by_source": {"statarea": 5},
+        "date_mismatched_associated": 0,
+    }
+    monkeypatch.setattr(rem, "dry_run_report", lambda _c: baseline)
+    monkeypatch.setattr(rem, "_run_stage1", lambda _c, _s: None)
+    monkeypatch.setattr(rem, "_resolve_duplicate_clusters", lambda *_: None)
+
+    calls = 0
+
+    def stop_on_stage3() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 3
+
+    stage3_ran = False
+
+    def fake_stage3(*_: Any) -> None:
+        nonlocal stage3_ran
+        stage3_ran = True
+
+    monkeypatch.setattr(rem, "_run_stage3", fake_stage3)
+
+    state = rem.run_remediation(conn, dry_run=False, stop=stop_on_stage3)
+    assert state["completed"] is False
+    assert state.get("stage1_done") is True
+    assert "stage3_done" not in state
+    assert not stage3_ran

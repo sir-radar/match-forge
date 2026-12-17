@@ -556,6 +556,23 @@ class Worker:
                     self._waiting_since = min(waiting, default=self.now())
         return self._cutover_waiting
 
+    def is_pause_requested(self, key: str) -> bool:
+        """Return True when a valid Admin pause request exists for ``key``."""
+        if not operations.IDENTIFIER.fullmatch(key):
+            return False
+        path = self.directory / operations.PAUSE_DIRECTORY / f"{key}.json"
+        if not path.is_file():
+            return False
+        try:
+            form = json.loads(owner_only(path).read_text())
+        except (OSError, ValueError):
+            return False
+        return isinstance(form, dict) and form.get("operation_id") == key
+
+    def step_should_stop(self, key: str) -> bool:
+        """Yield an in-process operation step when a cutover or Admin pause waits."""
+        return self.cutover_waiting() or self.is_pause_requested(key)
+
     @contextlib.contextmanager
     def cancel_on_cutover(
         self,
@@ -1760,8 +1777,11 @@ class Worker:
         )
 
         key = operation["id"]
-        data_root = self.config.workspace / ".local" / "football-data"
-        remaining = max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
+        workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
+        data_root = workspace / ".local" / "football-data"
+        remaining = min(
+            300.0, max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
+        )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 if "baseline_dry_run" not in progress:
@@ -1773,6 +1793,7 @@ class Worker:
                     dry_run=False,
                     time_budget_seconds=remaining,
                     progress=progress.get("remediation_state"),
+                    stop=lambda: self.step_should_stop(key),
                 )
         except Exception as error:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]
@@ -1810,7 +1831,9 @@ class Worker:
         )
 
         key = operation["id"]
-        remaining = max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
+        remaining = min(
+            300.0, max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
+        )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 if "baseline_dry_run" not in progress:
@@ -1821,6 +1844,7 @@ class Worker:
                     dry_run=False,
                     time_budget_seconds=remaining,
                     progress=progress.get("remediation_state"),
+                    stop=lambda: self.step_should_stop(key),
                 )
         except Exception as error:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]

@@ -100,6 +100,7 @@ def run_remediation(
     allow_delete: bool = False,
     time_budget_seconds: float = 240.0,
     progress: dict[str, Any] | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Run bounded, resumable, idempotent remediation across the external prediction backlog."""
     started = clock.monotonic()
@@ -113,12 +114,19 @@ def run_remediation(
         ("stage1_done", lambda: _run_stage1(connection, state)),
         (
             "stage2_done",
-            lambda: _resolve_duplicate_clusters(connection, state, started, time_budget_seconds),
+            lambda: _resolve_duplicate_clusters(
+                connection, state, started, time_budget_seconds, stop
+            ),
         ),
-        ("stage3_done", lambda: _run_stage3(connection, state, started, time_budget_seconds)),
+        (
+            "stage3_done",
+            lambda: _run_stage3(connection, state, started, time_budget_seconds, stop),
+        ),
         (
             "stage4_done",
-            lambda: _rematch_open_predictions(connection, state, started, time_budget_seconds),
+            lambda: _rematch_open_predictions(
+                connection, state, started, time_budget_seconds, stop
+            ),
         ),
     )
     if allow_delete:
@@ -128,8 +136,11 @@ def run_remediation(
         )
     for flag, fn in stages:
         if not state.get(flag):
+            if flag != "stage5_done" and _budget_exceeded(started, time_budget_seconds, stop):
+                state["completed"] = False
+                return state
             fn()
-            if flag != "stage5_done" and _budget_exceeded(started, time_budget_seconds):
+            if flag != "stage5_done" and _budget_exceeded(started, time_budget_seconds, stop):
                 state["completed"] = False
                 return state
             state[flag] = True
@@ -169,14 +180,21 @@ def _run_stage3(
     state: dict[str, Any],
     started: float,
     budget: float,
+    stop: Callable[[], bool] | None = None,
 ) -> None:
     _fix_statarea_timezone_rows(connection, state)
     _repair_corrupted_date_corrections(connection, state)
-    _reconcile_wrong_dates(connection, state, started, budget)
+    if _budget_exceeded(started, budget, stop):
+        return
+    _reconcile_wrong_dates(connection, state, started, budget, stop)
 
 
-def _budget_exceeded(started: float, budget: float) -> bool:
-    return (clock.monotonic() - started) >= max(5.0, budget)
+def _budget_exceeded(
+    started: float,
+    budget: float,
+    stop: Callable[[], bool] | None = None,
+) -> bool:
+    return (stop is not None and stop()) or (clock.monotonic() - started) >= max(5.0, budget)
 
 
 def _apply_verified_team_merges(connection: Connection[Any], state: dict[str, Any]) -> None:
@@ -216,6 +234,7 @@ def _resolve_duplicate_clusters(
     state: dict[str, Any],
     started: float,
     budget: float,
+    stop: Callable[[], bool] | None = None,
 ) -> None:
     from football.product.fixture_matchday_duplicates import resolve_fixtures
 
@@ -230,7 +249,7 @@ def _resolve_duplicate_clusters(
                  AND cardinality(cc.candidate_fixture_ids) >= 2"""
         ).fetchall()
     for row in clusters:
-        if _budget_exceeded(started, budget):
+        if _budget_exceeded(started, budget, stop):
             return
         cids = [UUID(str(cid)) for cid in row["candidate_fixture_ids"]]
         try:
@@ -401,6 +420,7 @@ def _reconcile_wrong_dates(
     state: dict[str, Any],
     started: float,
     budget: float,
+    stop: Callable[[], bool] | None = None,
 ) -> None:
     with connection.cursor(row_factory=dict_row) as cursor:
         countries = load_countries(cursor)
@@ -437,7 +457,7 @@ def _reconcile_wrong_dates(
 
     window_cache: dict[tuple[date, date], list[Any]] = {}
     for row in candidates_to_check:
-        if _budget_exceeded(started, budget):
+        if _budget_exceeded(started, budget, stop):
             return
         pred_date: date = row["prediction_date"]
         start = pred_date - timedelta(days=DATE_SEARCH_DAYS)
@@ -520,6 +540,7 @@ def _rematch_open_predictions(
     state: dict[str, Any],
     started: float,
     budget: float,
+    stop: Callable[[], bool] | None = None,
 ) -> None:
     with connection.cursor(row_factory=dict_row) as cursor:
         open_rows = cursor.execute(
@@ -529,7 +550,7 @@ def _rematch_open_predictions(
                ORDER BY prediction_date DESC, prediction_id"""
         ).fetchall()
     for row in open_rows:
-        if _budget_exceeded(started, budget):
+        if _budget_exceeded(started, budget, stop):
             return
         try:
             reconcile_pending_prediction(
