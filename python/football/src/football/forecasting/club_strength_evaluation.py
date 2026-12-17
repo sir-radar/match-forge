@@ -89,9 +89,7 @@ def is_continental_club_competition(
     )
 
 
-def is_domestic_league_competition(
-    competition_type: str, geographic_scope: str | None
-) -> bool:
+def is_domestic_league_competition(competition_type: str, geographic_scope: str | None) -> bool:
     scope = (geographic_scope or "").strip()
     return competition_type.upper() == "LEAGUE" and scope not in CONTINENTAL_SCOPES
 
@@ -210,9 +208,7 @@ def _cohorts_for_fixture(
     continental = is_continental_club_competition(
         fixture.competition_type, fixture.geographic_scope, fixture.competition_name
     )
-    domestic = is_domestic_league_competition(
-        fixture.competition_type, fixture.geographic_scope
-    )
+    domestic = is_domestic_league_competition(fixture.competition_type, fixture.geographic_scope)
     if continental:
         cohorts.append("continental")
     if domestic:

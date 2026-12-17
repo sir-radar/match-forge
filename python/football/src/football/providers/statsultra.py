@@ -284,9 +284,7 @@ def _parse_clubs(
 
         series_raw = row[16] if isinstance(row[16], list) else []
         series = tuple(int(v) for v in series_raw)
-        rating_90d_delta = (
-            round((series[-1] - series[0]) / 10.0, 1) if len(series) >= 2 else None
-        )
+        rating_90d_delta = round((series[-1] - series[0]) / 10.0, 1) if len(series) >= 2 else None
         raw_url = pages.get(club_key)
         club_url = str(raw_url).strip() if isinstance(raw_url, str) and raw_url.strip() else None
 

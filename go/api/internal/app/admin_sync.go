@@ -84,24 +84,24 @@ func (conflict syncConflictError) Unwrap() error { return errSyncAlreadyRunning 
 type SyncType string
 
 const (
-	SyncMVP                 SyncType = "MVP_SYNC"
-	SyncOpenFootball        SyncType = "OPENFOOTBALL"
-	SyncFootballDataUK      SyncType = "FOOTBALL_DATA_UK"
-	SyncHistoryBackfill     SyncType = "HISTORY_BACKFILL"
-	SyncResultRecovery      SyncType = "RESULT_RECOVERY"
-	SyncForecastRefresh     SyncType = "FORECAST_REFRESH"
-	SyncContextReports      SyncType = "CONTEXT_REPORTS"
-	SyncPublicReports       SyncType = "PUBLIC_REPORTS"
+	SyncMVP                       SyncType = "MVP_SYNC"
+	SyncOpenFootball              SyncType = "OPENFOOTBALL"
+	SyncFootballDataUK            SyncType = "FOOTBALL_DATA_UK"
+	SyncHistoryBackfill           SyncType = "HISTORY_BACKFILL"
+	SyncResultRecovery            SyncType = "RESULT_RECOVERY"
+	SyncForecastRefresh           SyncType = "FORECAST_REFRESH"
+	SyncContextReports            SyncType = "CONTEXT_REPORTS"
+	SyncPublicReports             SyncType = "PUBLIC_REPORTS"
 	SyncExternalPredictions       SyncType = "EXTERNAL_PREDICTIONS"
 	SyncExternalSettlement        SyncType = "EXTERNAL_PREDICTION_SETTLEMENT"
 	SyncExternalMatchRecovery     SyncType = "EXTERNAL_MATCH_RECOVERY"
 	SyncHighProbabilitySettlement SyncType = "HIGH_PROBABILITY_SETTLEMENT"
-	SyncFotMob              SyncType = "FOTMOB_SYNC"
-	SyncPitchAPI            SyncType = "PITCHAPI_SYNC"
-	SyncAllData             SyncType = "ALL_DATA"
-	SyncManualBackup        SyncType = "MANUAL_BACKUP"
-	SyncStorageLifecycle    SyncType = "STORAGE_LIFECYCLE"
-	SyncRivalryMaintenance  SyncType = "RIVALRY_MAINTENANCE"
+	SyncFotMob                    SyncType = "FOTMOB_SYNC"
+	SyncPitchAPI                  SyncType = "PITCHAPI_SYNC"
+	SyncAllData                   SyncType = "ALL_DATA"
+	SyncManualBackup              SyncType = "MANUAL_BACKUP"
+	SyncStorageLifecycle          SyncType = "STORAGE_LIFECYCLE"
+	SyncRivalryMaintenance        SyncType = "RIVALRY_MAINTENANCE"
 	// SyncStatisticsRecovery runs one bounded R09_STATS step on its own STATISTICS lane.
 	SyncStatisticsRecovery SyncType = "STATISTICS_RECOVERY"
 	SyncOfficialSources    SyncType = "OFFICIAL_SOURCES"
@@ -683,13 +683,13 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"assessment_kind": request.AssessmentKind,
 		"initiator":       request.Initiator,
 		"scope":           request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
-		"governed_sha256":        request.BackupGovernedSHA256,
-		"backup_job_id":          request.BackupJobID,
-		"source":                 request.ExternalSource,
-		"source_operation":       request.ExternalOperation,
-		"source_timezone":        request.ExternalTimezone,
-		"source_version":         request.ExternalVersion,
-		"official_scope":         request.OfficialScope,
+		"governed_sha256":           request.BackupGovernedSHA256,
+		"backup_job_id":             request.BackupJobID,
+		"source":                    request.ExternalSource,
+		"source_operation":          request.ExternalOperation,
+		"source_timezone":           request.ExternalTimezone,
+		"source_version":            request.ExternalVersion,
+		"official_scope":            request.OfficialScope,
 		"score_refresh_matchday":    request.ScoreRefreshMatchday,
 		"score_refresh_timezone":    request.ScoreRefreshTimezone,
 		"score_refresh_fixture_ids": request.ScoreRefreshFixtureIDs,
@@ -2329,36 +2329,36 @@ func backupCommandArgs(request SyncRequest) ([]string, error) {
 }
 func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	command := map[SyncType]string{
-		SyncMVP:                      "sync",
-		SyncOpenFootball:             "backfill-openfootball",
-		SyncFootballDataUK:           "backfill-football-data-uk",
-		SyncHistoryBackfill:          "backfill-history",
-		SyncResultRecovery:           "recover-results",
-		SyncRivalryMaintenance:       "rivalry-maintenance",
-		SyncStatisticsRecovery:       "recover-statistics",
-		SyncForecastRefresh:          "refresh-forecasts",
-		SyncContextReports:           "refresh-context-reports",
-		SyncPublicReports:            "refresh-public-reports",
+		SyncMVP:                       "sync",
+		SyncOpenFootball:              "backfill-openfootball",
+		SyncFootballDataUK:            "backfill-football-data-uk",
+		SyncHistoryBackfill:           "backfill-history",
+		SyncResultRecovery:            "recover-results",
+		SyncRivalryMaintenance:        "rivalry-maintenance",
+		SyncStatisticsRecovery:        "recover-statistics",
+		SyncForecastRefresh:           "refresh-forecasts",
+		SyncContextReports:            "refresh-context-reports",
+		SyncPublicReports:             "refresh-public-reports",
 		SyncExternalPredictions:       "external-predictions",
 		SyncExternalSettlement:        "settle-external-predictions",
 		SyncExternalMatchRecovery:     "recover-awaiting-fixture-reviews",
 		SyncHighProbabilitySettlement: "settle-high-probability-predictions",
-		SyncFotMob:                   "fotmob-sync",
-		SyncPitchAPI:                 "pitchapi-sync",
-		SyncAllData:                  "sync-all",
-		SyncOfficialSources:          "official-sources",
-		SyncSoccerwayLive:            "soccerway-live",
-		SyncSoccerwayBackfill:        "soccerway-backfill",
-		SyncSoccerwayFixtures:        "soccerway-fixtures",
-		SyncSoccerwayStandings:       "soccerway-standings",
-		SyncProviderCoverageAudit:    "coverage-audit",
-		SyncCoverageGapRepair:        "repair-coverage-gaps",
-		SyncRetryRecoverableMappings: "retry-recoverable-mappings",
-		SyncSoccerVital:              "soccervital-sync",
-		SyncSoccerVitalLive:          "soccervital-live",
-		SyncBTFScores:                "btfscores-sync",
-		SyncBTFScoresLive:            "btfscores-live",
-		SyncClubStrength:             "club-strength-sync",
+		SyncFotMob:                    "fotmob-sync",
+		SyncPitchAPI:                  "pitchapi-sync",
+		SyncAllData:                   "sync-all",
+		SyncOfficialSources:           "official-sources",
+		SyncSoccerwayLive:             "soccerway-live",
+		SyncSoccerwayBackfill:         "soccerway-backfill",
+		SyncSoccerwayFixtures:         "soccerway-fixtures",
+		SyncSoccerwayStandings:        "soccerway-standings",
+		SyncProviderCoverageAudit:     "coverage-audit",
+		SyncCoverageGapRepair:         "repair-coverage-gaps",
+		SyncRetryRecoverableMappings:  "retry-recoverable-mappings",
+		SyncSoccerVital:               "soccervital-sync",
+		SyncSoccerVitalLive:           "soccervital-live",
+		SyncBTFScores:                 "btfscores-sync",
+		SyncBTFScoresLive:             "btfscores-live",
+		SyncClubStrength:              "club-strength-sync",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -2424,21 +2424,21 @@ func appendClubStrengthArgs(args []string, _ SyncRequest) []string {
 }
 
 var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
-	SyncClubStrength:             appendClubStrengthArgs,
-	SyncOfficialSources:          appendOfficialSourceArgs,
-	SyncSoccerwayBackfill:        appendSoccerwayBackfillArgs,
-	SyncSoccerwayFixtures:        appendSoccerwayFixturesArgs,
-	SyncSoccerwayStandings:       appendSoccerwayStandingsArgs,
-	SyncSoccerVital:              appendSoccerVitalArgs,
-	SyncSoccerVitalLive:          appendSoccerVitalArgs,
-	SyncHistoryBackfill:          appendHistorySyncArgs,
-	SyncResultRecovery:           appendResultRecoveryArgs,
+	SyncClubStrength:              appendClubStrengthArgs,
+	SyncOfficialSources:           appendOfficialSourceArgs,
+	SyncSoccerwayBackfill:         appendSoccerwayBackfillArgs,
+	SyncSoccerwayFixtures:         appendSoccerwayFixturesArgs,
+	SyncSoccerwayStandings:        appendSoccerwayStandingsArgs,
+	SyncSoccerVital:               appendSoccerVitalArgs,
+	SyncSoccerVitalLive:           appendSoccerVitalArgs,
+	SyncHistoryBackfill:           appendHistorySyncArgs,
+	SyncResultRecovery:            appendResultRecoveryArgs,
 	SyncForecastRefresh:           appendPendingOnlyArgs,
 	SyncExternalSettlement:        appendPendingOnlyArgs,
 	SyncHighProbabilitySettlement: appendPendingOnlyArgs,
-	SyncProviderCoverageAudit:    appendProviderCoverageArgs,
-	SyncCoverageGapRepair:        appendProviderCoverageArgs,
-	SyncRetryRecoverableMappings: appendProviderCoverageArgs,
+	SyncProviderCoverageAudit:     appendProviderCoverageArgs,
+	SyncCoverageGapRepair:         appendProviderCoverageArgs,
+	SyncRetryRecoverableMappings:  appendProviderCoverageArgs,
 }
 
 func appendSyncTypeArgs(args []string, request SyncRequest) []string {
@@ -2549,7 +2549,7 @@ var syncDateRangeTypes = map[SyncType]bool{
 	SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
 	SyncExternalPredictions: true, SyncExternalSettlement: true, SyncExternalMatchRecovery: true,
 	SyncOfficialSources: true,
-	SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
+	SyncSoccerwayLive:   true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
 	SyncSoccerVital: true, SyncBTFScores: true,
 }
 

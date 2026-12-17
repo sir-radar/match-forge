@@ -20,7 +20,7 @@ import {
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { TeamName } from "@/components/team-name";
 
-type SortMode = "highest_odds" | "estimated_ev" | "kickoff" | "competition";
+type SortMode = "published_order" | "highest_odds" | "estimated_ev" | "kickoff" | "competition";
 type RecommendedTab = "standard" | "one_per_feature";
 
 function shiftDay(day: string, delta: number): string {
@@ -88,7 +88,7 @@ function providerAlertMessage(provider: RecommendedOddsProviderStatus): { title:
 export function RecommendedPage() {
   const [date, setDate] = useState<string>(() => displayDay());
   const [activeTab, setActiveTab] = useState<RecommendedTab>("standard");
-  const [sortMode, setSortMode] = useState<SortMode>("highest_odds");
+  const [sortMode, setSortMode] = useState<SortMode>("published_order");
   const [competitionFilter, setCompetitionFilter] = useState<string>("ALL");
   const [showProbOnly, setShowProbOnly] = useState<boolean>(false);
   const [data, setData] = useState<RecommendedDayResponse | null>(null);
@@ -186,6 +186,9 @@ export function RecommendedPage() {
       : data.fixtures.filter((c) => c.competition.id === competitionFilter);
 
     const copy = [...filtered];
+    if (sortMode === "published_order") {
+      return copy;
+    }
     copy.sort((a, b) => {
       switch (sortMode) {
         case "estimated_ev":
@@ -341,6 +344,7 @@ export function RecommendedPage() {
                   onChange={(e) => setSortMode(e.target.value as SortMode)}
                   className="rounded border border-mf-high bg-mf-container px-2 py-1 text-mf-ink"
                 >
+                  <option value="published_order">Published order</option>
                   <option value="highest_odds">Highest odds</option>
                   <option value="estimated_ev">Estimated EV</option>
                   <option value="kickoff">Kickoff time</option>
@@ -366,7 +370,9 @@ export function RecommendedPage() {
             </label>
           </div>
           <span className="font-mono text-mf-muted">
-            Policy v{data.policy_version} · {activeTab === "standard" ? "Max 2 picks/fixture" : "Max 1 pick/feature"}
+            Policy v{data.policy_version}
+            {data.published_at ? ` · Snapshot ${formatStamp(data.published_at)}` : ""} ·{" "}
+            {activeTab === "standard" ? "Max 2 picks/fixture" : "Max 1 pick/feature"}
           </span>
         </div>
       )}
@@ -545,10 +551,20 @@ export function RecommendedPage() {
 
 function SelectionCard({ sel, fixture }: { sel: RecommendedSelection; fixture: Fixture }) {
   const settledOutcome = isFinalSettlementStatus(fixture.status) ? (sel.outcome ?? undefined) : undefined;
+  const lifecycle = sel.odds_lifecycle_state;
+  const effectiveOdds = lifecycle === "LOCKED" ? (sel.locked_odds ?? sel.decimal_odds) : sel.decimal_odds;
+  const hasValidOdds = effectiveOdds > 0;
+  const origDiffers =
+    sel.original_recommended_odds !== undefined &&
+    sel.original_recommended_odds > 0 &&
+    hasValidOdds &&
+    Math.abs(sel.original_recommended_odds - effectiveOdds) > 0.005;
+
   return (
     <div
       data-testid="recommended-selection"
       data-market-outcome={settledOutcome}
+      data-odds-lifecycle={lifecycle}
       className={`flex flex-col justify-between rounded-lg border p-3.5 ${marketOutcomeCardClasses(sel.outcome, fixture.status, "border-mf-high bg-mf-low")}`}
     >
       <div>
@@ -558,6 +574,22 @@ function SelectionCard({ sel, fixture }: { sel: RecommendedSelection; fixture: F
               <span className="inline-block rounded bg-mf-high px-2 py-0.5 font-mono text-[11px] text-mf-muted">
                 #{sel.rank_position} of {sel.eligible_market_count} eligible
               </span>
+              {lifecycle === "LOCKED" && (
+                <span
+                  data-testid="odds-lifecycle-badge"
+                  className="inline-block rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300"
+                >
+                  Locked
+                </span>
+              )}
+              {lifecycle === "TEMPORARILY_UNAVAILABLE" && (
+                <span
+                  data-testid="odds-lifecycle-badge"
+                  className="inline-block rounded bg-slate-500/20 px-2 py-0.5 font-mono text-[11px] text-slate-300"
+                >
+                  Odds unavailable
+                </span>
+              )}
               <MarketOutcomeBadge outcome={sel.outcome} fixtureStatus={fixture.status} />
             </div>
             <h3 className="mt-1.5 text-sm font-semibold text-mf-ink">
@@ -569,9 +601,14 @@ function SelectionCard({ sel, fixture }: { sel: RecommendedSelection; fixture: F
           </div>
           <div className="text-right font-mono">
             <div className="rounded-md bg-mf-primary/15 px-2.5 py-1 text-lg font-bold text-mf-primary">
-              {sel.decimal_odds.toFixed(2)}
+              {hasValidOdds ? effectiveOdds.toFixed(2) : "Unavailable"}
             </div>
             <div className="mt-1 text-[11px] text-mf-muted">{sel.bookmaker}</div>
+            {origDiffers && sel.original_recommended_odds !== undefined && (
+              <div className="mt-0.5 text-[10px] text-mf-muted">
+                Orig {sel.original_recommended_odds.toFixed(2)}
+              </div>
+            )}
           </div>
         </div>
 

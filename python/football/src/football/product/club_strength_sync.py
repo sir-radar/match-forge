@@ -187,9 +187,7 @@ def resolve_canonical_club_id(
     return None
 
 
-def _load_canonical_team_index(
-    conn: psycopg.Connection, provider_code: str
-) -> _CanonicalTeamIndex:
+def _load_canonical_team_index(conn: psycopg.Connection, provider_code: str) -> _CanonicalTeamIndex:
     resolver = IdentityResolver(conn)
     raw_native: list[tuple[str, UUID]] = []
     for native_id, team_id in conn.execute(
@@ -336,10 +334,7 @@ def _load_existing_date_rows(
         """,
         (provider_code, observed_date),
     ).fetchall()
-    return {
-        str(r[0]): (float(r[1]), r[2], r[3], int(r[4]), r[5])
-        for r in rows
-    }
+    return {str(r[0]): (float(r[1]), r[2], r[3], int(r[4]), r[5]) for r in rows}
 
 
 def _row_changed(
@@ -475,9 +470,7 @@ def _insert_sync_run(
     )
 
 
-def _record_failed_run(
-    conn: psycopg.Connection, observed_date: date, error_message: str
-) -> None:
+def _record_failed_run(conn: psycopg.Connection, observed_date: date, error_message: str) -> None:
     with conn.transaction():
         conn.execute(
             """

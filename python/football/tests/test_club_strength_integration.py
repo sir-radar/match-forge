@@ -100,20 +100,71 @@ def test_resolve_canonical_club_id_requires_country_and_unambiguity() -> None:
         },
     )
     club_native = StatsUltraClubRating(
-        "barcelona", "Barcelona", "BAR", "La Liga", "Spain", "esp",
-        90.8, 91.8, 89.6, 1, 1, 1, 1, 20, 0, 0.3, 1.3, (895, 908), None,
+        "barcelona",
+        "Barcelona",
+        "BAR",
+        "La Liga",
+        "Spain",
+        "esp",
+        90.8,
+        91.8,
+        89.6,
+        1,
+        1,
+        1,
+        1,
+        20,
+        0,
+        0.3,
+        1.3,
+        (895, 908),
+        None,
     )
     assert resolve_canonical_club_id(club_native, index) == uid1
 
     club_wrong_country = StatsUltraClubRating(
-        "arsenal-tula", "Arsenal", "ARS", "Premier League", "Russia", "rus",
-        40.0, 40.0, 40.0, 300, 300, 300, 10, 16, 0, 0.0, 0.0, (400, 400), None,
+        "arsenal-tula",
+        "Arsenal",
+        "ARS",
+        "Premier League",
+        "Russia",
+        "rus",
+        40.0,
+        40.0,
+        40.0,
+        300,
+        300,
+        300,
+        10,
+        16,
+        0,
+        0.0,
+        0.0,
+        (400, 400),
+        None,
     )
     assert resolve_canonical_club_id(club_wrong_country, index) is None
 
     club_ambiguous = StatsUltraClubRating(
-        "rangers", "Rangers", "RAN", "Premiership", "Scotland", "sco",
-        60.0, 60.0, 60.0, 120, 120, 120, 2, 12, 0, 0.0, 0.0, (600, 600), None,
+        "rangers",
+        "Rangers",
+        "RAN",
+        "Premiership",
+        "Scotland",
+        "sco",
+        60.0,
+        60.0,
+        60.0,
+        120,
+        120,
+        120,
+        2,
+        12,
+        0,
+        0.0,
+        0.0,
+        (600, 600),
+        None,
     )
     assert resolve_canonical_club_id(club_ambiguous, index) is None
 
@@ -156,7 +207,15 @@ def test_club_strength_model_fallback_symmetry_and_fitting() -> None:
         ClubStrengthTrainingRowV1(
             feats,
             ClubStrengthSnapshotInput(
-                "statsultra", date(2026, 12, 16), None, 85.0, 60.0, 85.0, 60.0, 85.0, 60.0,
+                "statsultra",
+                date(2026, 12, 16),
+                None,
+                85.0,
+                60.0,
+                85.0,
+                60.0,
+                85.0,
+                60.0,
                 cross_league=False,
             ),
             3,
@@ -171,26 +230,39 @@ def test_temporal_leakage_guard_and_dynamic_classification() -> None:
     kickoff = datetime(2026, 12, 17, 20, 0, tzinfo=UTC)
     team = uuid4()
     same_day_obs = ClubStrengthObservationRecord(
-        "statsultra", team, date(2026, 12, 17),
+        "statsultra",
+        team,
+        date(2026, 12, 17),
         datetime(2026, 12, 17, 1, 34, tzinfo=UTC),
         datetime(2026, 12, 17, 2, 30, tzinfo=UTC),
-        80.0, 80.0, 80.0, 10,
+        80.0,
+        80.0,
+        80.0,
+        10,
     )
     future_pub_obs = ClubStrengthObservationRecord(
-        "statsultra", team, date(2026, 12, 16),
+        "statsultra",
+        team,
+        date(2026, 12, 16),
         datetime(2026, 12, 17, 21, 0, tzinfo=UTC),
         datetime(2026, 12, 17, 21, 5, tzinfo=UTC),
-        80.0, 80.0, 80.0, 10,
+        80.0,
+        80.0,
+        80.0,
+        10,
     )
     valid_obs = ClubStrengthObservationRecord(
-        "statsultra", team, date(2026, 12, 16),
+        "statsultra",
+        team,
+        date(2026, 12, 16),
         datetime(2026, 12, 16, 1, 34, tzinfo=UTC),
         datetime(2026, 12, 16, 2, 30, tzinfo=UTC),
-        78.5, 79.0, 78.0, 12,
+        78.5,
+        79.0,
+        78.0,
+        12,
     )
-    selected = select_pre_match_observation(
-        [same_day_obs, future_pub_obs, valid_obs], kickoff
-    )
+    selected = select_pre_match_observation([same_day_obs, future_pub_obs, valid_obs], kickoff)
     assert selected == valid_obs
     assert select_pre_match_observation([same_day_obs, future_pub_obs], kickoff) is None
 
@@ -208,18 +280,28 @@ def test_evaluate_fixtures_cohorts_and_interpretation() -> None:
     obs = {
         t1: [
             ClubStrengthObservationRecord(
-                "statsultra", t1, date(2026, 9, 30),
+                "statsultra",
+                t1,
+                date(2026, 9, 30),
                 datetime(2026, 9, 30, 1, 34, tzinfo=UTC),
                 datetime(2026, 9, 30, 2, 30, tzinfo=UTC),
-                62.0, 62.0, 62.0, 90,
+                62.0,
+                62.0,
+                62.0,
+                90,
             )
         ],
         t2: [
             ClubStrengthObservationRecord(
-                "statsultra", t2, date(2026, 9, 30),
+                "statsultra",
+                t2,
+                date(2026, 9, 30),
                 datetime(2026, 9, 30, 1, 34, tzinfo=UTC),
                 datetime(2026, 9, 30, 2, 30, tzinfo=UTC),
-                85.0, 86.0, 84.0, 5,
+                85.0,
+                86.0,
+                84.0,
+                5,
             )
         ],
     }
