@@ -122,15 +122,17 @@ class ProductStorageMixin(ProductIdentityMixin):
             if current is None:
                 continue
             provider_id = str(_integer(league, "id"))
-            competition_id = self._competition_id(provider_id, snapshot_id)
+            country = str(country_data.get("name") or league.get("country") or "World")
+            competition_type = str(league.get("type") or "Cup")
+            name = str(league["name"])
+            competition_id = self._competition_id(
+                provider_id, snapshot_id, raw_name=name, raw_country=country
+            )
             season = int(str(current["year"]))
             season_id = stable_id("season", competition_id, season)
             season_start, season_end = _season_date_bounds(
                 current.get("start"), current.get("end"), provider_id, season, snapshot_id
             )
-            country = str(country_data.get("name") or league.get("country") or "World")
-            competition_type = str(league.get("type") or "Cup")
-            name = str(league["name"])
             normalized_comp = normalize_canonical_competition(PROVIDER_CODE, name, country)
             with self.connection.cursor() as cursor:
                 root_row = cursor.execute(
@@ -404,7 +406,12 @@ class ProductStorageMixin(ProductIdentityMixin):
         home, away = _mapping(teams, "home"), _mapping(teams, "away")
         provider_comp_id = str(_integer(league, "id"))
         competition_id = (
-            self._competition_id(provider_comp_id, snapshot_id)
+            self._competition_id(
+                provider_comp_id,
+                snapshot_id,
+                raw_name=str(league.get("name") or "") or None,
+                raw_country=str(league.get("country") or "") or None,
+            )
             if persist_new_fixtures
             else self._existing_competition_id(provider_comp_id)
         )

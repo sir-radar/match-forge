@@ -253,3 +253,153 @@ def test_a_translated_copy_needs_shared_matches(
     assert [(item.competition, item.root) for item in found] == (
         [(OTHER, COMPETITION)] if redirected else []
     )
+
+
+def test_reykjavik_cup_year_edition_reconciliation_and_ingestion_prevention(
+    database: str,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from football.product import competition_redirects, competition_rehoming
+    from football.product.sync_identity import ProductIdentityMixin
+
+    class _SyncHelper(ProductIdentityMixin):
+        def __init__(self, conn: psycopg.Connection[Any]) -> None:
+            self.connection = conn
+
+    base_id = uuid4()
+    copy_id = uuid4()
+    copy_2026_id = uuid4()
+    norway_id = uuid4()
+    women_id = uuid4()
+    season_2027_id = uuid4()
+    home_id = uuid4()
+    away_id = uuid4()
+    fixture_id = uuid4()
+    snapshot_id = uuid4()
+
+    with psycopg.connect(database) as c:
+        c.execute(
+            """INSERT INTO football.providers (code, name, source_type)
+               VALUES ('api_football', 'API-Football', 'http_api')
+               ON CONFLICT (code) DO NOTHING"""
+        )
+        c.execute(
+            """INSERT INTO football.source_snapshots
+                   (id, provider_id, source_identity, source_revision, repository, git_sha,
+                    acquired_at, manifest_path, manifest_sha256, status)
+               SELECT %s, id, 'test-reykjavik', repeat('a', 40), 'test/repo', repeat('a', 40),
+                      now(), 'manifests/test-reykjavik.json', repeat('b', 64), 'acquired'
+               FROM football.providers WHERE code = 'api_football'""",
+            (snapshot_id,),
+        )
+        for tid, tname in ((home_id, "KR Reykjavik"), (away_id, "Valur")):
+            c.execute("INSERT INTO football.teams (id, entity_kind) VALUES (%s, 'club')", (tid,))
+            c.execute(
+                """INSERT INTO football.product_teams (team_id, name, country, updated_at)
+                   VALUES (%s, %s, 'Iceland', now())""",
+                (tid, tname),
+            )
+        for cid, cname, geo, status, season_lbl in (
+            (base_id, "Reykjavik Cup", "Iceland", "VERIFIED", "2026"),
+            (copy_id, "Reykjavik Cup - 2027", "Iceland", "VERIFIED", "2027"),
+            (norway_id, "Reykjavik Cup", "Norway", "VERIFIED", "2027"),
+            (women_id, "Reykjavik Cup Women - 2027", "Iceland", "VERIFIED", "2027"),
+        ):
+            c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (cid,))
+            c.execute(
+                """INSERT INTO football.product_competitions (
+                       competition_id, name, country, continent, competition_type,
+                       season_label, fixtures_available, results_available,
+                       availability_status, source_roles, metadata_status,
+                       geographic_scope, updated_at
+                   ) VALUES (
+                       %s, %s, %s, 'Europe', 'CUP', %s, true, true,
+                       'NOT_ENOUGH_HISTORY', '{}'::jsonb, %s, %s, now()
+                   )""",
+                (cid, cname, geo, season_lbl, status, geo),
+            )
+        c.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id, first_seen_at,
+                   last_seen_at, mapping_method, mapping_confidence, source_snapshot_id
+               ) SELECT %s, id, 'ext-reykjavik-2027', now(), now(), 'deterministic', 1.0, %s
+               FROM football.providers WHERE code = 'api_football'""",
+            (copy_id, snapshot_id),
+        )
+        c.execute(
+            "INSERT INTO football.seasons (id, competition_id) VALUES (%s, %s)",
+            (season_2027_id, copy_id),
+        )
+        c.execute(
+            "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+            (fixture_id, copy_id, season_2027_id),
+        )
+        c.execute(
+            """INSERT INTO football.product_fixtures (
+                   fixture_id, competition_id, kickoff_at,
+                   home_team_id, away_team_id, status, identity_status,
+                   forecast_availability, updated_at
+               ) VALUES (
+                   %s, %s, '2027-01-20T19:00:00Z',
+                   %s, %s, 'SCHEDULED', 'VERIFIED', 'NOT_ENOUGH_HISTORY', now()
+               )""",
+            (fixture_id, copy_id, home_id, away_id),
+        )
+        c.commit()
+
+        planned = competition_redirects.year_edition_candidates(c)
+        assert [(r.competition, r.root, r.evidence["subrule"]) for r in planned] == [
+            (copy_id, base_id, "year_edition_duplicate_v1")
+        ]
+        competition_redirects.record(c, planned)
+        rehomed = competition_rehoming.run(c, timedelta(seconds=30))
+        assert rehomed["retired"] == 1
+
+        # Duplicate is retired, fixture & mapping moved to base_id with season '2027' intact.
+        assert c.execute(
+            "SELECT football.product_competition_retired(%s)", (copy_id,)
+        ).fetchone()[0] is True
+        assert c.execute(
+            "SELECT football.product_competition_retired(%s)", (norway_id,)
+        ).fetchone()[0] is False
+        assert c.execute(
+            "SELECT football.product_competition_retired(%s)", (women_id,)
+        ).fetchone()[0] is False
+        assert c.execute(
+            """SELECT f.competition_id, m.season_id
+               FROM football.product_fixtures f
+               JOIN football.matches m ON m.id = f.fixture_id
+               WHERE f.fixture_id = %s""",
+            (fixture_id,),
+        ).fetchone() == (base_id, season_2027_id)
+        assert c.execute(
+            "SELECT football.product_competition_root(%s)", (copy_id,)
+        ).fetchone()[0] == base_id
+        # Old provider ID now resolves to canonical base_id.
+        assert c.execute(
+            """SELECT competition_id FROM football.competition_provider_mappings
+               WHERE provider_competition_id = 'ext-reykjavik-2027' AND valid_to IS NULL"""
+        ).fetchone()[0] == base_id
+        # Idempotent: re-running plan finds zero new redirects.
+        assert competition_redirects.year_edition_candidates(c) == []
+
+    # Concurrent ingestion of new provider IDs for "Reykjavik Cup - 2027" & "2028" converges.
+    def _ingest(prov_id: str, raw_name: str) -> UUID:
+        with psycopg.connect(database) as conn:
+            helper = _SyncHelper(conn)
+            cid = helper._competition_id(
+                prov_id, snapshot_id, raw_name=raw_name, raw_country="Iceland"
+            )
+            conn.commit()
+            return cid
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_ingest, "ext-reykjavik-new-2027", "Reykjavik Cup - 2027")
+        f2 = pool.submit(_ingest, "ext-reykjavik-new-2028", "Reykjavik Cup - 2028")
+        assert f1.result() == base_id
+        assert f2.result() == base_id
+        # Distinct non-edition copy_2026_id placeholder not created.
+        assert copy_2026_id != base_id

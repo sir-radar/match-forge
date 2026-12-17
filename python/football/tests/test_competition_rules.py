@@ -171,3 +171,58 @@ def test_competition_name_key_normalizes_number_words_and_redirect_phase_words()
     assert _words("AFC Champions League Elite", "Asia") == _words(
         "AFC Champions League - League phase", "Asia"
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "exp_base", "exp_edition"),
+    [
+        ("Reykjavik Cup - 2027", "Reykjavik Cup", "2027"),
+        ("Reykjavik Cup – 2027", "Reykjavik Cup", "2027"),
+        ("Reykjavik Cup (2027)", "Reykjavik Cup", "2027"),
+        ("Reykjavik Cup 2027", "Reykjavik Cup", "2027"),
+        ("2027 Reykjavik Cup", "Reykjavik Cup", "2027"),
+        ("Premier League 2026/27", "Premier League", "2026/2027"),
+        ("Premier League 2026-2027", "Premier League", "2026/2027"),
+        ("Reykjavik Cup 2027 - Group A", "Reykjavik Cup - Group A", "2027"),
+        ("TSV 1860 Cup", "TSV 1860 Cup", None),
+        ("1. Lig", "1. Lig", None),
+        ("2. Bundesliga", "2. Bundesliga", None),
+        ("Reykjavik Cup U19", "Reykjavik Cup U19", None),
+        ("Reykjavik Cup Women - 2027", "Reykjavik Cup Women", "2027"),
+    ],
+)
+def test_extract_competition_edition_handles_editions_and_preserves_markers(
+    raw: str, exp_base: str, exp_edition: str | None
+) -> None:
+    from football.product.competition_identity import extract_competition_edition
+
+    info = extract_competition_edition(raw)
+    assert info.base_name == exp_base
+    assert info.edition == exp_edition
+
+
+def test_normalize_and_key_strip_year_edition_while_preserving_categories() -> None:
+    from datetime import date
+
+    from football.product.competition_identity import (
+        competition_name_key,
+        dynamic_edition_year,
+        normalize_canonical_competition,
+    )
+    from football.product.external_match_context import competition_season
+
+    norm = normalize_canonical_competition("api_football", "Reykjavik Cup - 2027", "Iceland")
+    assert norm.name == "Reykjavik Cup"
+    assert norm.country == "Iceland"
+    assert norm.display_name == "Iceland — Reykjavik Cup"
+    assert norm.edition == "2027"
+
+    assert competition_name_key("Reykjavik Cup - 2027") == competition_name_key("Reykjavik Cup")
+    assert competition_name_key("Reykjavik Cup - 2027") != competition_name_key(
+        "Reykjavik Cup Women - 2027"
+    )
+    assert competition_name_key("Reykjavik Cup - 2027") != competition_name_key(
+        "Reykjavik Cup U19 - 2027"
+    )
+    assert dynamic_edition_year(date(2027, 1, 15)) == 2027
+    assert competition_season("Premier League 2026/27") == ("Premier League", (2026, 2027))

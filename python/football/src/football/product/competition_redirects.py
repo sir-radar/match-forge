@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
@@ -42,6 +41,7 @@ from football.product.competition_identity import (
     competition_name_key,
     competition_name_variants,
     country_slug,
+    extract_competition_edition,
     names_agree,
     normalize_canonical_competition,
 )
@@ -66,6 +66,7 @@ CROSSWALK_RULE = "crosswalk_successor_v1"
 SCHEDULE_RULE = "schedule_corroborated_competition_v1"
 PROVISIONAL_CANONICAL_RULE = "provisional_canonical_match_v1"
 FIXTURELESS_DUPLICATE_RULE = "fixtureless_duplicate_copy_v1"
+YEAR_EDITION_SUBRULE = "year_edition_duplicate_v1"
 # The schedule corroboration competition thresholds (schedule_corroboration.py).
 MIN_ALIGNED_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
@@ -160,7 +161,6 @@ def crosswalk_candidates(connection: Connection[Any]) -> list[Redirect]:
 
 # Countries that do not separate competitions (continental and unknown scopes).
 _ANY_COUNTRY = frozenset({"", "international", "world", "unknown", "europe"})
-_YEAR = re.compile(r"(19|20)\d\d|\d\d")
 # Providers whose open mappings mark the competition the live product syncs into.
 SYNC_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
 
@@ -216,10 +216,11 @@ def _words(name: str, country: str) -> frozenset[str]:
     """Name words without the country, season years, the ``uefa`` prefix, and
     non-identifying phase/stage qualifiers when other distinguishing words remain."""
     drop = set(competition_name_key(country).words) | {"uefa"}
+    edition_free = extract_competition_edition(name).base_name
     base = frozenset(
         word
-        for word in competition_name_key(name).words
-        if word not in drop and not _YEAR.fullmatch(word)
+        for word in competition_name_key(edition_free).words
+        if word not in drop
     )
     trimmed = base - _PHASE_WORDS
     return trimmed if trimmed else base
@@ -1098,11 +1099,98 @@ def fixtureless_duplicate_candidates(connection: Connection[Any]) -> list[Redire
     return redirects
 
 
+_YEAR_EDITION_CANDIDATES = """
+SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, ''),
+       c.metadata_status, COALESCE(c.season_label, ''),
+       (SELECT count(*) FROM football.product_fixtures f WHERE f.competition_id = c.competition_id),
+       EXISTS (SELECT 1 FROM football.competition_provider_mappings m
+               JOIN football.providers p ON p.id = m.provider_id
+               WHERE m.competition_id = c.competition_id AND m.valid_to IS NULL
+                 AND p.code = ANY(%(sync)s))
+FROM football.product_competitions c
+WHERE NOT football.product_competition_retired(c.competition_id)
+  AND NOT EXISTS (
+      SELECT 1 FROM football.competition_identity_redirects r
+      WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id
+  )
+"""
+
+
+def year_edition_candidates(connection: Connection[Any]) -> list[Redirect]:
+    """Redirect year-bearing edition competitions (e.g. 'Reykjavik Cup - 2027') to their
+    unique canonical base competition in the same country, markers, and confederation."""
+    rows = connection.execute(_YEAR_EDITION_CANDIDATES, {"sync": list(SYNC_PROVIDERS)}).fetchall()
+    groups: dict[tuple[str, CompetitionNameKey], list[tuple[Any, ...]]] = {}
+    for cid, cname, cgeo, status, season_label, fixture_count, has_sync in rows:
+        norm = normalize_canonical_competition("", cname, cgeo)
+        slug = country_slug(norm.geographic_scope or cgeo)
+        scope_key = slug or (norm.geographic_scope or cgeo).strip().casefold()
+        if not scope_key:
+            continue
+        key = competition_name_key(cname)
+        if not key.words:
+            continue
+        edition_info = extract_competition_edition(cname)
+        groups.setdefault((scope_key, key), []).append(
+            (cid, cname, cgeo, status, season_label, int(fixture_count), bool(has_sync),
+             edition_info.edition, slug)
+        )
+    redirects: list[Redirect] = []
+    for (_, key), items in groups.items():
+        if len(items) < 2 or not any(item[7] is not None for item in items):
+            continue
+        verified_base_roots = [
+            item for item in items if item[7] is None and item[3] == "VERIFIED"
+        ]
+        # Abstain when multiple distinct VERIFIED base-named competitions share the key.
+        if len(verified_base_roots) > 1:
+            continue
+        ranked = sorted(
+            items,
+            key=lambda item: (
+                item[7] is None,
+                item[3] == "VERIFIED",
+                item[6],
+                item[5],
+                str(item[0]),
+            ),
+            reverse=True,
+        )
+        root = ranked[0]
+        root_id = root[0]
+        for copy in ranked[1:]:
+            copy_id, cname, _, _, season_label, fixture_count, _, edition, slug = copy
+            if edition is None:
+                continue
+            rule = PROVISIONAL_CANONICAL_RULE if fixture_count > 0 else FIXTURELESS_DUPLICATE_RULE
+            redirects.append(
+                Redirect(
+                    copy_id,
+                    root_id,
+                    rule,
+                    {
+                        "rule": rule,
+                        "subrule": YEAR_EDITION_SUBRULE,
+                        "copy_name": cname,
+                        "root_name": root[1],
+                        "edition": edition,
+                        "season_label": season_label or edition,
+                        "country_slug": slug,
+                        "markers": sorted(key.markers),
+                        "copy_fixtures": fixture_count,
+                        "root_fixtures": root[5],
+                    },
+                )
+            )
+    return redirects
+
+
 def plan(connection: Connection[Any]) -> list[Redirect]:
     """Read-only: every redirect the rules prove now, one per copy."""
     found: dict[UUID, Redirect] = {}
     for redirect in [
         *crosswalk_candidates(connection),
+        *year_edition_candidates(connection),
         *schedule_candidates(connection),
         *provisional_canonical_candidates(connection),
         *fixtureless_duplicate_candidates(connection),
@@ -1121,7 +1209,14 @@ def record_proven_copies(connection: Connection[Any]) -> dict[str, Any]:
     (57 such copies on 13 December 2026). Each redirect commits on its own; one refused
     by the database (another worker recorded it first) does not stop the others.
     """
-    planned = provisional_canonical_candidates(connection)
+    planned = [
+        *year_edition_candidates(connection),
+        *provisional_canonical_candidates(connection),
+    ]
+    deduped: dict[UUID, Redirect] = {}
+    for redirect in planned:
+        deduped.setdefault(redirect.competition, redirect)
+    planned = list(deduped.values())
     connection.commit()
     roots = {redirect.root for redirect in planned}
     recorded, refused = 0, []
