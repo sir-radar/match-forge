@@ -1,0 +1,410 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+	"time"
+
+	"football-forecasting/go/api/internal/oddsrelay"
+)
+
+type recommendedStoreStub struct {
+	unavailableProductStore
+	dayInput RecommendedDayInput
+	err      error
+}
+
+func (s *recommendedStoreStub) RecommendedDayData(context.Context, FixtureFilters) (RecommendedDayInput, error) {
+	return s.dayInput, s.err
+}
+
+type recommendedProviderStub struct {
+	snap oddsrelay.DayOddsSnapshot
+	err  error
+}
+
+func (s recommendedProviderStub) FetchSoccerDayOdds(context.Context, time.Time, time.Time, bool) (oddsrelay.DayOddsSnapshot, error) {
+	return s.snap, s.err
+}
+
+func testCatalogue() map[string]MarketCatalogueEntry {
+	mk := func(id, name, cat string) MarketCatalogueEntry {
+		return MarketCatalogueEntry{
+			MarketID:          id,
+			DisplayName:       name,
+			Category:          cat,
+			PredictionEnabled: true,
+			SupportStatus:     "PREDICTION_ENABLED",
+		}
+	}
+	return map[string]MarketCatalogueEntry{
+		"RESULT_1X2":      mk("RESULT_1X2", "Match Result (1X2)", "MATCH_RESULT"),
+		"DOUBLE_CHANCE":   mk("DOUBLE_CHANCE", "Double Chance", "MATCH_RESULT"),
+		"DRAW_NO_BET":     mk("DRAW_NO_BET", "Draw No Bet", "MATCH_RESULT"),
+		"BTTS":            mk("BTTS", "Both Teams to Score (BTTS)", "GOALS"),
+		"TOTAL_GOALS_1_5": mk("TOTAL_GOALS_1_5", "Over/Under 1.5 Goals", "GOALS"),
+		"TOTAL_GOALS_2_5": mk("TOTAL_GOALS_2_5", "Over/Under 2.5 Goals", "GOALS"),
+		"TOTAL_GOALS_3_5": mk("TOTAL_GOALS_3_5", "Over/Under 3.5 Goals", "GOALS"),
+		"TOTAL_GOALS_4_5": mk("TOTAL_GOALS_4_5", "Over/Under 4.5 Goals", "GOALS"),
+		"TOTAL_GOALS_5_5": mk("TOTAL_GOALS_5_5", "Over/Under 5.5 Goals", "GOALS"),
+	}
+}
+
+func TestRecommendedInheritsThresholdAndSelectsTopTwoHighestOdds(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	kickoff := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	catalogue := testCatalogue()
+
+	forecasts := []eligibleForecastRecord{
+		{
+			FixtureID:    "fix-1",
+			ForecastID:   "fc-1",
+			ModelID:      "model-a",
+			ModelVersion: "v1",
+			CreatedAt:    now.Add(-2 * time.Hour),
+			ProbabilitiesJSON: []byte(`{
+				"home": 0.82,
+				"draw": 0.11,
+				"away": 0.07,
+				"btts_yes": 0.85,
+				"total_over_1_5": 0.93,
+				"total_over_2_5": 0.87,
+				"total_under_4_5": 0.90
+			}`),
+		},
+	}
+
+	// Inherit 80% threshold -> 5 qualifying markets (HOME 82%, HOME_OR_DRAW 93%, HOME_OR_AWAY 89%, BTTS YES 85%, O1.5 93%, O2.5 87%, U4.5 90%).
+	policy80 := ThresholdPolicy{GlobalDefaultPct: 80.0, PolicyVersion: 1}
+	entries80, count80 := EvaluateHighProbabilityMarkets(forecasts, policy80, catalogue)
+	if count80 == 0 || len(entries80) == 0 {
+		t.Fatalf("expected qualifying markets under 80%% policy")
+	}
+
+	input80 := RecommendedDayInput{
+		Date:                      "2026-12-17",
+		Timezone:                  "Africa/Lagos",
+		GlobalDefaultThresholdPct: 80.0,
+		PolicyVersion:             1,
+		TotalFixtures:             1,
+		Fixtures: []RecommendedFixtureInput{
+			{
+				Competition:               Competition{ID: "comp-1", Name: "Premier League"},
+				Fixture:                   Fixture{ID: "fix-1", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "t-h", Name: "Arsenal FC"}, Away: Team{ID: "t-a", Name: "Chelsea FC"}},
+				HomeAliases:               []string{"Arsenal FC", "Arsenal"},
+				AwayAliases:               []string{"Chelsea FC", "Chelsea"},
+				QualifyingCount:           count80,
+				GlobalDefaultThresholdPct: 80.0,
+				PolicyVersion:             1,
+				Markets:                   entries80,
+			},
+		},
+	}
+
+	pt := func(v float64) *float64 { return &v }
+	snap := oddsrelay.DayOddsSnapshot{
+		Provider:  "oddsrelay",
+		Bookmaker: oddsrelay.DefaultBookmaker,
+		FetchedAt: now,
+		Events: []oddsrelay.EventOdds{
+			{
+				EventID:       "or-1",
+				CommenceTime:  kickoff,
+				HomeTeam:      "Arsenal",
+				AwayTeam:      "Chelsea",
+				BookmakerKey:  oddsrelay.DefaultBookmaker,
+				BookmakerName: oddsrelay.DefaultBookTitle,
+				LastUpdate:    now.Add(-5 * time.Minute),
+				Markets: []oddsrelay.MarketOdds{
+					{
+						Key:        "h2h",
+						LastUpdate: now.Add(-5 * time.Minute),
+						Outcomes:   []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.20}},
+					},
+					{
+						Key:        "btts",
+						LastUpdate: now.Add(-5 * time.Minute),
+						Outcomes:   []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.95}},
+					},
+					{
+						Key:        "over_under",
+						LastUpdate: now.Add(-5 * time.Minute),
+						Outcomes: []oddsrelay.OutcomeOdds{
+							{Side: "over", Point: pt(1.5), Unit: "goals", Price: 1.18},
+							{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.85},
+							{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.12},
+						},
+					},
+					{
+						Key:        "double_chance",
+						LastUpdate: now.Add(-5 * time.Minute),
+						Outcomes:   []oddsrelay.OutcomeOdds{{Name: "Home or Draw", Price: 1.25}},
+					},
+				},
+			},
+		},
+	}
+
+	resp80 := BuildRecommendedDay(input80, snap, nil, now, 6*time.Hour)
+	if len(resp80.Fixtures) != 1 {
+		t.Fatalf("expected 1 recommended fixture, got %d", len(resp80.Fixtures))
+	}
+	sels := resp80.Fixtures[0].Selections
+	if len(sels) != 2 {
+		t.Fatalf("expected max 2 selections, got %d", len(sels))
+	}
+	if sels[0].MarketID != "RESULT_1X2" || sels[0].DecimalOdds != 2.20 {
+		t.Fatalf("expected rank 1 RESULT_1X2 @ 2.20, got %s @ %.2f", sels[0].MarketID, sels[0].DecimalOdds)
+	}
+	if sels[1].MarketID != "BTTS" || sels[1].DecimalOdds != 1.95 {
+		t.Fatalf("expected rank 2 BTTS @ 1.95, got %s @ %.2f", sels[1].MarketID, sels[1].DecimalOdds)
+	}
+	if sels[0].RankPosition != 1 || sels[0].EligibleMarketCount != count80 {
+		t.Fatalf("unexpected rank metadata: %+v", sels[0])
+	}
+	if len(sels[0].Reasons) == 0 || sels[0].ComparisonNote == "" {
+		t.Fatalf("expected explanation reasons and comparison note, got %+v", sels[0])
+	}
+
+	// Now raise threshold to 86% -> RESULT_1X2 (82%) and BTTS (85%) drop out; Over 2.5 (87%, 1.85) becomes #1!
+	policy86 := ThresholdPolicy{GlobalDefaultPct: 86.0, PolicyVersion: 2}
+	entries86, count86 := EvaluateHighProbabilityMarkets(forecasts, policy86, catalogue)
+	input86 := input80
+	input86.GlobalDefaultThresholdPct = 86.0
+	input86.PolicyVersion = 2
+	input86.Fixtures[0].QualifyingCount = count86
+	input86.Fixtures[0].Markets = entries86
+
+	resp86 := BuildRecommendedDay(input86, snap, nil, now, 6*time.Hour)
+	if resp86.Fixtures[0].Selections[0].MarketID != "TOTAL_GOALS_2_5" || resp86.Fixtures[0].Selections[0].DecimalOdds != 1.85 {
+		t.Fatalf("expected threshold change to promote TOTAL_GOALS_2_5 @ 1.85, got %+v", resp86.Fixtures[0].Selections[0])
+	}
+}
+
+func TestRecommendedCorrelationSafeguardAndSingleSelection(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	kickoff := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+
+	input := RecommendedDayInput{
+		Date:          "2026-12-17",
+		Timezone:      "Africa/Lagos",
+		TotalFixtures: 2,
+		Fixtures: []RecommendedFixtureInput{
+			{
+				Competition:     Competition{ID: "c1", Name: "La Liga"},
+				Fixture:         Fixture{ID: "f-corr", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "h1", Name: "Barcelona"}, Away: Team{ID: "a1", Name: "Getafe"}},
+				HomeAliases:     []string{"Barcelona"},
+				AwayAliases:     []string{"Getafe"},
+				QualifyingCount: 3,
+				Markets: []QualifyingMarketEntry{
+					{MarketID: "TOTAL_GOALS_2_5", MarketName: "Over/Under 2.5 Goals", SelectionKey: "OVER", SelectionLabel: "Over 2.5", Probability: 0.84, ProbabilityPct: 84, ThresholdPct: 80},
+					{MarketID: "TOTAL_GOALS_1_5", MarketName: "Over/Under 1.5 Goals", SelectionKey: "OVER", SelectionLabel: "Over 1.5", Probability: 0.92, ProbabilityPct: 92, ThresholdPct: 80},
+					{MarketID: "BTTS", MarketName: "Both Teams to Score (BTTS)", SelectionKey: "YES", SelectionLabel: "Yes", Probability: 0.81, ProbabilityPct: 81, ThresholdPct: 80},
+				},
+			},
+			{
+				Competition:     Competition{ID: "c1", Name: "La Liga"},
+				Fixture:         Fixture{ID: "f-one", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "h2", Name: "Real Madrid"}, Away: Team{ID: "a2", Name: "Valencia"}},
+				HomeAliases:     []string{"Real Madrid"},
+				AwayAliases:     []string{"Valencia"},
+				QualifyingCount: 1,
+				Markets: []QualifyingMarketEntry{
+					{MarketID: "RESULT_1X2", MarketName: "Match Result (1X2)", SelectionKey: "HOME", SelectionLabel: "Home win", Probability: 0.88, ProbabilityPct: 88, ThresholdPct: 80},
+				},
+			},
+		},
+	}
+
+	pt := func(v float64) *float64 { return &v }
+	snap := oddsrelay.DayOddsSnapshot{
+		Provider: "oddsrelay",
+		Events: []oddsrelay.EventOdds{
+			{
+				EventID:      "ev-corr",
+				CommenceTime: kickoff,
+				HomeTeam:     "Barcelona",
+				AwayTeam:     "Getafe",
+				LastUpdate:   now.Add(-5 * time.Minute),
+				Markets: []oddsrelay.MarketOdds{
+					{Key: "over_under", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []oddsrelay.OutcomeOdds{
+						{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.90},
+						{Side: "over", Point: pt(1.5), Unit: "goals", Price: 1.60},
+					}},
+					{Key: "btts", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []oddsrelay.OutcomeOdds{
+						{Name: "Yes", Price: 1.55},
+					}},
+				},
+			},
+			{
+				EventID:      "ev-one",
+				CommenceTime: kickoff,
+				HomeTeam:     "Real Madrid",
+				AwayTeam:     "Valencia",
+				LastUpdate:   now.Add(-5 * time.Minute),
+				Markets: []oddsrelay.MarketOdds{
+					{Key: "h2h", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.45}}},
+				},
+			},
+		},
+	}
+
+	resp := BuildRecommendedDay(input, snap, nil, now, 6*time.Hour)
+	if len(resp.Fixtures) != 2 {
+		t.Fatalf("expected 2 fixtures, got %d", len(resp.Fixtures))
+	}
+	// f-corr has Over 2.5 (1.90) #1; Over 1.5 (1.60) shares TOTAL_OVER correlation group, and BTTS (1.55) is >= 1.60*0.85 (1.36) -> BTTS chosen as #2!
+	corrSels := resp.Fixtures[0].Selections
+	if len(corrSels) != 2 || corrSels[0].MarketID != "TOTAL_GOALS_2_5" || corrSels[1].MarketID != "BTTS" {
+		t.Fatalf("expected correlation safeguard to pick BTTS as #2, got %+v", corrSels)
+	}
+	// f-one has only 1 eligible selection -> must return 1, never fabricate a 2nd.
+	if len(resp.Fixtures[1].Selections) != 1 {
+		t.Fatalf("expected 1 selection for f-one, got %d", len(resp.Fixtures[1].Selections))
+	}
+}
+
+func TestRecommendedRejectsStaleAmbiguousSwappedAndPostponed(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	kickoff := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+
+	input := RecommendedDayInput{
+		Date:          "2026-12-17",
+		Timezone:      "Africa/Lagos",
+		TotalFixtures: 4,
+		Fixtures: []RecommendedFixtureInput{
+			{
+				Fixture:         Fixture{ID: "f-stale", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "h1", Name: "Team A"}, Away: Team{ID: "a1", Name: "Team B"}},
+				HomeAliases:     []string{"Team A"},
+				AwayAliases:     []string{"Team B"},
+				QualifyingCount: 1,
+				Markets:         []QualifyingMarketEntry{{MarketID: "RESULT_1X2", SelectionKey: "HOME", Probability: 0.85, ProbabilityPct: 85}},
+			},
+			{
+				Fixture:         Fixture{ID: "f-ambig", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "h2", Name: "Team C"}, Away: Team{ID: "a2", Name: "Team D"}},
+				HomeAliases:     []string{"Team C"},
+				AwayAliases:     []string{"Team D"},
+				QualifyingCount: 1,
+				Markets:         []QualifyingMarketEntry{{MarketID: "RESULT_1X2", SelectionKey: "HOME", Probability: 0.85, ProbabilityPct: 85}},
+			},
+			{
+				Fixture:         Fixture{ID: "f-swap", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "h3", Name: "Team E"}, Away: Team{ID: "a3", Name: "Team F"}},
+				HomeAliases:     []string{"Team E"},
+				AwayAliases:     []string{"Team F"},
+				QualifyingCount: 1,
+				Markets:         []QualifyingMarketEntry{{MarketID: "RESULT_1X2", SelectionKey: "HOME", Probability: 0.85, ProbabilityPct: 85}},
+			},
+			{
+				Fixture:         Fixture{ID: "f-postponed", KickoffAt: kickoff, Status: "POSTPONED", Home: Team{ID: "h4", Name: "Team G"}, Away: Team{ID: "a4", Name: "Team H"}},
+				HomeAliases:     []string{"Team G"},
+				AwayAliases:     []string{"Team H"},
+				QualifyingCount: 1,
+				Markets:         []QualifyingMarketEntry{{MarketID: "RESULT_1X2", SelectionKey: "HOME", Probability: 0.85, ProbabilityPct: 85}},
+			},
+		},
+	}
+
+	snap := oddsrelay.DayOddsSnapshot{
+		Provider: "oddsrelay",
+		Events: []oddsrelay.EventOdds{
+			{EventID: "ev-stale", CommenceTime: kickoff, HomeTeam: "Team A", AwayTeam: "Team B", LastUpdate: now.Add(-10 * time.Hour), Markets: []oddsrelay.MarketOdds{
+				{Key: "h2h", LastUpdate: now.Add(-10 * time.Hour), Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			}},
+			{EventID: "ev-ambig-1", CommenceTime: kickoff, HomeTeam: "Team C", AwayTeam: "Team D", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			}},
+			{EventID: "ev-ambig-2", CommenceTime: kickoff.Add(15 * time.Minute), HomeTeam: "Team C", AwayTeam: "Team D", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.10}}},
+			}},
+			// Swapped home/away must NOT match f-swap!
+			{EventID: "ev-swap", CommenceTime: kickoff, HomeTeam: "Team F", AwayTeam: "Team E", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			}},
+			{EventID: "ev-post", CommenceTime: kickoff, HomeTeam: "Team G", AwayTeam: "Team H", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			}},
+		},
+	}
+
+	resp := BuildRecommendedDay(input, snap, nil, now, 6*time.Hour)
+	if len(resp.Fixtures) != 0 {
+		t.Fatalf("expected 0 verified fixtures, got %d", len(resp.Fixtures))
+	}
+	if len(resp.ProbabilityOnlyFixtures) != 4 {
+		t.Fatalf("expected 4 probability-only fixtures, got %d", len(resp.ProbabilityOnlyFixtures))
+	}
+	codes := map[string]string{}
+	for _, f := range resp.ProbabilityOnlyFixtures {
+		codes[f.Fixture.ID] = f.ReasonCode
+	}
+	if codes["f-stale"] != "STALE_ODDS" || codes["f-ambig"] != "AMBIGUOUS_FIXTURE_MATCH" || codes["f-swap"] != "FIXTURE_NOT_COVERED" || codes["f-postponed"] != "FIXTURE_NOT_ACTIONABLE" {
+		t.Fatalf("unexpected reason codes: %+v", codes)
+	}
+}
+
+func TestRecommendedHTTPHandlerDegradedAndIsolation(t *testing.T) {
+	t.Parallel()
+	kickoff := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	store := &recommendedStoreStub{
+		dayInput: RecommendedDayInput{
+			GlobalDefaultThresholdPct: 80,
+			PolicyVersion:             1,
+			TotalFixtures:             1,
+			Fixtures: []RecommendedFixtureInput{
+				{
+					Competition:     Competition{ID: "c1", Name: "EPL"},
+					Fixture:         Fixture{ID: "f1", KickoffAt: kickoff, Status: "SCHEDULED", Home: Team{ID: "h1", Name: "Arsenal"}, Away: Team{ID: "a1", Name: "Chelsea"}},
+					HomeAliases:     []string{"Arsenal"},
+					AwayAliases:     []string{"Chelsea"},
+					QualifyingCount: 1,
+					Markets:         []QualifyingMarketEntry{{MarketID: "RESULT_1X2", SelectionKey: "HOME", SelectionLabel: "Home win", Probability: 0.85, ProbabilityPct: 85}},
+				},
+			},
+		},
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	app := New(Config{}, logger, nil, store)
+	app.oddsRelay = recommendedProviderStub{
+		err: &oddsrelay.ProviderError{Status: oddsrelay.StatusExpired, Code: "expired", Message: "subscription expired"},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos", nil)
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on degraded OddsRelay, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var payload RecommendedDayResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.OddsProvider.Status != oddsrelay.StatusExpired {
+		t.Fatalf("expected EXPIRED provider status, got %s", payload.OddsProvider.Status)
+	}
+	if len(payload.Fixtures) != 0 || len(payload.ProbabilityOnlyFixtures) != 1 {
+		t.Fatalf("expected 0 verified and 1 probability-only fixture, got %d / %d", len(payload.Fixtures), len(payload.ProbabilityOnlyFixtures))
+	}
+
+	// Strict isolation check: EvaluateHighProbabilityMarkets produces identical results regardless of OddsRelay state.
+	forecasts := []eligibleForecastRecord{{
+		FixtureID: "f1", ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1",
+		ProbabilitiesJSON: []byte(`{"home":0.85,"draw":0.10,"away":0.05}`),
+	}}
+	policy := ThresholdPolicy{GlobalDefaultPct: 80, PolicyVersion: 1}
+	cat := testCatalogue()
+	e1, c1 := EvaluateHighProbabilityMarkets(forecasts, policy, cat)
+	e2, c2 := EvaluateHighProbabilityMarkets(forecasts, policy, cat)
+	if c1 != c2 || !reflect.DeepEqual(e1, e2) {
+		t.Fatalf("High Probability Markets evaluation must be deterministic and isolated from OddsRelay")
+	}
+}

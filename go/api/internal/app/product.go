@@ -156,6 +156,7 @@ type ProductStore interface {
 	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
 	ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error)
 	FixtureHighProbabilityMarkets(context.Context, string) (FixtureHighProbabilityMarkets, error)
+	RecommendedDayData(context.Context, FixtureFilters) (RecommendedDayInput, error)
 	MarketThresholds(context.Context) (MarketThresholdsView, error)
 	MarketThresholdHistory(context.Context, string, int) ([]MarketThresholdAuditEvent, error)
 	UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error)
@@ -223,6 +224,10 @@ func (unavailableProductStore) ExternalCollectionActivity(context.Context, strin
 
 func (unavailableProductStore) FixtureHighProbabilityMarkets(context.Context, string) (FixtureHighProbabilityMarkets, error) {
 	return FixtureHighProbabilityMarkets{}, errProductUnavailable
+}
+
+func (unavailableProductStore) RecommendedDayData(context.Context, FixtureFilters) (RecommendedDayInput, error) {
+	return RecommendedDayInput{}, errProductUnavailable
 }
 
 func (unavailableProductStore) MarketThresholds(context.Context) (MarketThresholdsView, error) {
@@ -305,9 +310,9 @@ type Fixture struct {
 	LifecycleState       string           `json:"lifecycle_state,omitempty"`
 	RecoveryBlocker      string           `json:"recovery_blocker,omitempty"`
 	// ScoreAvailability says why an in-play fixture has, or lacks, a score.
-	ScoreAvailability string          `json:"score_availability,omitempty"`
-	GoalScorers       []LiveEvent     `json:"goal_scorers"`
-	Rivalry           *FixtureRivalry                `json:"rivalry"`
+	ScoreAvailability      string                         `json:"score_availability,omitempty"`
+	GoalScorers            []LiveEvent                    `json:"goal_scorers"`
+	Rivalry                *FixtureRivalry                `json:"rivalry"`
 	HighProbabilityMarkets *FixtureHighProbabilitySummary `json:"high_probability_markets,omitempty"`
 	// Version is the committed event version of this fixture; 0 before any event.
 	Version int64 `json:"version"`
@@ -788,26 +793,26 @@ type StandingRow struct {
 }
 
 type Performance struct {
-	ReportStatus           string   `json:"report_status,omitempty"`
-	CompetitionID          string   `json:"competition_id"`
-	AnalyticsPolicyVersion string   `json:"analytics_policy_version"`
-	AnalyticsHorizon       string   `json:"analytics_horizon"`
-	League                 string   `json:"league"`
-	Country                string   `json:"country"`
-	Continent              string   `json:"continent"`
-	Rating                 string   `json:"rating"`
-	Forecasts              int      `json:"forecasts"`
-	OutcomeHitRate         *float64 `json:"outcome_hit_rate"`
-	Brier                  *float64 `json:"brier"`
-	LogLoss                *float64 `json:"log_loss"`
-	BaselineBrier          *float64 `json:"baseline_brier"`
-	BaselineLogLoss        *float64 `json:"baseline_log_loss"`
-	ExactScoreRate         *float64 `json:"exact_score_rate"`
-	TopThreeRate           *float64 `json:"top_three_score_rate"`
-	TopFiveRate            *float64 `json:"top_five_score_rate"`
-	TotalsHitRate          *float64 `json:"total_goals_hit_rate"`
-	BTTSHitRate            *float64 `json:"btts_hit_rate"`
-	LatestFiftyBrier       *float64 `json:"latest_fifty_brier"`
+	ReportStatus           string                   `json:"report_status,omitempty"`
+	CompetitionID          string                   `json:"competition_id"`
+	AnalyticsPolicyVersion string                   `json:"analytics_policy_version"`
+	AnalyticsHorizon       string                   `json:"analytics_horizon"`
+	League                 string                   `json:"league"`
+	Country                string                   `json:"country"`
+	Continent              string                   `json:"continent"`
+	Rating                 string                   `json:"rating"`
+	Forecasts              int                      `json:"forecasts"`
+	OutcomeHitRate         *float64                 `json:"outcome_hit_rate"`
+	Brier                  *float64                 `json:"brier"`
+	LogLoss                *float64                 `json:"log_loss"`
+	BaselineBrier          *float64                 `json:"baseline_brier"`
+	BaselineLogLoss        *float64                 `json:"baseline_log_loss"`
+	ExactScoreRate         *float64                 `json:"exact_score_rate"`
+	TopThreeRate           *float64                 `json:"top_three_score_rate"`
+	TopFiveRate            *float64                 `json:"top_five_score_rate"`
+	TotalsHitRate          *float64                 `json:"total_goals_hit_rate"`
+	BTTSHitRate            *float64                 `json:"btts_hit_rate"`
+	LatestFiftyBrier       *float64                 `json:"latest_fifty_brier"`
 	LatestFiftyLog         *float64                 `json:"latest_fifty_log_loss"`
 	LatestBaseBrier        *float64                 `json:"latest_fifty_baseline_brier"`
 	LatestBaseLog          *float64                 `json:"latest_fifty_baseline_log_loss"`

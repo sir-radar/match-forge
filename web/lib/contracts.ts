@@ -3090,3 +3090,164 @@ export function parseMarketThresholdsView(value: unknown): MarketThresholdsView 
     history: array(item.history, "history").map(parseMarketThresholdAuditEvent),
   };
 }
+
+export type RecommendedOddsProviderStatus = {
+  provider: string;
+  bookmaker: string;
+  bookmaker_name: string;
+  status: string;
+  message?: string;
+  cached: boolean;
+  fetched_at?: string;
+};
+
+export type RecommendedSummary = {
+  total_fixtures: number;
+  qualifying_fixtures: number;
+  recommended_fixtures: number;
+  total_recommendations: number;
+  qualifying_markets_evaluated: number;
+  odds_matched_markets: number;
+  probability_only_fixtures: number;
+};
+
+export type RecommendedSelection = {
+  market_id: string;
+  market_name: string;
+  category: string;
+  selection_key: string;
+  selection_label: string;
+  probability: number;
+  probability_pct: number;
+  threshold_pct: number;
+  threshold_source: string;
+  model_id: string;
+  model_version: string;
+  forecast_id: string;
+  model_agreement_count: number;
+  decimal_odds: number;
+  bookmaker: string;
+  bookmaker_key: string;
+  odds_updated_at: string;
+  implied_probability_pct: number;
+  estimated_ev_pct: number;
+  rank_position: number;
+  eligible_market_count: number;
+  odds_matched_count: number;
+  reasons: string[];
+  comparison_note?: string;
+  outcome?: HighProbabilityMarketOutcome | null;
+};
+
+export type RecommendedFixtureCard = {
+  competition: Competition;
+  fixture: Fixture;
+  qualifying_markets_count: number;
+  odds_matched_count: number;
+  selections: RecommendedSelection[];
+};
+
+export type ProbabilityOnlyFixture = {
+  competition: Competition;
+  fixture: Fixture;
+  qualifying_markets_count: number;
+  reason_code: string;
+  reason: string;
+  top_probability_pct: number;
+  top_market_label: string;
+};
+
+export type RecommendedDayResponse = {
+  date: string;
+  timezone: string;
+  global_default_threshold_pct: number;
+  policy_version: number;
+  odds_provider: RecommendedOddsProviderStatus;
+  summary: RecommendedSummary;
+  fixtures: RecommendedFixtureCard[];
+  probability_only_fixtures: ProbabilityOnlyFixture[];
+};
+
+export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
+  const root = object(value, "recommended day");
+  const prov = object(root.odds_provider, "odds_provider");
+  const sum = object(root.summary, "summary");
+  return {
+    date: text(root.date, "date"),
+    timezone: text(root.timezone, "timezone"),
+    global_default_threshold_pct: percentage(root.global_default_threshold_pct, "global_default_threshold_pct"),
+    policy_version: integer(root.policy_version, "policy_version", 0),
+    odds_provider: {
+      provider: text(prov.provider, "provider"),
+      bookmaker: text(prov.bookmaker, "bookmaker"),
+      bookmaker_name: text(prov.bookmaker_name, "bookmaker_name"),
+      status: text(prov.status, "status"),
+      message: prov.message === undefined || prov.message === null ? undefined : String(prov.message),
+      cached: boolean(prov.cached, "cached"),
+      fetched_at: prov.fetched_at === undefined || prov.fetched_at === null ? undefined : timestamp(prov.fetched_at, "fetched_at"),
+    },
+    summary: {
+      total_fixtures: integer(sum.total_fixtures, "total_fixtures", 0),
+      qualifying_fixtures: integer(sum.qualifying_fixtures, "qualifying_fixtures", 0),
+      recommended_fixtures: integer(sum.recommended_fixtures, "recommended_fixtures", 0),
+      total_recommendations: integer(sum.total_recommendations, "total_recommendations", 0),
+      qualifying_markets_evaluated: integer(sum.qualifying_markets_evaluated, "qualifying_markets_evaluated", 0),
+      odds_matched_markets: integer(sum.odds_matched_markets, "odds_matched_markets", 0),
+      probability_only_fixtures: integer(sum.probability_only_fixtures, "probability_only_fixtures", 0),
+    },
+    fixtures: array(root.fixtures, "fixtures").map((raw) => {
+      const card = object(raw, "recommended fixture");
+      return {
+        competition: parseCompetition(card.competition),
+        fixture: parseFixture(card.fixture),
+        qualifying_markets_count: integer(card.qualifying_markets_count, "qualifying_markets_count", 0),
+        odds_matched_count: integer(card.odds_matched_count, "odds_matched_count", 0),
+        selections: array(card.selections, "selections").map((rawSel) => {
+          const s = object(rawSel, "recommended selection");
+          const entryOutcome = s.outcome === undefined || s.outcome === null
+            ? null
+            : oneOf(s.outcome, "selection.outcome", highProbabilityOutcomeStates);
+          return {
+            market_id: text(s.market_id, "market_id"),
+            market_name: text(s.market_name, "market_name"),
+            category: text(s.category, "category"),
+            selection_key: text(s.selection_key, "selection_key"),
+            selection_label: text(s.selection_label, "selection_label"),
+            probability: probability(s.probability, "probability"),
+            probability_pct: percentage(s.probability_pct, "probability_pct"),
+            threshold_pct: percentage(s.threshold_pct, "threshold_pct"),
+            threshold_source: text(s.threshold_source, "threshold_source"),
+            model_id: text(s.model_id, "model_id"),
+            model_version: text(s.model_version, "model_version"),
+            forecast_id: text(s.forecast_id, "forecast_id"),
+            model_agreement_count: integer(s.model_agreement_count, "model_agreement_count", 1),
+            decimal_odds: numeric(s.decimal_odds, "decimal_odds"),
+            bookmaker: text(s.bookmaker, "bookmaker"),
+            bookmaker_key: text(s.bookmaker_key, "bookmaker_key"),
+            odds_updated_at: timestamp(s.odds_updated_at, "odds_updated_at"),
+            implied_probability_pct: percentage(s.implied_probability_pct, "implied_probability_pct"),
+            estimated_ev_pct: numeric(s.estimated_ev_pct, "estimated_ev_pct"),
+            rank_position: integer(s.rank_position, "rank_position", 1),
+            eligible_market_count: integer(s.eligible_market_count, "eligible_market_count", 1),
+            odds_matched_count: integer(s.odds_matched_count, "odds_matched_count", 1),
+            reasons: array(s.reasons, "reasons").map((r) => text(r, "reason")),
+            comparison_note: s.comparison_note === undefined || s.comparison_note === null ? undefined : String(s.comparison_note),
+            ...(entryOutcome === null ? {} : { outcome: entryOutcome }),
+          };
+        }),
+      };
+    }),
+    probability_only_fixtures: array(root.probability_only_fixtures, "probability_only_fixtures").map((raw) => {
+      const f = object(raw, "probability-only fixture");
+      return {
+        competition: parseCompetition(f.competition),
+        fixture: parseFixture(f.fixture),
+        qualifying_markets_count: integer(f.qualifying_markets_count, "qualifying_markets_count", 0),
+        reason_code: text(f.reason_code, "reason_code"),
+        reason: text(f.reason, "reason"),
+        top_probability_pct: percentage(f.top_probability_pct, "top_probability_pct"),
+        top_market_label: String(f.top_market_label ?? ""),
+      };
+    }),
+  };
+}

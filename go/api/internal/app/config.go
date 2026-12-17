@@ -101,6 +101,12 @@ type Config struct {
 	// DatabaseMaxConns sizes the API's own connection pool; zero keeps the pgx
 	// default. It is separate from DATABASE_URL, which workers also read.
 	DatabaseMaxConns int32
+	// OddsRelay settings are exclusively for the Recommended feature's SportyBet NG
+	// odds lookup. They must never be wired into prediction or learning pipelines.
+	OddsRelayAPIKey       string
+	OddsRelayBaseURL      string
+	OddsRelayCacheTTL     time.Duration
+	OddsRelayMaxStaleness time.Duration
 }
 
 // requiredEnvs reads each variable in order and reports the first one missing.
@@ -196,6 +202,10 @@ func ConfigFromEnv(version string) (Config, error) {
 		SoccerVitalDetailsLimit:    soccerVitalLimit,
 		BTFScoresEnabled:           strings.TrimSpace(os.Getenv("MATCHFORGE_BTFSCORES_ENABLED")) != "false",
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
+		OddsRelayAPIKey:            strings.TrimSpace(os.Getenv("ODDS_RELAY_API_KEY")),
+		OddsRelayBaseURL:           strings.TrimSpace(os.Getenv("ODDS_RELAY_BASE_URL")),
+		OddsRelayCacheTTL:          10 * time.Minute,
+		OddsRelayMaxStaleness:      6 * time.Hour,
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
 		return Config{}, err

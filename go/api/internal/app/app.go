@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"football-forecasting/go/api/internal/oddsrelay"
 	"football-forecasting/go/api/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -28,6 +29,7 @@ type App struct {
 	eventPool          *pgxpool.Pool
 	backupHub          *eventHub
 	cache              *readCache
+	oddsRelay          oddsrelay.Provider
 	shutdown           chan struct{}
 	shutdownOnce       sync.Once
 	externalStreams    chan struct{}
@@ -56,10 +58,12 @@ func NewWithSyncRunner(
 	syncRunner SyncRunner,
 ) *App {
 	config = config.servingDefaults()
+	cache := newReadCache(config, logger)
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
-		cache:           newReadCache(config, logger),
+		cache:           cache,
+		oddsRelay:       oddsrelay.NewCachedProvider(oddsrelay.NewClient(config.OddsRelayAPIKey, config.OddsRelayBaseURL), cache.client, config.RedisKeyPrefix, config.OddsRelayCacheTTL, logger),
 		shutdown:        make(chan struct{}),
 		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 		backupHub:       newEventHub(nil),
@@ -95,6 +99,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts/{forecast_id}", application.forecast)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts/{forecast_id}/interpretation", application.forecastInterpretation)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/high-probability-markets", application.fixtureHighProbabilityMarkets)
+	mux.HandleFunc("GET /v1/recommended", application.recommendedDay)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/market-reliability", application.marketReliability)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/standings", application.standings)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/performance", application.performance)

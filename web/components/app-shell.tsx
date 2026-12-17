@@ -37,6 +37,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Link href="/" className="brand-link"><Logo /></Link>
         <nav aria-label="Primary navigation">
           <Link href="/" aria-current={current("/")}>Matches</Link>
+          <Link href="/recommended" aria-current={current("/recommended")}>Recommended</Link>
           <Link href="/performance" aria-current={current("/performance")}>Performance</Link>
           <Link href="/predictions" aria-current={current("/predictions")}>External predictions</Link>
           <Link prefetch={false} href="/admin/data-sync" aria-current={current("/admin/data-sync")}>Admin</Link>
@@ -69,6 +70,7 @@ function MobileNavigation({ pathname }: { pathname: string }) {
   return (
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link href="/" aria-current={current("/")}><Icon name="analytics" />Fixtures</Link>
+        <Link href="/recommended" aria-current={current("/recommended")}><Icon name="verified" />Recommended</Link>
         <Link href="/performance" aria-current={current("/performance")}><Icon name="monitoring" />Performance</Link>
         <Link href="/predictions" aria-current={current("/predictions")}><Icon name="table" />Predictions</Link>
         <Link prefetch={false} href="/admin/data-sync" aria-current={current("/admin/data-sync")}><Icon name="science" />Admin</Link>
