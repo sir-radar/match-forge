@@ -273,13 +273,20 @@ def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> TeamIndex:
     rows = cursor.execute(
         """SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
                   name, country, true AS catalogued
-           FROM football.product_teams
-           UNION
-           SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
-                  alias_name AS name, NULL AS country, false AS catalogued
-           FROM football.canonical_team_aliases
-           WHERE active"""
+           FROM football.product_teams"""
     ).fetchall()
+    alias_rows = [
+        {
+            "team_id": team_id,
+            "name": alias_name,
+            "country": country or None,
+            "catalogued": False,
+        }
+        for team_id, alias_name, _norm, country in IdentityResolver(
+            cursor.connection
+        ).active_canonical_alias_rows()
+    ]
+    rows = [*rows, *alias_rows]
     names: dict[str, set[UUID]] = defaultdict(set)
     catalogued: dict[str, set[UUID]] = defaultdict(set)
     countries: dict[UUID, set[str]] = defaultdict(set)
@@ -292,11 +299,8 @@ def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> TeamIndex:
         if row["country"]:
             countries[team].add(country_key(row["country"]))
     claims: dict[str, list[TeamAliasEntry]] = defaultdict(list)
-    for row in cursor.execute(
-        f"""SELECT {TEAM_ALIAS_ENTRY} AS entry FROM football.canonical_team_aliases a
-            WHERE a.active ORDER BY a.alias_id"""  # noqa: S608 - fixed fragment above
-    ).fetchall():
-        for entry in team_alias_entries([row["entry"]]):
+    for raw_entry in IdentityResolver(cursor.connection).active_canonical_alias_entries():
+        for entry in team_alias_entries([raw_entry]):
             claims[normalize_team_name(entry.name)].append(entry)
     return TeamIndex(
         {name: tuple(sorted(teams, key=str)) for name, teams in names.items()},

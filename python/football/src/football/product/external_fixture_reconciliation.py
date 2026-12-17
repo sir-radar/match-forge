@@ -28,6 +28,7 @@ from football.product.external_prediction_recovery import (
     retained_r2bet_binding,
 )
 from football.product.external_predictions import canonical_native_mapping, verified_native_mappings
+from football.product.fixture_matchday_duplicates import resolve_fixtures
 from football.product.fixture_same_event import (
     AUTO_ELIGIBLE,
     MAX_MEMBERS,
@@ -35,7 +36,6 @@ from football.product.fixture_same_event import (
     classify_clusters,
     clusters,
     member_records,
-    resolve_new_fixtures,
     same_event_edges,
 )
 from football.product.resolution_dispositions import (
@@ -473,9 +473,9 @@ def apply_batch(
     written = 0
     for page in batched(fixtures, MAX_MEMBERS, strict=False):
         with connection.transaction():
-            connection.execute("SET LOCAL lock_timeout='2s'")
             connection.execute("SELECT football.authorize_worker_publication()")
-            written += resolve_new_fixtures(connection, page)
+        result = resolve_fixtures(connection, page)
+        written += int((result.get("outcomes") or {}).get("RESOLVED", 0))
     outcomes: Counter[str] = Counter()
     for case in preview["cases"]:
         if case["reason"] in {

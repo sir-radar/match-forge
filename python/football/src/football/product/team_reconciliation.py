@@ -1,4 +1,7 @@
-"""Policy-bound team reconciliation worker for ProductTeamMergeAutomationPolicyV1.
+"""Legacy V1 policy-bound team reconciliation worker (ProductTeamMergeAutomationPolicyV1).
+
+Superseded for new V3 work by ``football.product.team_identity_reconciliation``; retained
+for existing V1 CLI and ``tests/integration/test_team_reconciliation.py`` compatibility.
 
 ``team-reconciliation`` classifies every census candidate under the approved policy
 and records an auditable run. By default it is a dry run: nothing but the run and

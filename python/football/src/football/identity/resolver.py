@@ -317,6 +317,57 @@ class IdentityResolver:
             for team in wanted
         }
 
+    def active_canonical_alias_rows(
+        self, *, normalized_names: Sequence[str] | None = None
+    ) -> list[tuple[UUID, str, str, str]]:
+        """Active canonical team aliases resolved through ``product_team_merge_at``.
+
+        Returns ``(canonical_team_id, alias_name, normalized_name, country)`` rows,
+        optionally filtered to ``normalized_names``.
+        """
+        if normalized_names is not None:
+            wanted = sorted({name for name in normalized_names if name})
+            if not wanted:
+                return []
+            rows = self._execute(
+                """SELECT football.product_team_merge_at(a.team_id, statement_timestamp()),
+                          a.alias_name, a.normalized_name, COALESCE(a.country, '')
+                   FROM football.canonical_team_aliases a
+                   WHERE a.active AND a.normalized_name = ANY(%s)""",
+                (wanted,),
+            )
+        else:
+            rows = self._execute(
+                """SELECT football.product_team_merge_at(a.team_id, statement_timestamp()),
+                          a.alias_name, a.normalized_name, COALESCE(a.country, '')
+                   FROM football.canonical_team_aliases a
+                   WHERE a.active"""
+            )
+        return [
+            (UUID(str(tid)), str(aname), str(nname), str(ctry))
+            for tid, aname, nname, ctry in rows
+        ]
+
+    def active_canonical_alias_entries(self) -> list[dict[str, Any]]:
+        """Active canonical team alias entries with resolved competition and club roots."""
+        rows = self._execute(
+            """SELECT jsonb_build_object(
+                   'name', a.alias_name, 'provider_code', a.provider_code,
+                   'alias_kind', a.alias_kind, 'provenance', a.provenance,
+                   'confidence', a.confidence, 'valid_from', a.valid_from,
+                   'valid_to', a.valid_to, 'scope', a.scope, 'country', a.country,
+                   'team_category', a.team_category,
+                   'competition_id', football.product_competition_root(a.competition_id),
+                   'club', (SELECT jsonb_agg(DISTINCT football.product_team_merge_at(
+                                club.team_id, statement_timestamp()))
+                            FROM unnest(a.same_club_team_ids || a.team_id) club(team_id))
+               )
+               FROM football.canonical_team_aliases a
+               WHERE a.active
+               ORDER BY a.alias_id"""
+        )
+        return [dict(row[0]) for row in rows if row[0] is not None]
+
     def team(self, team_id: UUID, at: datetime | None = None) -> UUID:
         return self.teams((team_id,), at)[team_id]
 

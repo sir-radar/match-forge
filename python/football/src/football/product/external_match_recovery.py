@@ -39,7 +39,7 @@ from football.identity.names import normalize_team_name
 from football.identity.resolver import IdentityResolver
 from football.product import pair_failures
 from football.product.competition_geography import infer_competition_geography
-from football.product.competition_identity import competition_scope
+from football.product.competition_identity import competition_name_key, competition_scope
 from football.product.competition_identity_aliases import Root, load_roots
 from football.product.external_match_investigation import (
     DefaultLiveFixtureRetriever,
@@ -622,7 +622,7 @@ class _Admission:
                 )
             held = self._matching(source)
         if not held:
-            return self._diagnose(source, near)
+            return self._diagnose(source, near, prediction_id=row["prediction_id"])
         selected = _agreed(held, self.allowed)
         listed = [
             {key: item[key] for key in ("provider_code", "provider_match_id", "kickoff_at")}
@@ -725,7 +725,13 @@ class _Admission:
             else {"disposition": "UNDECIDED", "reason": "the provider's admission rules refused it"}
         }
 
-    def _diagnose(self, source: SourcePrediction, near: dict[str, Any] | None) -> _Outcome:
+    def _diagnose(
+        self,
+        source: SourcePrediction,
+        near: dict[str, Any] | None,
+        *,
+        prediction_id: UUID | None = None,
+    ) -> _Outcome:
         """Why no provider observation can stand for the prediction."""
         if not self.allowed:
             return _Outcome("WAITING", "PROVIDER_ACCESS_UNAVAILABLE")
@@ -735,6 +741,12 @@ class _Admission:
             for side, name in (("home", source.home_team), ("away", source.away_team))
         }
         if all(teams.values()) and (elsewhere := self._other_dates(source, teams)):
+            if prediction_id is not None:
+                remapped = self._auto_remap_unambiguous_date_mismatch(
+                    prediction_id, source, elsewhere
+                )
+                if remapped is not None:
+                    return remapped
             return _Outcome("NEEDS_REVIEW", "SOURCE_DATE_MISMATCH", {"fixtures": elsewhere})
         if near is not None:
             return _Outcome("NEEDS_REVIEW", "TEAM_NAME_UNVERIFIED", near)
@@ -745,6 +757,68 @@ class _Admission:
         if unknown:
             return _Outcome("NEEDS_REVIEW", "TEAM_NAME_UNKNOWN", {"unknown_teams": unknown})
         return _Outcome("WAITING", "NOT_LISTED_BY_PROVIDERS", coverage)
+
+    def _auto_remap_unambiguous_date_mismatch(
+        self, prediction_id: UUID, source: SourcePrediction, elsewhere: list[dict[str, Any]]
+    ) -> _Outcome | None:
+        """Auto-remap only when a single VERIFIED non-reversed ±7d fixture agrees on competition."""
+        if len(elsewhere) != 1:
+            return None
+        candidate = elsewhere[0]
+        if candidate["identity_status"] != "VERIFIED" or candidate["reversed"]:
+            return None
+        source_comp_key = competition_name_key(source.competition)
+        cand_comp_key = competition_name_key(candidate["competition"])
+        if not source_comp_key.words or source_comp_key != cand_comp_key:
+            return None
+        kickoff: datetime = candidate["kickoff_at"]
+        corrected_date = kickoff.astimezone(UTC).date()
+        if corrected_date == source.prediction_date:
+            return None
+        with self.connection.transaction():
+            exists = self.connection.execute(
+                """SELECT 1 FROM football.external_prediction_date_corrections
+                   WHERE prediction_id = %s AND corrected_prediction_date = %s""",
+                (prediction_id, corrected_date),
+            ).fetchone()
+            if exists is None:
+                self.connection.execute(
+                    """INSERT INTO football.external_prediction_date_corrections (
+                           prediction_id, corrected_prediction_date, corrected_kickoff_at,
+                           corrected_timezone, reason, evidence, corrected_by
+                       ) VALUES (
+                           %s, %s, %s, 'UTC', 'AUTO_DATE_MISMATCH_REMAPPED', %s::jsonb, %s
+                       )""",
+                    (
+                        prediction_id,
+                        corrected_date,
+                        kickoff.astimezone(UTC),
+                        json.dumps(
+                            {
+                                "fixture_id": str(candidate["fixture_id"]),
+                                "original_prediction_date": source.prediction_date.isoformat(),
+                                "corrected_prediction_date": corrected_date.isoformat(),
+                                "competition": candidate["competition"],
+                            },
+                            sort_keys=True,
+                        ),
+                        "system:external-match-recovery",
+                    ),
+                )
+            self.connection.execute(
+                "SELECT football.enqueue_external_prediction_refresh(%s)",
+                (prediction_id,),
+            )
+        return _Outcome(
+            "WAITING",
+            "AUTO_DATE_MISMATCH_REMAPPED",
+            {
+                "fixture_id": str(candidate["fixture_id"]),
+                "kickoff_at": kickoff.isoformat(),
+                "corrected_prediction_date": corrected_date.isoformat(),
+            },
+            True,
+        )
 
     def _other_dates(
         self, source: SourcePrediction, teams: dict[str, list[UUID]]
@@ -760,7 +834,8 @@ class _Admission:
                              UNION ALL SELECT t,false FROM unnest(%(away)s::uuid[]) t) s
                        CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
                            s.t,statement_timestamp())) m)
-                   SELECT f.fixture_id,f.kickoff_at,c.name,f.home_team_id=ANY(side.away)
+                   SELECT f.fixture_id,f.kickoff_at,c.name,f.home_team_id=ANY(side.away),
+                          f.identity_status
                    FROM side
                    JOIN football.product_fixtures f
                      ON (f.home_team_id=ANY(side.home) AND f.away_team_id=ANY(side.away))
@@ -775,7 +850,13 @@ class _Admission:
                 },
             ).fetchall()
         return [
-            {"fixture_id": row[0], "kickoff_at": row[1], "competition": row[2], "reversed": row[3]}
+            {
+                "fixture_id": row[0],
+                "kickoff_at": row[1],
+                "competition": row[2],
+                "reversed": row[3],
+                "identity_status": row[4],
+            }
             for row in rows
         ]
 
