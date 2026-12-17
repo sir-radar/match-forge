@@ -29,9 +29,11 @@ Never claim work is complete without evidence from the final repository state.
 
 Before implementation, run `make agent-status`, create a task worktree detached from the correct base, create its task branch, then run `make agent-start TASK="<task>" SCOPE=single|multi` inside that worktree. Follow its printed mode. Never edit the primary checkout. See [the agent workflow index](docs/agents/README.md) and [Git delivery](docs/git-delivery.md).
 
+Before proposing or implementing any code change, follow [Reuse-first development](#reuse-first-development): investigate the existing codebase across relevant subsystem boundaries first, prefer reusing, extending, or consolidating existing code over creating new implementations, and include a proportionate Existing Functionality and Reuse Assessment in every task plan.
+
 Use `make local-ci` with no arguments as the default change-aware PR verification. Read [the testing guide](docs/testing.md) and [CI selection](docs/ci.md) first; do not replace an applicable focused Make workflow with an improvised test command. Use `make local-ci-targeted` and `make agent-merge-targeted PR=<n>` only when the classifier says the change is eligible.
 
-A linked task worktree uses the existing shared `mf-dev` PostgreSQL and Redis services, with a separate database and Redis namespace for that worktree. `make agent-start` provisions them through `make up`; check `make dev-services-status` before troubleshooting. `TEST_DATABASE_URL` is supplied inside the integration harness, so its absence from the interactive shell does not mean PostgreSQL is unavailable. Do not start a second development database or container.
+MatchForge runs a shared development environment under Docker Compose project `mf-dev` (`mf-dev-postgres-1` on `127.0.0.1:15432` and `mf-dev-redis-1` on `127.0.0.1:16380`; see [Shared MF dev container](#shared-mf-dev-container)). All agents must reuse these existing `mf-dev` containers with per-worktree database and Redis namespace isolation (`make agent-start` / `make up`; check `make dev-services-status` before troubleshooting). `TEST_DATABASE_URL` is supplied inside the integration harness, so its absence from the interactive shell does not mean PostgreSQL is unavailable. Never create, start, or provision additional containers, Docker stacks, PostgreSQL instances, or Redis instances for individual tasks, branches, or worktrees.
 
 Every normal PR adds one uniquely named declaration at `infrastructure/release/operations/<id>.json`, including documentation-only PRs. A mother PR or sync carries one declaration for each merged change. Use the existing `NONE` classification when no post-deployment operation is needed. Validate each declaration with the existing schema and release checks; do not invent a generic `operation.json` or a no-op mechanism.
 
@@ -88,6 +90,165 @@ Before editing:
 Do not ask for information already available in the repository.
 
 Do not recursively load all documentation or historical evidence by default. Read only what the current task needs. Avoid repeated searches, reads, and tool calls when the answer is already known; run only actions needed to complete or verify the task.
+
+### Reuse-first development
+
+Before proposing or implementing any code change, first investigate the existing codebase for functionality, logic, utilities, services, components, modules, data models, APIs, workflows, or infrastructure that already performs all or part of the requested task.
+
+Prefer reusing, extending, improving, consolidating, or generalizing existing functionality over creating new implementations.
+
+Do not introduce duplicate or competing functionality when an existing implementation can reasonably be extended or adapted to meet the requirement.
+
+This rule applies to every task, including bug fixes, new features, provider integrations, ingestion, identity resolution, fixture and competition management, recommendations, background workers, frontend components, API endpoints, database operations, monitoring, and testing.
+
+#### Required codebase investigation
+
+Before implementation:
+
+1. Read applicable repository and directory-level agent instructions.
+2. Understand the requested behavior and affected subsystem.
+3. Search across relevant subsystem boundaries for existing and partially overlapping functionality (searching for one matching filename or function is not sufficient).
+4. Inspect relevant implementations, their callers, interfaces, and tests.
+5. Identify shared utilities, services, components, database structures, workers, scheduled jobs, validation, reconciliation, retry, and error-handling logic.
+6. Determine whether existing functionality can be extended without breaking current consumers.
+7. Identify competing implementations or inconsistent business rules that the task could consolidate.
+
+#### Implementation decision
+
+Choose the least-complex appropriate approach:
+
+- **Reuse:** Existing functionality already meets the requirement.
+- **Extend:** Existing functionality is suitable but needs additional capability.
+- **Consolidate:** Multiple implementations perform substantially similar work and should be brought under one authoritative implementation.
+- **Extract:** Multiple real consumers would benefit from a shared abstraction.
+- **Create new:** No suitable existing implementation can reasonably meet the requirement.
+
+Creating something new is permitted when justified, but explain why reuse or extension was unsuitable. Do not introduce speculative frameworks, unnecessary abstractions, or oversized refactors just to satisfy the reuse-first policy.
+
+#### No competing implementations
+
+Avoid creating:
+
+- duplicate helpers or business rules;
+- a second service for an existing domain responsibility;
+- competing API endpoints or data-access implementations;
+- separate workers performing an existing scheduled operation;
+- repeated SQL predicates or ranking logic when a shared implementation is appropriate;
+- duplicate frontend components;
+- new configuration mechanisms when existing ones can be extended;
+- new database structures when existing structures can reasonably meet the requirement.
+
+When multiple implementations already exist, investigate whether they should be consolidated while preserving legitimate provider-specific or domain-specific differences.
+
+#### Preserve domain correctness and cross-system consistency
+
+Reuse must not weaken existing domain rules. Before extending or consolidating functionality, verify:
+
+- correct domain semantics and support for the relevant providers and entity categories;
+- appropriate identity and scope rules;
+- caller dependencies, backward compatibility, and data integrity;
+- absence of unintended side effects, coupling, or performance regressions.
+
+Pay particular attention to MatchForge team, competition, season, fixture, provider-mapping, and external-prediction integrity (for example, extend the authoritative team identity resolver rather than adding another team-name matching system, and extend existing canonical fixture and successor mechanisms rather than adding a competing duplicate-resolution path).
+
+Where functionality is shared across modules or layers:
+
+- establish one authoritative implementation where appropriate and route consumers through it;
+- migrate consumers before retiring obsolete implementations;
+- maintain consistent interfaces and business rules while preserving legitimate specialized behavior through explicit interfaces or adapters;
+- avoid unnecessary coupling to internal implementation details, and ensure shared functionality has clear responsibilities and tests.
+
+#### Required reuse assessment
+
+Every task plan must include a concise **Existing Functionality and Reuse Assessment** (kept proportionate to task size — small bug fixes do not require lengthy architecture investigations):
+
+| Assessment | Required information |
+| --- | --- |
+| Existing implementation | Relevant files, modules, functions, services, or components discovered. |
+| Current responsibility | What the existing implementation already handles. |
+| Reuse opportunity | What can be reused, extended, or consolidated. |
+| Gaps | What is genuinely missing. |
+| Implementation decision | Reuse, extend, consolidate, extract, or create new. |
+| Duplication risk | How the proposed change avoids competing implementations. |
+
+### Shared MF dev container
+
+MatchForge already has an existing, running shared development container environment referred to as the **MF dev container** (Docker Compose project `mf-dev` in `compose.dev.yaml`, managed by `scripts/dev_services.py` and `scripts/compose-project.sh`, with containers `mf-dev-postgres-1` on `127.0.0.1:15432` and `mf-dev-redis-1` on `127.0.0.1:16380`).
+
+All agents must use this existing MF dev container for their normal development and testing work.
+
+Agents must not independently create, start, or provision another container, Docker environment, database container, PostgreSQL instance, Redis instance, or equivalent development infrastructure just because they are handling a separate task, branch, worktree, or parallel assignment.
+
+Reuse the existing development environment and its available services. The default approach is to share the infrastructure, not create more infrastructure.
+
+#### Mandatory environment discovery at task start
+
+At the start of every task, after reading instructions and before setting up development infrastructure:
+
+1. Locate `compose.dev.yaml`, `README.md#compose-projects`, and `docs/agents/README.md`.
+2. Check `make dev-services-status` (and `docker ps --filter "label=com.docker.compose.project=mf-dev"` if needed) to confirm `mf-dev-postgres-1` and `mf-dev-redis-1` are running and healthy.
+3. Confirm available shared services (`postgres`, `redis`) and established connection workflows (`<worktree-git-dir>/matchforge-dev.env` loaded by repository Make targets; `TEST_DATABASE_URL` supplied by the integration harness).
+4. Confirm how the current task or worktree accesses its isolated development data (`mf_dev_<folder>_<id>` PostgreSQL database and `mf:<id>:` Redis namespace provisioned by `make agent-start` / `make up`).
+
+Never guess container names, connection details, database names, or ownership, and never create replacement infrastructure merely because connection instructions were not immediately found.
+
+#### Prohibited container practices
+
+For ordinary development work, do not:
+
+- create a new Docker container for an individual agent;
+- create a separate PostgreSQL or Redis container for an individual task;
+- start another Docker Compose stack that duplicates `mf-dev` services;
+- provision a separate VM or equivalent development environment when `mf-dev` can serve the task;
+- recreate `mf-dev` because an agent prefers a clean environment;
+- duplicate existing development infrastructure for separate branches, worktrees, or parallel agents.
+
+#### Database and development data operations
+
+Agents share the `mf-dev` infrastructure, not necessarily the same mutable dataset. Follow MatchForge's worktree isolation conventions (`mf_dev_<folder>_<id>` database with a non-superuser role, `mf:<id>:` Redis ACL namespace, and disposable integration databases managed by `scripts/integration.sh` and `scripts/storage-integration.sh`):
+
+- Permitted on `mf-dev` using task/worktree isolation: task-specific databases/schemas, task-owned table DDL, `make migrate` against isolated dev databases, seeding/resetting task-specific data (`make dev-reset`), running integration tests, development queries/troubleshooting, and cleaning up task-owned resources (`make clean`).
+- Before any destructive operation: (1) identify the exact database, schema, table, or resource; (2) establish that it belongs exclusively to the current task or worktree; (3) check whether another agent, worktree, or ongoing test may be using it; (4) confirm the operation cannot damage shared development data or another task's work; and (5) restrict destructive cleanup to verified task-owned resources.
+- Never assume a development database, table, volume, or service is disposable; never drop or reset shared databases, shared schemas, shared tables, container volumes, or resources owned by another agent without explicit authorization; and never run destructive migrations against the operating/production stack (`football-forecasting`) for ordinary development verification.
+
+#### Shared container lifecycle and concurrency
+
+Because `mf-dev` is shared infrastructure:
+
+- do not stop, delete, recreate, or restart `mf-dev` containers for an individual task (`make down` in a worktree leaves `mf-dev` running);
+- do not remove `mf-dev` volumes (`postgres-data`, `redis-data`) to obtain a clean environment;
+- do not change global service configuration in a way that breaks other agents;
+- do not interrupt another agent's running tests or database operations, and do not assume exclusive access to shared services;
+- avoid conflicting migrations, test resets, and destructive database operations against resources used by other tasks;
+- use task/worktree-specific resource names and coordinate operations that require shared service configuration changes;
+- on locks, unavailable resources, or connection failures, diagnose the issue and use safe retries or isolation — never create another container.
+
+#### Unavailable or unhealthy MF dev container
+
+If `mf-dev` is stopped, unreachable, or unhealthy:
+
+1. Diagnose why it is unavailable.
+2. Inspect actual status, logs (`make dev-services-status`, `docker ps`, `docker logs`), and documented recovery procedures (`compose.dev.yaml`, `README.md#compose-projects`).
+3. Determine whether the existing containers can be safely recovered.
+4. Avoid deleting or recreating them.
+5. Do not create a replacement container or duplicate services to bypass the problem.
+
+If recovery requires an operation that could disrupt other agents or damage persistent data, stop before that operation and report the issue. Only provision replacement infrastructure when the existing environment is demonstrably unusable and the user has explicitly authorized that exception.
+
+#### Environment reporting
+
+Every task report involving development or testing must briefly identify:
+
+| Item | Required reporting |
+| --- | --- |
+| Development environment | Whether the existing `mf-dev` container environment was used. |
+| Container status | Whether `mf-dev-postgres-1` and `mf-dev-redis-1` were running and healthy when checked. |
+| Shared services | Which existing development services were reused (`postgres`, `redis`). |
+| Database isolation | Which established task/worktree isolation method was used. |
+| New containers | Confirm that no additional container or duplicate development service was created. |
+| Cleanup | Identify any task-owned resources removed or retained. |
+
+For documentation-only tasks that do not require the development environment, do not start containers unnecessarily.
 
 ### Preserve user work
 
@@ -874,6 +1035,8 @@ Task-introduced obsolete code is removed.
 Phase gates are real gates.
 Wayfinder completion returns control to the owner.
 Evidence is required for completion.
+Investigate first; reuse, extend, or consolidate before creating new code.
+Share the existing mf-dev infrastructure; isolate task-owned data.
 ```
 
 ## Supporting Documents
@@ -1000,7 +1163,7 @@ Direct source navigation (`rg`, `git grep`, `git ls-files`, and focused source r
 - Continue independent eligible work when another task is blocked; do not request redundant approvals for already authorized actions.
 - Avoid unnecessary alternative implementations, speculative refactoring, and parallel architectures; follow the shortest safely executable critical path.
 - Never sacrifice correctness, data integrity, security, required verification, or permanent recurrence prevention for token efficiency.
-- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, task-specific Docker containers, temporary databases, and redundant temporary artifacts (and obsolete local branches unless the owner specifies otherwise). Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, worktree-owned database and Redis namespace, temporary databases, and redundant temporary artifacts (and obsolete local branches unless the owner specifies otherwise). Never delete or stop the shared `mf-dev` containers or volumes; remove an isolated container stack only if one was explicitly authorized. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence.
 
 # Mandatory Finding-to-Resolution Accountability
 
