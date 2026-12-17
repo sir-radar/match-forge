@@ -63,14 +63,47 @@ def _occurrence(target: str, member: str, kickoff: str) -> str:
 # One real match (see the module docstring). Format with the target and member aliases.
 SAME_OCCURRENCE = _occurrence("{t}", "{m}", "{m}.kickoff_at")
 
-_SERVED = f"""
+_SUCCESSOR_SERVED_SQL = f"""
 SELECT s.successor_fixture_id FROM football.product_fixture_successors s
 JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
 JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
 WHERE s.member_fixture_id=%(member)s
   AND {_occurrence("target", "member", "%(kickoff)s")}
 """
-SERVED_FIXTURE_SQL = _SERVED
+
+
+def served_fixture_sql(alias: str = "f", *, offset_zero: bool = True) -> str:
+    """Authoritative SQL predicate selecting served, non-quarantined canonical fixtures."""
+    suffix = "\n        OFFSET 0" if offset_zero else ""
+    return f"""NOT EXISTS (
+        SELECT 1 FROM football.fixture_identity_resolutions r
+        WHERE r.member_fixture_id={alias}.fixture_id AND r.active
+          AND r.resolution_status<>'UNIQUE'
+          AND NOT (r.resolution_status='DUPLICATE_RESOLVED'
+                   AND r.representative_fixture_id={alias}.fixture_id){suffix})
+    AND NOT EXISTS (
+        SELECT 1 FROM football.product_result_quarantines q
+        WHERE q.fixture_id={alias}.fixture_id AND q.released_at IS NULL{suffix})"""
+
+
+SERVED_FIXTURE_SQL = served_fixture_sql("f")
+
+
+def canonical_survivor_core_rank(
+    *,
+    final: bool,
+    has_history: bool = False,
+    verified: bool,
+    holds_predictions: bool = False,
+    single_owned_predictions: bool = False,
+) -> tuple[bool, bool, bool, bool]:
+    """Core evidence rank (elements [0:4] of ``canonical_survivor_rank``)."""
+    return (
+        not final,
+        not has_history,
+        not verified,
+        single_owned_predictions and not holds_predictions,
+    )
 
 
 def canonical_survivor_rank(
@@ -84,29 +117,38 @@ def canonical_survivor_rank(
     provider_count: int = 0,
     has_round_name: bool = False,
     exact_kickoff: bool = True,
+    extra_tie_breakers: tuple[Any, ...] = (),
     fixture_id: Any = None,
-) -> tuple[bool, bool, bool, bool, bool, bool, int, bool, str]:
+) -> tuple[Any, ...]:
     """Single authoritative survivor-ranking key across fixture duplicate resolvers.
 
     Lower tuple wins (use with ``min``). Preserves final results, existing history,
     verified identity, prediction ownership, Soccerway primary authority, and stable ID.
+    Any ``extra_tie_breakers`` (such as status priority and ``updated_at``) are evaluated
+    immediately before the final deterministic ``fixture_id`` tie-breaker.
     """
     return (
-        not final,
-        not has_history,
-        not verified,
-        single_owned_predictions and not holds_predictions,
+        *canonical_survivor_core_rank(
+            final=final,
+            has_history=has_history,
+            verified=verified,
+            holds_predictions=holds_predictions,
+            single_owned_predictions=single_owned_predictions,
+        ),
         not exact_kickoff,
         not primary_authority,
         -provider_count,
         not has_round_name,
+        *extra_tie_breakers,
         str(fixture_id),
     )
 
 
 def served_fixture_for(connection: Connection[Any], fixture_id: UUID, kickoff: datetime) -> UUID:
     """The served fixture a hidden copy's observation at ``kickoff`` updates."""
-    row = connection.execute(_SERVED, {"member": fixture_id, "kickoff": kickoff}).fetchone()
+    row = connection.execute(
+        _SUCCESSOR_SERVED_SQL, {"member": fixture_id, "kickoff": kickoff}
+    ).fetchone()
     return row[0] if row is not None else fixture_id
 
 

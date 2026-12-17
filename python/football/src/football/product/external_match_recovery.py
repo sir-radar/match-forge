@@ -39,7 +39,11 @@ from football.identity.names import normalize_team_name
 from football.identity.resolver import IdentityResolver
 from football.product import pair_failures
 from football.product.competition_geography import infer_competition_geography
-from football.product.competition_identity import competition_name_key, competition_scope
+from football.product.competition_identity import (
+    competition_name_key,
+    competition_scope,
+    country_slug,
+)
 from football.product.competition_identity_aliases import Root, load_roots
 from football.product.external_match_investigation import (
     DefaultLiveFixtureRetriever,
@@ -67,6 +71,7 @@ from football.product.external_prediction_matching import (
     search_window,
 )
 from football.product.external_prediction_recovery import reconcile_pending_prediction
+from football.product.fixture_lineage import served_fixture_sql
 from football.product.provider_admission import provider_permission
 
 LOGGER = logging.getLogger(__name__)
@@ -758,41 +763,80 @@ class _Admission:
             return _Outcome("NEEDS_REVIEW", "TEAM_NAME_UNKNOWN", {"unknown_teams": unknown})
         return _Outcome("WAITING", "NOT_LISTED_BY_PROVIDERS", coverage)
 
-    def _auto_remap_unambiguous_date_mismatch(
-        self, prediction_id: UUID, source: SourcePrediction, elsewhere: list[dict[str, Any]]
-    ) -> _Outcome | None:
-        """Auto-remap only when a single VERIFIED non-reversed ±7d fixture agrees on competition."""
-        if len(elsewhere) != 1:
+    @staticmethod
+    def _eligible_date_mismatch_candidate(
+        source: SourcePrediction, elsewhere: list[dict[str, Any]]
+    ) -> tuple[dict[str, Any], datetime, date] | None:
+        if source.native_contradicted or source.conflicting_evidence or len(elsewhere) != 1:
             return None
         candidate = elsewhere[0]
-        if candidate["identity_status"] != "VERIFIED" or candidate["reversed"]:
+        if (
+            candidate["identity_status"] != "VERIFIED"
+            or candidate["reversed"]
+            or candidate.get("status") in {"POSTPONED", "CANCELLED", "ABANDONED"}
+        ):
             return None
         source_comp_key = competition_name_key(source.competition)
         cand_comp_key = competition_name_key(candidate["competition"])
         if not source_comp_key.words or source_comp_key != cand_comp_key:
             return None
+        source_slug = country_slug(
+            infer_competition_geography(source.source_code, source.competition) or ""
+        )
+        cand_slug = country_slug(
+            candidate.get("geographic_scope") or candidate.get("country") or ""
+        )
+        if source_slug and (not cand_slug or source_slug != cand_slug):
+            return None
         kickoff: datetime = candidate["kickoff_at"]
         corrected_date = kickoff.astimezone(UTC).date()
-        if corrected_date == source.prediction_date:
+        delta = abs((corrected_date - source.prediction_date).days)
+        if delta == 0 or delta > 7:
             return None
+        return candidate, kickoff, corrected_date
+
+    def _auto_remap_unambiguous_date_mismatch(
+        self, prediction_id: UUID, source: SourcePrediction, elsewhere: list[dict[str, Any]]
+    ) -> _Outcome | None:
+        """Auto-remap only when a single VERIFIED, served, non-contradicted ±7d fixture agrees."""
+        eligible = self._eligible_date_mismatch_candidate(source, elsewhere)
+        if eligible is None:
+            return None
+        candidate, kickoff, corrected_date = eligible
         with self.connection.transaction():
-            exists = self.connection.execute(
-                """SELECT 1 FROM football.external_prediction_date_corrections
-                   WHERE prediction_id = %s AND corrected_prediction_date = %s""",
-                (prediction_id, corrected_date),
+            if contextual_refresh_hold(self.connection, prediction_id):
+                return None
+            eff = self.connection.execute(
+                """SELECT effective_match_status, effective_fixture_id
+                   FROM football.external_prediction_effective
+                   WHERE prediction_id = %s""",
+                (prediction_id,),
             ).fetchone()
-            if exists is None:
+            if eff is not None and eff[0] == "MATCHED" and eff[1] is not None:
+                return None
+            prior = self.connection.execute(
+                """SELECT corrected_prediction_date, corrected_by
+                   FROM football.external_prediction_date_corrections
+                   WHERE prediction_id = %s
+                   ORDER BY corrected_at DESC, correction_id DESC
+                   LIMIT 1""",
+                (prediction_id,),
+            ).fetchone()
+            if prior is not None:
+                prior_date, prior_by = prior
+                if prior_by != "system:external-match-recovery" or prior_date != corrected_date:
+                    return None
+            else:
                 self.connection.execute(
                     """INSERT INTO football.external_prediction_date_corrections (
                            prediction_id, corrected_prediction_date, corrected_kickoff_at,
                            corrected_timezone, reason, evidence, corrected_by
                        ) VALUES (
-                           %s, %s, %s, 'UTC', 'AUTO_DATE_MISMATCH_REMAPPED', %s::jsonb, %s
+                           %s, %s, NULL, NULL, 'AUTO_DATE_MISMATCH_REMAPPED', %s::jsonb, %s
                        )""",
                     (
                         prediction_id,
                         corrected_date,
-                        kickoff.astimezone(UTC),
                         json.dumps(
                             {
                                 "fixture_id": str(candidate["fixture_id"]),
@@ -825,24 +869,28 @@ class _Admission:
     ) -> list[dict[str, Any]]:
         """The same two teams in the catalogue on a day the source did not print."""
         day = datetime(*source.prediction_date.timetuple()[:3], tzinfo=UTC)
+        served_sql = served_fixture_sql("f", offset_zero=True)
         with self.connection.transaction():
             rows = self.connection.execute(
-                """WITH side AS (
-                       SELECT array_agg(m) FILTER (WHERE s.home) AS home,
-                              array_agg(m) FILTER (WHERE NOT s.home) AS away
-                       FROM (SELECT t,true AS home FROM unnest(%(home)s::uuid[]) t
-                             UNION ALL SELECT t,false FROM unnest(%(away)s::uuid[]) t) s
-                       CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
-                           s.t,statement_timestamp())) m)
-                   SELECT f.fixture_id,f.kickoff_at,c.name,f.home_team_id=ANY(side.away),
-                          f.identity_status
-                   FROM side
-                   JOIN football.product_fixtures f
-                     ON (f.home_team_id=ANY(side.home) AND f.away_team_id=ANY(side.away))
-                     OR (f.home_team_id=ANY(side.away) AND f.away_team_id=ANY(side.home))
-                   JOIN football.product_competitions c ON c.competition_id=f.competition_id
-                   WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s
-                   ORDER BY f.kickoff_at,f.fixture_id LIMIT 5""",
+                f"""WITH side AS (
+                        SELECT array_agg(m) FILTER (WHERE s.home) AS home,
+                               array_agg(m) FILTER (WHERE NOT s.home) AS away
+                        FROM (SELECT t,true AS home FROM unnest(%(home)s::uuid[]) t
+                              UNION ALL SELECT t,false FROM unnest(%(away)s::uuid[]) t) s
+                        CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
+                            s.t,statement_timestamp())) m)
+                    SELECT f.fixture_id,f.kickoff_at,c.name,f.home_team_id=ANY(side.away),
+                           f.identity_status,f.status,c.country,c.geographic_scope,
+                           football.product_competition_root(f.competition_id) AS competition_root
+                    FROM side
+                    JOIN football.product_fixtures f
+                      ON (f.home_team_id=ANY(side.home) AND f.away_team_id=ANY(side.away))
+                      OR (f.home_team_id=ANY(side.away) AND f.away_team_id=ANY(side.home))
+                    JOIN football.product_competitions c ON c.competition_id=f.competition_id
+                    WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s
+                      AND f.status NOT IN ('POSTPONED','CANCELLED','ABANDONED')
+                      AND {served_sql}
+                    ORDER BY f.kickoff_at,f.fixture_id LIMIT 5""",
                 {
                     **teams,
                     "start": day - DATE_SEARCH,
@@ -856,6 +904,10 @@ class _Admission:
                 "competition": row[2],
                 "reversed": row[3],
                 "identity_status": row[4],
+                "status": row[5],
+                "country": row[6],
+                "geographic_scope": row[7],
+                "competition_root": row[8],
             }
             for row in rows
         ]

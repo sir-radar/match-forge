@@ -153,13 +153,11 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
         team.names.add(name)
         if country:
             team.countries.add(country)
-    for team_id, _aname, norm_name, country in IdentityResolver(
+    for team_id, _aname, norm_name, _country in IdentityResolver(
         connection
     ).active_canonical_alias_rows(normalized_names=alias_list):
         team = teams.setdefault(team_id, Team(team_id))
         team.names.add(norm_name)
-        if country:
-            team.countries.add(country)
     for team_id, team in teams.items():
         team.squad_side = team_id in squad_sides
     add_team_countries(connection, teams)

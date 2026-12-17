@@ -55,7 +55,7 @@ from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product import pair_failures
 from football.product.domain import sha256_json
 from football.product.fixture_lineage import canonical_pairing as _canonical
-from football.product.fixture_lineage import canonical_survivor_rank
+from football.product.fixture_lineage import canonical_survivor_rank, served_fixture_sql
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 RESOLUTION_VERSION = "ProductFixtureSameDayV1"
@@ -67,17 +67,7 @@ DATE_ONLY = time(23, 59, 59, 999999)
 
 # OFFSET 0 keeps each check a per-row index probe: as an anti-join the planner hashes
 # every active resolution and quarantine (about 3 s on production) for a few hundred rows.
-SERVED = """NOT EXISTS (
-        SELECT 1 FROM football.fixture_identity_resolutions r
-        WHERE r.member_fixture_id={f}.fixture_id AND r.active
-          AND r.resolution_status<>'UNIQUE'
-          AND NOT (r.resolution_status='DUPLICATE_RESOLVED'
-                   AND r.representative_fixture_id={f}.fixture_id)
-        OFFSET 0)
-    AND NOT EXISTS (
-        SELECT 1 FROM football.product_result_quarantines q
-        WHERE q.fixture_id={f}.fixture_id AND q.released_at IS NULL
-        OFFSET 0)"""
+SERVED = served_fixture_sql("{f}", offset_zero=True)
 
 # An inactive duplicate decision was reversed, not only superseded by a newer one (a chain
 # re-pointed at its final survivor). A recorded reversal names the decision's request;
@@ -151,6 +141,8 @@ SELECT f.fixture_id,f.competition_id,f.home_team_id,f.away_team_id,f.kickoff_at,
                WHERE b.fixture_id=f.fixture_id AND b.match_status='MATCHED') AS predictions,
        EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
                WHERE c.canonical_match_id=f.fixture_id) AS result_conflict,
+       (SELECT count(DISTINCT m.provider_id) FROM football.match_provider_mappings m
+        WHERE m.match_id=f.fixture_id AND m.valid_to IS NULL) AS provider_count,
        {reversed} AS reversed,
        (SELECT count(*) FROM football.product_fixtures o
         WHERE o.fixture_id<>f.fixture_id
@@ -198,6 +190,7 @@ class Copy:
     result_conflict: bool
     elsewhere: int
     reversed: bool = False
+    provider_count: int = 0
 
     @property
     def final(self) -> bool:
@@ -222,8 +215,9 @@ def representative(copies: Sequence[Copy]) -> Copy:
         key=lambda c: canonical_survivor_rank(
             final=c.final,
             verified=c.verified,
+            holds_predictions=c.predictions,
             exact_kickoff=c.exact,
-            provider_count=int(c.forecasts),
+            provider_count=c.provider_count,
             fixture_id=c.fixture_id,
         ),
     )
@@ -266,6 +260,7 @@ def _copies(connection: Connection[Any], members: Sequence[UUID]) -> list[Copy]:
             result_conflict=row["result_conflict"],
             elsewhere=row["elsewhere"],
             reversed=row["reversed"],
+            provider_count=int(row.get("provider_count") or 0),
         )
         for row in rows
     ]
