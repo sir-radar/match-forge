@@ -57,8 +57,8 @@ var (
 		"soccerway": SyncSoccerwayLive, "soccervital": SyncSoccerVitalLive, "btfscores": SyncBTFScoresLive, "api_football": SyncMVP}
 	historySyncTypes = []SyncType{SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
 		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncExternalMatchRecovery, SyncHighProbabilitySettlement, SyncFotMob, SyncPitchAPI,
-		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
-		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures, SyncStatisticsRecovery,
+		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance, SyncOfficialSources,
+		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures, SyncSoccerwayStandings, SyncStatisticsRecovery,
 		SyncProviderIntegrity, SyncProviderCoverageAudit, SyncCoverageGapRepair,
 		SyncRetryRecoverableMappings, SyncSoccerVital, SyncSoccerVitalLive, SyncBTFScores, SyncBTFScoresLive}
 )

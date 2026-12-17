@@ -275,3 +275,24 @@ func verifyMarketScopeRows(t *testing.T, search string, result MarketScopes) int
 	}
 	return len(scopes)
 }
+
+func TestHistorySyncTypesParity(t *testing.T) {
+	allNonBackup := []SyncType{
+		SyncMVP, SyncOpenFootball, SyncFootballDataUK, SyncHistoryBackfill, SyncForecastRefresh,
+		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement,
+		SyncExternalMatchRecovery, SyncHighProbabilitySettlement, SyncFotMob, SyncPitchAPI,
+		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
+		SyncOfficialSources, SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures,
+		SyncSoccerwayStandings, SyncStatisticsRecovery, SyncProviderIntegrity,
+		SyncProviderCoverageAudit, SyncCoverageGapRepair, SyncRetryRecoverableMappings,
+		SyncSoccerVital, SyncSoccerVitalLive, SyncBTFScores, SyncBTFScoresLive,
+	}
+	for _, kind := range allNonBackup {
+		if _, err := historyTypes(string(kind), ""); err != nil {
+			t.Fatalf("historyTypes(%q) returned unexpected error: %v", kind, err)
+		}
+	}
+	if _, err := historyTypes(string(SyncManualBackup), ""); err == nil {
+		t.Fatal("historyTypes(MANUAL_BACKUP) should be rejected")
+	}
+}

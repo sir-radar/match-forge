@@ -41,7 +41,7 @@ func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibili
 		ProviderRetryAt *time.Time            `json:"provider_retry_at"`
 		ProviderLevels  map[string]string     `json:"provider_levels"`
 	}
-	types := append(append([]SyncType{}, historySyncTypes...), SyncOfficialSources, SyncManualBackup)
+	types := append(append([]SyncType{}, historySyncTypes...), SyncManualBackup)
 	err := runner.pool.QueryRow(ctx, `
 		SELECT jsonb_build_object(
 			'lanes', (SELECT jsonb_object_agg(t,football.sync_run_lanes(t,'{}'))

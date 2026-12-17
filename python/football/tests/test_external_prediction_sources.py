@@ -1,4 +1,6 @@
 from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
 
 import pytest
 from football.product.external_prediction_sources import (
@@ -705,3 +707,76 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
         '{"@type":"SportsEvent","startDate":"2026-09-30T17:45:00+00:00"}</script>'
     )
     assert extract_predictz_match_kickoff(match_html) == datetime(2026, 9, 30, 17, 45, tzinfo=UTC)
+
+
+def test_run_external_html_import_skips_synchronous_settlement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+    import json
+    from types import SimpleNamespace
+
+    import football.product.cli as cli
+    import football.product.external_prediction_recovery as recovery
+    import football.product.external_predictions as ext_preds
+    import football.product.public_reports as public_reports
+
+    html_file = tmp_path / "predictz.html"
+    html_file.write_text(
+        """
+        <html><body>
+        <h1>Football Predictions For Wednesday, September 30th, 2026</h1>
+        <div class="pttable mb30">
+          <div class="pttd ptlg"><h2>
+            <a href="/predictions/england/premier-league/">Premier League Tips</a></h2></div>
+          <div class="pttr ptcnt">
+            <div class="pttd ptprd"><div class="ptpredboxsml ngreen">Home 2-0</div></div>
+            <div class="pttd ptgame">
+              <a href="/predictions/england/premier-league/1220666/">Arsenal v Chelsea</a></div>
+            <div class="pttd ptodds">
+              <a class="btnstsm" data-home="Arsenal" data-away="Chelsea" data-odds="1.75">1.75</a>
+            </div>
+          </div>
+        </div>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+
+    retained_calls: list[dict[str, Any]] = []
+
+    class DummyConn:
+        def __enter__(self) -> "DummyConn":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(cli.psycopg, "connect", lambda _url: DummyConn())
+
+    def fake_retain(connection: object, rows: list[Any], **kwargs: Any) -> Any:
+        retained_calls.append({"rows": rows, **kwargs})
+        return SimpleNamespace(inserted=len(rows), existing=0)
+
+    def fail_sync(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("should not run settlement or reports synchronously")
+
+    monkeypatch.setattr(ext_preds, "retain_predictions", fake_retain)
+    monkeypatch.setattr(recovery, "reconcile_external_predictions", fail_sync)
+    monkeypatch.setattr(public_reports, "run_public_reports", fail_sync)
+
+    args = argparse.Namespace(
+        source="predictz",
+        import_html_file=html_file,
+        database_url="postgresql://unused",
+    )
+    assert cli._run_external_html_import(args) == 0
+    assert len(retained_calls) == 1
+    assert retained_calls[0]["source_code"] == "predictz"
+    assert retained_calls[0]["commit"] is True
+    assert retained_calls[0]["date_validated"] is True
+    output = json.loads(capsys.readouterr().out)
+    assert output["status"] == "IMPORTED"
+    assert output["prediction_date"] == TARGET_DATE.isoformat()
+    assert output["inserted"] == output["parsed"]
+    assert output["parsed"] >= 1

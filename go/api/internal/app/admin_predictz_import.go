@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -82,6 +83,10 @@ func (application *App) importPredictZHTML(response http.ResponseWriter, request
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			application.publicError(response, http.StatusGatewayTimeout, "PredictZ HTML import timed out")
+			return
+		}
 		message := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr.buffer.String()), "error:"))
 		if message == "" {
 			message = "Could not import PredictZ HTML file"
@@ -89,7 +94,33 @@ func (application *App) importPredictZHTML(response http.ResponseWriter, request
 		application.publicError(response, http.StatusBadRequest, message)
 		return
 	}
+	payload := stdout.buffer.Bytes()
+	application.schedulePredictZImportSettlement(request, payload)
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(http.StatusOK)
-	_, _ = response.Write(stdout.buffer.Bytes())
+	_, _ = response.Write(payload)
+}
+
+func (application *App) schedulePredictZImportSettlement(request *http.Request, payload []byte) {
+	if application.syncRunner == nil {
+		return
+	}
+	var imported struct {
+		PredictionDate string `json:"prediction_date"`
+	}
+	if err := json.Unmarshal(payload, &imported); err != nil || strings.TrimSpace(imported.PredictionDate) == "" {
+		return
+	}
+	bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer bgCancel()
+	_, err := application.syncRunner.Start(bgCtx, SyncRequest{
+		Type:           SyncExternalSettlement,
+		FromDate:       imported.PredictionDate,
+		Date:           imported.PredictionDate,
+		ExternalSource: "predictz",
+		Initiator:      adminInitiator(request),
+	})
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) && application.logger != nil {
+		application.logger.Warn("schedule predictz import settlement failed", "prediction_date", imported.PredictionDate, "error", err)
+	}
 }
