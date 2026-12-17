@@ -50,20 +50,11 @@ def _lookup_competition_id(
 def _lookup_team_id(
     connection: Connection[Any], provider_code: str, provider_team_id: str, observed_at: datetime
 ) -> UUID | None:
-    row = connection.execute(
-        """
-        SELECT football.product_team_merge_at(tpm.team_id, %s)
-        FROM football.team_provider_mappings tpm
-        JOIN football.providers p ON p.id = tpm.provider_id
-        WHERE p.code = %s
-          AND tpm.provider_team_id = %s
-          AND tpm.valid_to IS NULL
-        ORDER BY tpm.first_seen_at
-        LIMIT 1
-        """,
-        (observed_at, provider_code, provider_team_id),
-    ).fetchone()
-    return cast(UUID, row[0]) if row is not None and row[0] is not None else None
+    return (
+        IdentityResolver(connection)
+        .provider_team(provider_code, provider_team_id, at=observed_at)
+        .canonical_id
+    )
 
 
 def _parse_api_football_row(
@@ -122,7 +113,9 @@ def _parse_api_football_league(
     groups = league.get("standings")
     if not isinstance(groups, list) or not groups:
         return [], 0
-    team_index = load_competition_team_index(connection, competition_id)
+    team_index = load_competition_team_index(
+        connection, competition_id, provider_code=PROVIDER_CODE
+    )
     multi_group = len(groups) > 1
     grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
     unmapped_scopes: set[tuple[str, str]] = set()
@@ -240,7 +233,9 @@ def _parse_football_data_org_tables(
     standings = payload.get("standings")
     if not isinstance(standings, list):
         return [], 0
-    team_index = load_competition_team_index(connection, competition_id)
+    team_index = load_competition_team_index(
+        connection, competition_id, provider_code=FALLBACK_PROVIDER_CODE
+    )
 
     total_blocks = [
         block for block in standings if isinstance(block, Mapping) and block.get("type") == "TOTAL"

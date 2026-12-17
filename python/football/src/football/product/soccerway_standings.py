@@ -208,9 +208,7 @@ def _resolve_soccerway_table(
             f"{_INCOMPLETE_TABLE_ERROR}: missing group name for stage {table.stage_name!r}",
         )
 
-    resolved_ids, unmapped = _resolve_table_team_ids(
-        connection, team_index, table, observed_at
-    )
+    resolved_ids, unmapped = _resolve_table_team_ids(connection, team_index, table, observed_at)
     if unmapped:
         sample = ", ".join(unmapped[:3])
         return None, f"{_UNMAPPED_TEAM_ERROR}: {len(unmapped)}/{len(table.rows)} [{sample}]"
@@ -255,7 +253,7 @@ def _persist_competition_tables(
     if not real_tables:
         return 0, synthetic_skipped, _NO_FEED_ERROR
 
-    team_index = load_competition_team_index(connection, comp_id)
+    team_index = load_competition_team_index(connection, comp_id, provider_code=SOCCERWAY_PROVIDER)
     distinct_groups = {t.group_name.strip().lower() for t in real_tables if t.group_name.strip()}
     distinct_stages = {t.stage_name.strip().lower() for t in real_tables if t.stage_name.strip()}
     multi_group = len(distinct_groups) > 1
@@ -418,11 +416,26 @@ def _sync_one_competition(
 
     try:
         with connection.transaction():
-            persisted, _, table_error = _persist_competition_tables(
+            persisted, skipped, table_error = _persist_competition_tables(
                 connection, comp_id, effective_season, all_tables, observed_at, summary
             )
             if persisted > 0:
                 sync_latest_product_standings_from_snapshots(connection, [comp_id])
+                summary["competitions_updated"] += 1
+                summary["latest_updated"] += 1
+                if skipped > 0 and table_error is not None:
+                    err_msg = table_error[:300]
+                    _record_sync_checkpoint(
+                        connection,
+                        comp_id,
+                        observed_at=observed_at,
+                        next_attempt_at=observed_at + _backoff_interval(failed_requests + 1),
+                        succeeded=False,
+                        error=err_msg,
+                        reset_failures=False,
+                    )
+                    _bump_failure_summary(summary, err_msg)
+                    return False
                 next_at = observed_at + (
                     _ACTIVE_REFRESH_INTERVAL if is_active else _SWEEP_REFRESH_INTERVAL
                 )
@@ -435,8 +448,6 @@ def _sync_one_competition(
                     error=None,
                     reset_failures=True,
                 )
-                summary["competitions_updated"] += 1
-                summary["latest_updated"] += 1
                 return True
             if table_error == _NO_FEED_ERROR:
                 _record_sync_checkpoint(
@@ -555,7 +566,7 @@ def _query_due_competitions(
             LEFT JOIN football.product_provider_refresh_state ss
               ON ss.provider_code = %s
              AND ss.resource_name = %s || c.competition_id::text
-            WHERE {' AND '.join(filters)}
+            WHERE {" AND ".join(filters)}
             GROUP BY c.competition_id, c.name, c.season_label,
                      ss.last_attempt_at, ss.last_success_at, ss.failed_requests
         )
@@ -589,9 +600,7 @@ def sync_soccerway_standings(
     ).fetchone()
     total_eligible = int(eligible_row[0]) if eligible_row is not None else 0
 
-    rows = _query_due_competitions(
-        connection, competition=competition, limit=limit, force=force
-    )
+    rows = _query_due_competitions(connection, competition=competition, limit=limit, force=force)
     summary: dict[str, Any] = {
         "total_eligible_competitions": total_eligible,
         "competitions_attempted": len(rows),
@@ -748,10 +757,20 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         """
     ).fetchall()
 
+    knockout_re = (
+        r"\m(knockout|playoffs?|play offs?|round of (128|64|32|16)|last (32|16)"
+        r"|quarter ?finals?|1/4 finals?|semi ?finals?|1/2 finals?|third place"
+        r"|3rd place|preliminary|qualifying|qualification|replays?|finals?)\M"
+    )
     fixture_row = connection.execute(
         """
         WITH vf AS (
             SELECT f.fixture_id, f.competition_id, c.competition_type,
+                   COALESCE(f.round_name, '') AS round_name,
+                   (
+                       c.competition_type = 'CUP'
+                       OR lower(COALESCE(f.round_name, '')) ~ %s
+                   ) AS is_cup_or_knockout,
                    football.product_team_merge_at(f.home_team_id, statement_timestamp()) AS home_id,
                    football.product_team_merge_at(f.away_team_id, statement_timestamp()) AS away_id
             FROM football.product_fixtures f
@@ -770,8 +789,16 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
               AND s.source_provider_code <> 'matchforge_results'
               AND s.captured_at >= clock_timestamp() - interval '14 days'
         ),
+        sync_err AS (
+            SELECT replace(resource_name, 'standings-sync:', '')::uuid AS competition_id,
+                   last_error
+            FROM football.product_provider_refresh_state
+            WHERE provider_code = 'soccerway'
+              AND resource_name LIKE 'standings-sync:%%'
+        ),
         cov AS (
             SELECT vf.*,
+                   se.last_error,
                    (
                        EXISTS (
                            SELECT 1 FROM snap_teams t
@@ -802,25 +829,107 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
                        SELECT 1 FROM snap_teams t WHERE t.competition_id = vf.competition_id
                    ) AS has_snap
             FROM vf
+            LEFT JOIN sync_err se ON se.competition_id = vf.competition_id
         )
         SELECT
             COUNT(*) AS total_verified,
             COUNT(*) FILTER (WHERE has_h AND has_a) AS both_positions,
-            COUNT(*) FILTER (WHERE has_h AND NOT has_a) AS only_home,
-            COUNT(*) FILTER (WHERE NOT has_h AND has_a) AS only_away,
-            COUNT(*) FILTER (WHERE NOT (has_h AND has_a) AND has_snap) AS missing_despite_snapshot,
+            COUNT(*) FILTER (WHERE has_h AND NOT has_a AND NOT is_cup_or_knockout) AS only_home,
+            COUNT(*) FILTER (WHERE NOT has_h AND has_a AND NOT is_cup_or_knockout) AS only_away,
+            COUNT(*) FILTER (
+                WHERE NOT has_h AND NOT has_a AND has_snap AND NOT is_cup_or_knockout
+            ) AS neither_with_snapshot,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a) AND has_snap AND NOT is_cup_or_knockout
+            ) AS missing_despite_snapshot,
             COUNT(*) FILTER (
                 WHERE NOT (has_h AND has_a)
                   AND NOT has_snap
+                  AND NOT is_cup_or_knockout
                   AND competition_type IN ('LEAGUE', 'UNKNOWN')
             ) AS no_snapshot_league,
             COUNT(*) FILTER (
                 WHERE NOT (has_h AND has_a)
                   AND NOT has_snap
-                  AND competition_type = 'CUP'
-            ) AS cup_no_standings
+                  AND is_cup_or_knockout
+            ) AS cup_no_standings,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT is_cup_or_knockout
+                  AND has_snap
+                  AND last_error LIKE 'UNMAPPED_TEAM%%'
+            ) AS unresolved_team_identity_with_snapshot,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT is_cup_or_knockout
+                  AND has_snap
+                  AND (last_error IS NULL OR (
+                      last_error NOT LIKE 'UNMAPPED_TEAM%%'
+                      AND last_error NOT LIKE 'AMBIGUOUS_IDENTITY%%'
+                  ))
+            ) AS missing_standings_row_valid_identity,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT is_cup_or_knockout
+                  AND NOT has_snap
+                  AND (last_error IS NULL OR last_error <> 'NO_STANDINGS_FEED')
+            ) AS missing_or_stale_snapshot,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT is_cup_or_knockout
+                  AND NOT has_snap
+                  AND last_error = 'NO_STANDINGS_FEED'
+            ) AS provider_feed_unavailable,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT is_cup_or_knockout
+                  AND last_error LIKE 'AMBIGUOUS_IDENTITY%%'
+            ) AS ambiguous_identity
         FROM cov
+        """,
+        (knockout_re,),
+    ).fetchone()
+
+    team_cov_row = connection.execute(
         """
+        WITH eligible_teams AS (
+            SELECT DISTINCT f.competition_id,
+                   football.product_team_merge_at(team_id, statement_timestamp()) AS team_id
+            FROM football.product_fixtures f
+            JOIN football.product_competitions c ON c.competition_id = f.competition_id
+            CROSS JOIN LATERAL (VALUES (f.home_team_id), (f.away_team_id)) AS sides(team_id)
+            WHERE f.kickoff_at >= clock_timestamp() - interval '1 day'
+              AND f.kickoff_at <= clock_timestamp() + interval '14 days'
+              AND f.identity_status = 'VERIFIED'
+              AND c.competition_type IN ('LEAGUE', 'UNKNOWN')
+              AND lower(COALESCE(f.round_name, '')) !~ %s
+        ),
+        snap_teams AS (
+            SELECT DISTINCT s.competition_id,
+                   football.product_team_merge_at(e.team_id, statement_timestamp()) AS team_id
+            FROM football.product_standings_snapshots s
+            JOIN football.product_standings_snapshot_entries e ON e.snapshot_id = s.snapshot_id
+            WHERE s.source_kind = 'PROVIDER_OBSERVED'
+              AND s.validation_status = 'COMPLETE'
+              AND s.source_provider_code <> 'matchforge_results'
+              AND s.captured_at >= clock_timestamp() - interval '14 days'
+        )
+        SELECT COUNT(*) AS total_team_participations,
+               COUNT(*) FILTER (
+                   WHERE EXISTS (
+                       SELECT 1 FROM snap_teams t
+                       WHERE t.competition_id = et.competition_id AND t.team_id = et.team_id
+                   ) OR EXISTS (
+                       SELECT 1 FROM football.product_standings s
+                       WHERE s.competition_id = et.competition_id
+                         AND football.product_team_merge_at(s.team_id, statement_timestamp())
+                             = et.team_id
+                         AND s.source_provider_code <> 'matchforge_results'
+                   )
+               ) AS resolved_team_participations
+        FROM eligible_teams et
+        """,
+        (knockout_re,),
     ).fetchone()
 
     drilldown_rows = connection.execute(
@@ -930,11 +1039,27 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             "both_positions": int(fixture_row[1]),
             "only_home": int(fixture_row[2]),
             "only_away": int(fixture_row[3]),
-            "missing_despite_snapshot": int(fixture_row[4]),
-            "no_snapshot_league": int(fixture_row[5]),
-            "cup_no_standings": int(fixture_row[6]),
+            "neither_with_snapshot": int(fixture_row[4]),
+            "missing_despite_snapshot": int(fixture_row[5]),
+            "no_snapshot_league": int(fixture_row[6]),
+            "cup_no_standings": int(fixture_row[7]),
+            "cup_or_knockout_not_applicable": int(fixture_row[7]),
+            "unresolved_team_identity_with_snapshot": int(fixture_row[8]),
+            "missing_standings_row_valid_identity": int(fixture_row[9]),
+            "missing_or_stale_snapshot": int(fixture_row[10]),
+            "provider_feed_unavailable": int(fixture_row[11]),
+            "ambiguous_identity": int(fixture_row[12]),
         }
         if fixture_row is not None
+        else {}
+    )
+    team_coverage = (
+        {
+            "total_team_participations": int(team_cov_row[0]),
+            "resolved_team_participations": int(team_cov_row[1]),
+            "unresolved_team_participations": int(team_cov_row[0]) - int(team_cov_row[1]),
+        }
+        if team_cov_row is not None
         else {}
     )
 
@@ -949,6 +1074,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             str(prov): int(comps) for prov, comps in mapped_by_provider_rows
         },
         "fixture_coverage": fixture_coverage,
+        "team_coverage": team_coverage,
         "failing_competitions": [
             {
                 "competition_id": str(cid),

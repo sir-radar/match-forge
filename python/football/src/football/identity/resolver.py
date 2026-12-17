@@ -97,7 +97,7 @@ _CANONICAL_TEAM_ALIASES_SQL = """WITH wanted AS (
     WHERE football.product_team_merge_at(d.absorbed_team_id, statement_timestamp()) = w.root
 )
 SELECT m.t, c.alias_name, coalesce(c.country, ''), c.competition_id,
-       coalesce(c.team_category, ''), c.scope, pt.name
+       coalesce(c.team_category, ''), c.scope, pt.name, coalesce(c.provider_code, '')
 FROM members m
 JOIN football.canonical_team_aliases c ON c.team_id = m.member
 JOIN football.product_teams pt ON pt.team_id = m.member
@@ -182,6 +182,29 @@ class CompetitionBinding:
         return self.confidence == 1 and self.trusted
 
 
+def _canonical_alias_matches_scope(
+    alias_country: str,
+    comp_id: UUID | None,
+    scope: str,
+    alias_provider: str,
+    *,
+    norm_country: str | None,
+    competition_id: UUID | None,
+    norm_provider: str | None,
+) -> bool:
+    if (
+        alias_provider
+        and norm_provider is not None
+        and alias_provider.casefold().strip() != norm_provider
+    ):
+        return False
+    if scope == "COMPETITION":
+        return competition_id is not None and comp_id == competition_id
+    if scope == "COUNTRY":
+        return norm_country is not None and alias_country.casefold().strip() == norm_country
+    return scope == "GLOBAL"
+
+
 class IdentityResolver:
     def __init__(self, connection: Connection[Any]) -> None:
         self._connection = connection
@@ -190,7 +213,7 @@ class IdentityResolver:
         self._seasons: dict[UUID, UUID] = {}
         self._team_names: dict[UUID, frozenset[str]] = {}
         self._canonical_team_aliases: dict[
-            UUID, tuple[tuple[str, str, UUID | None, str, str], ...]
+            UUID, tuple[tuple[str, str, UUID | None, str, str, str], ...]
         ] = {}
         self._team_bindings: dict[tuple[str, datetime | None], dict[str, TeamBinding | None]] = {}
         self._competition_bindings: dict[
@@ -244,43 +267,55 @@ class IdentityResolver:
         *,
         country: str | None = None,
         competition_id: UUID | None = None,
+        provider_code: str | None = None,
     ) -> dict[UUID, frozenset[str]]:
         """Active ``canonical_team_aliases`` for ``team_ids``, respecting scope & category."""
         wanted = set(team_ids)
         missing = [team for team in wanted if team not in self._canonical_team_aliases]
         if missing:
-            grouped: dict[UUID, list[tuple[str, str, UUID | None, str, str]]] = {
+            grouped: dict[UUID, list[tuple[str, str, UUID | None, str, str, str]]] = {
                 team: [] for team in missing
             }
             rows = self._execute(_CANONICAL_TEAM_ALIASES_SQL, (missing,))
-            for team, alias_name, alias_country, comp_id, alias_cat, scope, pt_name in rows:
+            for (
+                team,
+                alias_name,
+                alias_country,
+                comp_id,
+                alias_cat,
+                scope,
+                pt_name,
+                alias_provider,
+            ) in rows:
                 if alias_cat and pt_name and not _alias_category_matches(alias_cat, pt_name):
                     continue
                 if alias_name and (form := normalize_team_name(alias_name)):
-                    grouped[team].append((form, alias_country, comp_id, alias_cat, scope))
+                    grouped[team].append(
+                        (form, alias_country, comp_id, alias_cat, scope, alias_provider)
+                    )
             self._canonical_team_aliases.update(
                 {team: tuple(entries) for team, entries in grouped.items()}
             )
         norm_country = country.casefold().strip() if country else None
-        out: dict[UUID, frozenset[str]] = {}
-        for team in wanted:
-            forms = set()
-            for form, alias_country, comp_id, _cat, scope in self._canonical_team_aliases[team]:
-                if (
-                    scope == "COMPETITION"
-                    and competition_id is not None
-                    and comp_id != competition_id
-                ):
-                    continue
-                if (
-                    scope == "COUNTRY"
-                    and norm_country is not None
-                    and alias_country.casefold().strip() != norm_country
-                ):
-                    continue
-                forms.add(form)
-            out[team] = frozenset(forms)
-        return out
+        norm_provider = provider_code.casefold().strip() if provider_code else None
+        return {
+            team: frozenset(
+                form
+                for form, alias_country, comp_id, _cat, scope, alias_provider in (
+                    self._canonical_team_aliases[team]
+                )
+                if _canonical_alias_matches_scope(
+                    alias_country,
+                    comp_id,
+                    scope,
+                    alias_provider,
+                    norm_country=norm_country,
+                    competition_id=competition_id,
+                    norm_provider=norm_provider,
+                )
+            )
+            for team in wanted
+        }
 
     def team(self, team_id: UUID, at: datetime | None = None) -> UUID:
         return self.teams((team_id,), at)[team_id]
