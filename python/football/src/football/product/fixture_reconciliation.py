@@ -15,7 +15,7 @@ from psycopg.pq import TransactionStatus
 
 from football.product.derived_standings import refresh_pending_standings
 from football.product.domain import sha256_json
-from football.product.fixture_lineage import consolidate_hidden_finals
+from football.product.fixture_lineage import canonical_survivor_rank, consolidate_hidden_finals
 from football.product.fixture_requalification import requalify_provisional_fixtures
 from football.product.fixture_same_event import resolve_same_event_fixtures, sync_window
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
@@ -358,10 +358,28 @@ def _crosswalk_representative(pair: tuple[Any, ...]) -> Any:
     source, target, _, _, source_status, source_at, target_status, target_at, history = pair
     if history:
         return target
-    return max(
-        (_PRIORITY[source_status], source_at, str(source), source),
-        (_PRIORITY[target_status], target_at, str(target), target),
-    )[3]
+    candidates = (
+        (source, source_status, source_at),
+        (target, target_status, target_at),
+    )
+    return min(
+        candidates,
+        key=lambda item: (
+            *_crosswalk_rank(item[1], item[0]),
+            -_PRIORITY[item[1]],
+            -item[2].timestamp(),
+        ),
+    )[0]
+
+
+def _crosswalk_rank(
+    status: str, fixture_id: Any
+) -> tuple[bool, bool, bool, bool, bool, bool, int, bool, str]:
+    return canonical_survivor_rank(
+        final=_PRIORITY[status] >= 2,
+        verified=True,
+        fixture_id=fixture_id,
+    )
 
 
 def _without_new_forecast_absorption(

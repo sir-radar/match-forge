@@ -70,6 +70,38 @@ JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
 WHERE s.member_fixture_id=%(member)s
   AND {_occurrence("target", "member", "%(kickoff)s")}
 """
+SERVED_FIXTURE_SQL = _SERVED
+
+
+def canonical_survivor_rank(
+    *,
+    final: bool,
+    verified: bool,
+    has_history: bool = False,
+    holds_predictions: bool = False,
+    single_owned_predictions: bool = False,
+    primary_authority: bool = False,
+    provider_count: int = 0,
+    has_round_name: bool = False,
+    exact_kickoff: bool = True,
+    fixture_id: Any = None,
+) -> tuple[bool, bool, bool, bool, bool, bool, int, bool, str]:
+    """Single authoritative survivor-ranking key across fixture duplicate resolvers.
+
+    Lower tuple wins (use with ``min``). Preserves final results, existing history,
+    verified identity, prediction ownership, Soccerway primary authority, and stable ID.
+    """
+    return (
+        not final,
+        not has_history,
+        not verified,
+        single_owned_predictions and not holds_predictions,
+        not exact_kickoff,
+        not primary_authority,
+        -provider_count,
+        not has_round_name,
+        str(fixture_id),
+    )
 
 
 def served_fixture_for(connection: Connection[Any], fixture_id: UUID, kickoff: datetime) -> UUID:

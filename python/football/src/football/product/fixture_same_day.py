@@ -55,6 +55,7 @@ from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product import pair_failures
 from football.product.domain import sha256_json
 from football.product.fixture_lineage import canonical_pairing as _canonical
+from football.product.fixture_lineage import canonical_survivor_rank
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 RESOLUTION_VERSION = "ProductFixtureSameDayV1"
@@ -218,7 +219,13 @@ class Decision:
 def representative(copies: Sequence[Copy]) -> Copy:
     return min(
         copies,
-        key=lambda c: (not c.final, not c.verified, not c.exact, not c.forecasts, c.fixture_id),
+        key=lambda c: canonical_survivor_rank(
+            final=c.final,
+            verified=c.verified,
+            exact_kickoff=c.exact,
+            provider_count=int(c.forecasts),
+            fixture_id=c.fixture_id,
+        ),
     )
 
 
