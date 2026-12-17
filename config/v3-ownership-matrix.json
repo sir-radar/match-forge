@@ -763,6 +763,31 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "opta_men_club_rankings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "opta_men_league_rankings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "opta_power_rankings_sync_runs": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "opta_women_club_rankings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "opta_women_league_rankings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "owner_confirmations": {
       "direct_writes": false,
       "domain": "evidence",

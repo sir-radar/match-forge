@@ -45,6 +45,9 @@ class ClubStrengthSnapshotInput:
     home_global_rank: int | None = None
     away_global_rank: int | None = None
     cross_league: bool = False
+    gender: str = "MEN"
+    home_league_rating: float | None = None
+    away_league_rating: float | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -65,6 +68,7 @@ class ClubStrengthTransferableParametersV1:
     strength_defence_weight: float = 0.0
     cross_league_strength_weight: float = 0.0
     cross_league_home_offset: float = 0.0
+    league_strength_weight: float = 0.0
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -73,6 +77,7 @@ class ClubStrengthTransferableParametersV1:
             ("strength_defence_weight", self.strength_defence_weight),
             ("cross_league_strength_weight", self.cross_league_strength_weight),
             ("cross_league_home_offset", self.cross_league_home_offset),
+            ("league_strength_weight", self.league_strength_weight),
         ):
             if not math.isfinite(value):
                 raise TransferableModelError(f"{name} must be finite")
@@ -85,6 +90,7 @@ class ClubStrengthTransferableParametersV1:
             "strength_defence_weight": self.strength_defence_weight,
             "cross_league_strength_weight": self.cross_league_strength_weight,
             "cross_league_home_offset": self.cross_league_home_offset,
+            "league_strength_weight": self.league_strength_weight,
         }
 
 
@@ -144,6 +150,11 @@ def club_strength_expected_goals(
     )
 
     cross_flag = 1.0 if strength.cross_league else 0.0
+    league_diff = (
+        (strength.home_league_rating - strength.away_league_rating) / 100.0
+        if (strength.home_league_rating is not None and strength.away_league_rating is not None)
+        else 0.0
+    )
 
     home_eta = (
         base.home_intercept
@@ -155,6 +166,7 @@ def club_strength_expected_goals(
         + cross_flag * parameters.cross_league_strength_weight * overall_diff
         + parameters.strength_attack_weight * home_att_term
         + parameters.strength_defence_weight * away_def_suppression
+        + parameters.league_strength_weight * league_diff
     )
     away_eta = (
         base.away_intercept
@@ -165,6 +177,7 @@ def club_strength_expected_goals(
         - cross_flag * parameters.cross_league_strength_weight * overall_diff
         + parameters.strength_attack_weight * away_att_term
         + parameters.strength_defence_weight * home_def_suppression
+        - parameters.league_strength_weight * league_diff
     )
     home = math.exp(home_eta)
     away = math.exp(away_eta)
@@ -183,8 +196,16 @@ def fit_club_strength_parameters(
     if not rows:
         raise TransferableModelError("club-strength fitting requires training rows")
 
-    initial = [0.0, 0.0, 0.0, 0.0, 0.0]
+    has_league = any(
+        r.strength is not None
+        and r.strength.home_league_rating is not None
+        and r.strength.away_league_rating is not None
+        for r in rows
+    )
+    initial = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] if has_league else [0.0, 0.0, 0.0, 0.0, 0.0]
     bounds = [(-3.0, 3.0), (-2.0, 2.0), (-2.0, 2.0), (-3.0, 3.0), (-1.5, 1.5)]
+    if has_league:
+        bounds.append((-3.0, 3.0))
 
     def objective(values: Sequence[float]) -> float:
         params = ClubStrengthTransferableParametersV1(
@@ -194,6 +215,7 @@ def fit_club_strength_parameters(
             strength_defence_weight=float(values[2]),
             cross_league_strength_weight=float(values[3]),
             cross_league_home_offset=float(values[4]),
+            league_strength_weight=float(values[5]) if has_league else 0.0,
         )
         nll = 0.0
         for row in rows:
@@ -225,4 +247,5 @@ def fit_club_strength_parameters(
         strength_defence_weight=float(result.x[2]),
         cross_league_strength_weight=float(result.x[3]),
         cross_league_home_offset=float(result.x[4]),
+        league_strength_weight=float(result.x[5]) if has_league else 0.0,
     )

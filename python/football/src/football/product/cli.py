@@ -878,8 +878,19 @@ def build_parser() -> argparse.ArgumentParser:
             default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
         )
     club_strength = commands.add_parser("club-strength-sync")
-    club_strength.add_argument("--provider", choices=("statsultra",), default="statsultra")
+    club_strength.add_argument(
+        "--provider", choices=("statsultra", "opta_power_rankings"), default="statsultra"
+    )
     club_strength.add_argument("--from-html-file", type=Path)
+    opta_sync = commands.add_parser("opta-power-rankings-sync")
+    opta_sync.add_argument("--scheduled-for")
+    opta_sync.add_argument("--from-men-clubs-file", type=Path)
+    opta_sync.add_argument("--from-women-clubs-file", type=Path)
+    opta_sync.add_argument("--from-men-leagues-file", type=Path)
+    opta_sync.add_argument("--from-women-leagues-file", type=Path)
+    opta_sync.add_argument("--no-derive-leagues", action="store_true")
+    opta_sync.add_argument("--coverage-report", action="store_true")
+    commands.add_parser("opta-power-rankings-audit")
     club_strength_eval = commands.add_parser("club-strength-evaluate")
     club_strength_eval.add_argument("--provider", choices=("statsultra",), default="statsultra")
     club_strength_eval.add_argument("--season-start", default="2026-07-01T00:00:00+00:00")
@@ -905,6 +916,8 @@ def main(argv: list[str] | None = None) -> int:
         "external-match-audit",
         "external-contextual-backfill",
         "club-strength-sync",
+        "opta-power-rankings-sync",
+        "opta-power-rankings-audit",
         "club-strength-evaluate",
     }:
         return {
@@ -915,6 +928,8 @@ def main(argv: list[str] | None = None) -> int:
             "external-match-audit": _run_external_match_audit,
             "external-contextual-backfill": _run_external_contextual_backfill,
             "club-strength-sync": _run_club_strength_sync,
+            "opta-power-rankings-sync": _run_opta_power_rankings_sync,
+            "opta-power-rankings-audit": _run_opta_power_rankings_audit,
             "club-strength-evaluate": _run_club_strength_evaluate,
         }[args.command](args)
     if args.command in {
@@ -4390,6 +4405,14 @@ def _run_external_html_import(args: argparse.Namespace) -> int:
 def _run_club_strength_sync(args: argparse.Namespace) -> int:
     from dataclasses import asdict
 
+    if getattr(args, "provider", "statsultra") == "opta_power_rankings":
+        from football.product.opta_power_rankings_sync import sync_opta_power_rankings
+
+        with psycopg.connect(args.database_url) as conn:
+            result = sync_opta_power_rankings(conn)
+        print(json.dumps(asdict(result), default=str))
+        return 0 if result.overall_status == "SUCCEEDED" else 1
+
     from football.product.club_strength_sync import sync_statsultra_club_strength
 
     html: str | None = None
@@ -4399,6 +4422,61 @@ def _run_club_strength_sync(args: argparse.Namespace) -> int:
         result = sync_statsultra_club_strength(conn, html=html)
     print(json.dumps(asdict(result), default=str))
     return 0 if result.status == "SUCCEEDED" else 1
+
+
+def _load_optional_json(path: Path | None) -> dict[str, object] | None:
+    if path is None:
+        return None
+    loaded = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return loaded
+
+
+def _run_opta_power_rankings_sync(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from football.product.opta_power_rankings_sync import (
+        build_opta_coverage_report,
+        sync_opta_power_rankings,
+    )
+
+    scheduled_for = datetime.fromisoformat(args.scheduled_for) if args.scheduled_for else None
+    with psycopg.connect(args.database_url) as conn:
+        result = sync_opta_power_rankings(
+            conn,
+            scheduled_for=scheduled_for,
+            men_clubs_payload=_load_optional_json(args.from_men_clubs_file),
+            women_clubs_payload=_load_optional_json(args.from_women_clubs_file),
+            men_leagues_payload=_load_optional_json(args.from_men_leagues_file),
+            women_leagues_payload=_load_optional_json(args.from_women_leagues_file),
+            derive_missing_leagues=not args.no_derive_leagues,
+        )
+        payload: dict[str, object] = {
+            "overall_status": result.overall_status,
+            "result": asdict(result),
+        }
+        if args.coverage_report:
+            payload["coverage"] = build_opta_coverage_report(conn)
+    print(json.dumps(payload, default=str))
+    return 0 if result.overall_status == "SUCCEEDED" else 1
+
+
+def _run_opta_power_rankings_audit(args: argparse.Namespace) -> int:
+    from football.forecasting.opta_strength_features import audit_womens_prediction_readiness
+    from football.product.opta_power_rankings_sync import (
+        build_opta_coverage_report,
+        compare_opta_and_statsultra,
+    )
+
+    with psycopg.connect(args.database_url) as conn:
+        report = {
+            "coverage": build_opta_coverage_report(conn),
+            "opta_vs_statsultra": compare_opta_and_statsultra(conn),
+            "womens_readiness": audit_womens_prediction_readiness(conn),
+        }
+    print(json.dumps(report, default=str))
+    return 0
 
 
 def _run_club_strength_evaluate(args: argparse.Namespace) -> int:
