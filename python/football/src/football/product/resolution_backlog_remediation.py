@@ -303,6 +303,7 @@ def _cleanup_synthetic_providers(
     *,
     failures: list[dict[str, Any]] | None = None,
     deadline: float | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> int:
     with connection.transaction():
         if deadline is not None:
@@ -316,6 +317,8 @@ def _cleanup_synthetic_providers(
         return 0
     cleaned = 0
     for provider_id, provider_code in rows:
+        if deadline is not None and _should_stop(deadline, stop):
+            break
         try:
             with connection.transaction():
                 if deadline is not None:
@@ -376,6 +379,7 @@ def _admit_pending_identities(
         ordered = providers
     admitted: dict[str, int] = {}
     last_cursor: str | None = cursor_key
+    had_failure = False
     for provider in ordered:
         if deadline is not None and _should_stop(deadline, stop):
             return admitted, False, last_cursor
@@ -388,6 +392,7 @@ def _admit_pending_identities(
         except Exception as exc:
             with contextlib.suppress(Exception):
                 connection.rollback()
+            had_failure = True
             if failures is not None:
                 failures.append(
                     {
@@ -398,7 +403,7 @@ def _admit_pending_identities(
                     }
                 )
             last_cursor = provider
-    return admitted, True, None
+    return admitted, (not had_failure), None
 
 
 def _decode_pair_cursor(cursor_key: str | None) -> tuple[str, str] | None:
@@ -749,7 +754,8 @@ def _run_cursor_drain_step(
         state[count_key] = count
         cursor_key = batch["next_cursor"]
         state[cursor_state_key] = cursor_key
-        exhausted = int(batch["fetched"]) < BATCH_SIZE
+        batch_failed = int(batch["failed"])
+        exhausted = int(batch["fetched"]) < BATCH_SIZE and batch_failed == 0
         if exhausted:
             state[drained_key] = True
         _save_durable_checkpoint(
@@ -760,7 +766,8 @@ def _run_cursor_drain_step(
             processed_delta=int(batch["fetched"]),
             completed_delta=int(batch["inserted"]),
             skipped_delta=int(batch["already_existing"]),
-            failed_delta=int(batch["failed"]),
+            failed_delta=batch_failed,
+            last_error=failures[-1]["error"] if batch_failed > 0 and failures else None,
         )
     return count
 
@@ -777,23 +784,40 @@ def _run_remediation_steps(
     failures: list[dict[str, Any]] = list(state.get("failures") or [])
 
     if not state.get("synthetic_cleaned") and not _should_stop(deadline, stop):
+        step1_dl = _step_deadline(deadline, 5)
         before_fail = len(failures)
-        cleaned = _cleanup_synthetic_providers(
-            connection, failures=failures, deadline=_step_deadline(deadline, 5)
-        )
+        try:
+            cleaned = _cleanup_synthetic_providers(
+                connection, failures=failures, deadline=step1_dl, stop=stop
+            )
+        except psycopg.Error as exc:
+            with contextlib.suppress(Exception):
+                connection.rollback()
+            failures.append(
+                {
+                    "step": "synthetic_cleaned",
+                    "entity": "synthetic_providers",
+                    "category": "SYNTHETIC_PROVIDER_QUERY_FAILED",
+                    "error": str(exc)[:300],
+                }
+            )
+            cleaned = 0
         state["synthetic_providers_cleaned"] = (
             int(state.get("synthetic_providers_cleaned", 0)) + cleaned
         )
-        state["synthetic_cleaned"] = True
+        step1_failed = len(failures) > before_fail
+        step1_completed = not step1_failed and not _should_stop(step1_dl, stop)
+        if step1_completed:
+            state["synthetic_cleaned"] = True
         _save_durable_checkpoint(
             connection,
             "synthetic_cleaned",
             cursor_key=None,
-            completed=True,
+            completed=step1_completed,
             processed_delta=cleaned,
             completed_delta=cleaned,
             failed_delta=len(failures) - before_fail,
-            last_error=failures[-1]["error"] if len(failures) > before_fail else None,
+            last_error=failures[-1]["error"] if step1_failed else None,
         )
 
     if not state.get("identities_admitted") and not _should_stop(deadline, stop):
@@ -900,7 +924,7 @@ def _run_remediation_steps(
         failures=failures,
     )
 
-    completed = all(state.get(flag) for flag in _STEP_NAMES)
+    completed = all(state.get(flag) for flag in _STEP_NAMES) and not failures
     admitted_total = sum(
         int(v)
         for v in (state.get("identities_admitted_counts") or {}).values()
