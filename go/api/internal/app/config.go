@@ -111,14 +111,14 @@ type Config struct {
 	// ("oddsrelay" default, or "oddfeeds").
 	OddsPrimaryProvider string
 	// OddFeeds settings control the OddFeeds provider independently of primary selection.
-	OddFeedsEnabled         bool
-	OddFeedsAPIKey          string
-	OddFeedsBaseURL         string
-	OddFeedsMaxRequestUnits     int
-	OddFeedsRateLimitPerMin     int
-	OddFeedsMonthlyBudgetUnits  int
-	OddFeedsCollectionInterval  time.Duration
-	OddFeedsBookmakerIDs        []int
+	OddFeedsEnabled            bool
+	OddFeedsAPIKey             string
+	OddFeedsBaseURL            string
+	OddFeedsMaxRequestUnits    int
+	OddFeedsRateLimitPerMin    int
+	OddFeedsMonthlyBudgetUnits int
+	OddFeedsCollectionInterval time.Duration
+	OddFeedsBookmakerIDs       []int
 }
 
 // requiredEnvs reads each variable in order and reports the first one missing.

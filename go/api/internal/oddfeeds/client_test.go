@@ -70,7 +70,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 101, Active: 1, MatchID: 55, EventID: 901,
 				Bookmaker: BookmakerInfo{ID: 18, Name: "Unibet"},
-				Datetime: "2026-12-17T10:30:00", PeriodID: PeriodFullTime, TypeID: TypeHomeUnder, HC: 3.5, Price: 1.24, Liquidity: -1,
+				Datetime:  "2026-12-17T10:30:00", PeriodID: PeriodFullTime, TypeID: TypeHomeUnder, HC: 3.5, Price: 1.24, Liquidity: -1,
 			},
 			wantOK: true, wantMkt: "TEAM_GOALS", wantSel: "HOME_UNDER_3_5", wantBkKey: "oddfeeds_18_unibet",
 		},
@@ -79,7 +79,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 102, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 7, Name: "1xBet"},
-				Datetime: "2026-12-17T10:31:00Z", PeriodID: PeriodFullTime, TypeID: TypeAwayUnder, HC: 4.5, Price: 1.09, Liquidity: -1,
+				Datetime:  "2026-12-17T10:31:00Z", PeriodID: PeriodFullTime, TypeID: TypeAwayUnder, HC: 4.5, Price: 1.09, Liquidity: -1,
 			},
 			wantOK: true, wantMkt: "TEAM_GOALS", wantSel: "AWAY_UNDER_4_5", wantBkKey: "oddfeeds_7_1xbet",
 		},
@@ -88,7 +88,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 103, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 7, Name: "1xBet"},
-				Datetime: "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: TypeUnder, HC: 3.5, Price: 1.38, Liquidity: -1,
+				Datetime:  "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: TypeUnder, HC: 3.5, Price: 1.38, Liquidity: -1,
 			},
 			wantOK: true, wantMkt: "TOTAL_GOALS_3_5", wantSel: "UNDER", wantBkKey: "oddfeeds_7_1xbet",
 		},
@@ -97,7 +97,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 104, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 7, Name: "1xBet"},
-				Datetime: "2026-12-17T10:31:00", PeriodID: PeriodFirstHalf, TypeID: TypeHomeUnder, HC: 1.5, Price: 1.40, Liquidity: -1,
+				Datetime:  "2026-12-17T10:31:00", PeriodID: PeriodFirstHalf, TypeID: TypeHomeUnder, HC: 1.5, Price: 1.40, Liquidity: -1,
 			},
 			wantOK: false,
 		},
@@ -106,7 +106,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 105, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 7, Name: "1xBet"},
-				Datetime: "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: Type1X2Home, HC: -1, Price: 2.10, Liquidity: -1,
+				Datetime:  "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: Type1X2Home, HC: -1, Price: 2.10, Liquidity: -1,
 			},
 			wantOK: false,
 		},
@@ -115,7 +115,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 106, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 7, Name: "1xBet"},
-				Datetime: "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: 999, HC: 0, Price: 2.00, Liquidity: -1,
+				Datetime:  "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: 999, HC: 0, Price: 2.00, Liquidity: -1,
 			},
 			wantOK: false,
 		},
@@ -124,7 +124,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 107, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 7, Name: "1xBet"},
-				Datetime: "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: TypeHomeUnder, HC: 3.5, Price: 0, Liquidity: -1,
+				Datetime:  "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: TypeHomeUnder, HC: 3.5, Price: 0, Liquidity: -1,
 			},
 			wantOK: false,
 		},
@@ -133,7 +133,7 @@ func TestNormalizeRawOddAndTeamGoalsMapping(t *testing.T) {
 			raw: RawOdd{
 				ID: 108, Active: 1, MatchID: 55, EventID: 902,
 				Bookmaker: BookmakerInfo{ID: 1, Name: "Betfair"},
-				Datetime: "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: Type1X2Home, HC: 0, Price: 2.00, BackLayID: 1, Order: 1, Liquidity: 100,
+				Datetime:  "2026-12-17T10:31:00", PeriodID: PeriodFullTime, TypeID: Type1X2Home, HC: 0, Price: 2.00, BackLayID: 1, Order: 1, Liquidity: 100,
 			},
 			wantOK: false,
 		},

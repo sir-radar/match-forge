@@ -85,42 +85,42 @@ type BookmakerCoverage struct {
 
 // TeamGoalsLineCoverage details U3.5 and U4.5 availability for one (provider, bookmaker).
 type TeamGoalsLineCoverage struct {
-	Provider           string `json:"provider"`
-	BookmakerKey       string `json:"bookmaker_key"`
-	BookmakerName      string `json:"bookmaker_name"`
-	EligibleFixtures   int    `json:"eligible_fixtures"`
-	HomeU35Available   int    `json:"home_u35_available"`
-	HomeU45Available   int    `json:"home_u45_available"`
-	HomeBothAvailable  int    `json:"home_both_available"`
-	HomeOneOnly        int    `json:"home_one_only"`
-	AwayU35Available   int    `json:"away_u35_available"`
-	AwayU45Available   int    `json:"away_u45_available"`
-	AwayBothAvailable  int    `json:"away_both_available"`
-	AwayOneOnly        int    `json:"away_one_only"`
-	HomeO35Preserved   int    `json:"home_o35_preserved"`
-	HomeO45Preserved   int    `json:"home_o45_preserved"`
-	AwayO35Preserved   int    `json:"away_o35_preserved"`
-	AwayO45Preserved   int    `json:"away_o45_preserved"`
-	MissingOrUnavail   int    `json:"missing_or_unavailable"`
+	Provider          string `json:"provider"`
+	BookmakerKey      string `json:"bookmaker_key"`
+	BookmakerName     string `json:"bookmaker_name"`
+	EligibleFixtures  int    `json:"eligible_fixtures"`
+	HomeU35Available  int    `json:"home_u35_available"`
+	HomeU45Available  int    `json:"home_u45_available"`
+	HomeBothAvailable int    `json:"home_both_available"`
+	HomeOneOnly       int    `json:"home_one_only"`
+	AwayU35Available  int    `json:"away_u35_available"`
+	AwayU45Available  int    `json:"away_u45_available"`
+	AwayBothAvailable int    `json:"away_both_available"`
+	AwayOneOnly       int    `json:"away_one_only"`
+	HomeO35Preserved  int    `json:"home_o35_preserved"`
+	HomeO45Preserved  int    `json:"home_o45_preserved"`
+	AwayO35Preserved  int    `json:"away_o35_preserved"`
+	AwayO45Preserved  int    `json:"away_o45_preserved"`
+	MissingOrUnavail  int    `json:"missing_or_unavailable"`
 }
 
 // OddsDistribution summarizes decimal prices for one (provider, bookmaker, market_id, selection_key).
 type OddsDistribution struct {
-	Provider                 string   `json:"provider"`
-	BookmakerKey             string   `json:"bookmaker_key"`
-	BookmakerName            string   `json:"bookmaker_name"`
-	MarketID                 string   `json:"market_id"`
-	SelectionKey             string   `json:"selection_key"`
-	Count                    int      `json:"count"`
-	AverageOdds              float64  `json:"average_odds"`
-	MedianOdds               float64  `json:"median_odds"`
-	MinOdds                  float64  `json:"min_odds"`
-	MaxOdds                  float64  `json:"max_odds"`
-	P10Odds                  float64  `json:"p10_odds"`
-	P90Odds                  float64  `json:"p90_odds"`
-	AvgImpliedProbPct        float64  `json:"avg_implied_prob_pct"`
-	AvgOverroundRemovedPct   *float64 `json:"avg_overround_removed_prob_pct,omitempty"`
-	OverroundPairedCount     int      `json:"overround_paired_count"`
+	Provider               string   `json:"provider"`
+	BookmakerKey           string   `json:"bookmaker_key"`
+	BookmakerName          string   `json:"bookmaker_name"`
+	MarketID               string   `json:"market_id"`
+	SelectionKey           string   `json:"selection_key"`
+	Count                  int      `json:"count"`
+	AverageOdds            float64  `json:"average_odds"`
+	MedianOdds             float64  `json:"median_odds"`
+	MinOdds                float64  `json:"min_odds"`
+	MaxOdds                float64  `json:"max_odds"`
+	P10Odds                float64  `json:"p10_odds"`
+	P90Odds                float64  `json:"p90_odds"`
+	AvgImpliedProbPct      float64  `json:"avg_implied_prob_pct"`
+	AvgOverroundRemovedPct *float64 `json:"avg_overround_removed_prob_pct,omitempty"`
+	OverroundPairedCount   int      `json:"overround_paired_count"`
 }
 
 // PairedPriceDiff records exact paired-bookmaker price differences (only when same bookmaker exists in both).
@@ -136,14 +136,14 @@ type PairedPriceDiff struct {
 
 // FreshnessStats summarizes quote age and availability lifecycle.
 type FreshnessStats struct {
-	Provider              string   `json:"provider"`
-	QuotesEvaluated       int      `json:"quotes_evaluated"`
-	AvgQuoteAgeSeconds    float64  `json:"avg_quote_age_seconds"`
-	MedianQuoteAgeSeconds float64  `json:"median_quote_age_seconds"`
-	AvgTimeToKickoffHours float64  `json:"avg_time_to_kickoff_hours"`
-	OddsSeenChecked       int      `json:"odds_seen_checked"`
-	OddsSeenLive          int      `json:"odds_seen_live"`
-	OddsSeenClosed        int      `json:"odds_seen_closed"`
+	Provider              string  `json:"provider"`
+	QuotesEvaluated       int     `json:"quotes_evaluated"`
+	AvgQuoteAgeSeconds    float64 `json:"avg_quote_age_seconds"`
+	MedianQuoteAgeSeconds float64 `json:"median_quote_age_seconds"`
+	AvgTimeToKickoffHours float64 `json:"avg_time_to_kickoff_hours"`
+	OddsSeenChecked       int     `json:"odds_seen_checked"`
+	OddsSeenLive          int     `json:"odds_seen_live"`
+	OddsSeenClosed        int     `json:"odds_seen_closed"`
 }
 
 // ComparisonReport is the complete machine-readable comparison output.

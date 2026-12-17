@@ -69,14 +69,14 @@ type OddsSeenRecord struct {
 
 // CollectionOptions configures a pre-match OddFeeds discovery + odds collection run.
 type CollectionOptions struct {
-	TargetCountries     []string
-	TargetLeagueNames   []string
-	MaxMatches          int
-	MatchFilter         func(Match) bool
-	IncludeOddsSeen     bool
-	MaxOddsSeenSample   int
-	OddTypeIDs          []int
-	BookmakerIDs        []int
+	TargetCountries   []string
+	TargetLeagueNames []string
+	MaxMatches        int
+	MatchFilter       func(Match) bool
+	IncludeOddsSeen   bool
+	MaxOddsSeenSample int
+	OddTypeIDs        []int
+	BookmakerIDs      []int
 }
 
 // DayCollection holds the full OddFeeds collection output for comparison and serving.

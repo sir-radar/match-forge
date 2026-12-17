@@ -11,13 +11,13 @@ import (
 )
 
 type fakeOddFeedsCollectionStore struct {
-	monthlyUsed     int
-	targets         []TargetPreKickoffFixture
-	recordedQuotes  []RecommendationOddsQuote
-	usageCalls      []string
-	recordCalls     int
-	failNextRecord  bool
-	seenUniqueKeys  map[string]struct{}
+	monthlyUsed    int
+	targets        []TargetPreKickoffFixture
+	recordedQuotes []RecommendationOddsQuote
+	usageCalls     []string
+	recordCalls    int
+	failNextRecord bool
+	seenUniqueKeys map[string]struct{}
 }
 
 func (f *fakeOddFeedsCollectionStore) RecordRecommendationOddsQuotes(_ context.Context, quotes []RecommendationOddsQuote) (int, error) {
