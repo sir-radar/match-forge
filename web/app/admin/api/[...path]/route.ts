@@ -11,6 +11,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview|deletions)$"), /^sync-runs$/, new RegExp(`^sync-runs/${UUID}$`), /^external-settlement\/preview$/, /^rivalries$/, /^market-thresholds(?:\/history)?$/,
   /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/, /^provider-coverage$/,
+  /^external-predictions\/dismissed$/,
   new RegExp(`^backup/jobs(?:/${UUID}(?:/log)?)?$`)];
 const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
@@ -46,6 +47,7 @@ const POSTS = new Map<string, string>([
 const DUPLICATE_WRITES = new Set(["fixture-duplicates/submit", "fixture-duplicates/reverse", "owner-confirmations"]);
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
+const EXTERNAL_DISMISSAL = new RegExp(`^external-predictions/${UUID}/(dismiss|restore)$`);
 const SOURCE_ACTION = /^external-sources\/(?:(?:[a-z][a-z0-9_]{0,62}\/)?actions|retry-failed)$/;
 // Official source lifecycle, edit and discovery actions carry owner approval like source actions.
 const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}\/(?:actions|edit))$/;
@@ -75,8 +77,11 @@ async function forward(response: Response) {
   return new NextResponse(body, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json", "Cache-Control": "private, no-store" } });
 }
 
-function unreachable(error: unknown) {
+function unreachable(error: unknown, path?: string) {
   const timeout = error instanceof DOMException && error.name === "TimeoutError";
+  if (timeout && path === "external-sources/predictz/import-html") {
+    return denied(504, "timeout", "PredictZ HTML import timed out before completing. Retry the upload or check server load.");
+  }
   return timeout ? denied(504, "timeout", "The API did not answer in time. Retry or narrow the filters.")
     : denied(502, "network", "The local API could not be reached. Check that it is running.");
 }
@@ -102,9 +107,10 @@ const OWNER_SESSION_PATHS = new Set([
 
 function resolvePostRoute(path: string) {
   const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path) || RIVALRY_ACTION.test(path) || OFFICIAL_ACTION.test(path);
+  const externalDismissal = EXTERNAL_DISMISSAL.test(path);
   const marketThresholdAction = MARKET_THRESHOLD_ACTION.test(path);
   const backup = BACKUP_ACTION.test(path);
-  const target = sourceAction || backup || marketThresholdAction ? `/v1/admin/${path}` : POSTS.get(path);
+  const target = sourceAction || externalDismissal || backup || marketThresholdAction ? `/v1/admin/${path}` : POSTS.get(path);
   if (!target) return null;
   const maxBody = path === "external-sources/predictz/import-html"
     ? MAX_HTML_IMPORT_BODY
@@ -130,6 +136,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     return await forward(await adminRequest(route.target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {
-    return unreachable(error);
+    return unreachable(error, path);
   }
 }

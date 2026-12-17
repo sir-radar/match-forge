@@ -500,7 +500,7 @@ describe("PredictionsPage", () => {
     Object.defineProperty(htmlFile, "text", { value: async () => "<html><body>PredictZ</body></html>" });
     fireEvent.change(fileInput, { target: { files: [htmlFile] } });
 
-    expect(await screen.findByText("Imported 82 predictions (2 leagues) for 2026-12-10")).toBeInTheDocument();
+    expect(await screen.findByText("Imported 82 predictions (2 leagues) for 2026-12-10 (82 new, 0 existing)")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/admin/api/external-sources/predictz/import-html",
       expect.objectContaining({

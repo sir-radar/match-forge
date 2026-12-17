@@ -57,7 +57,7 @@ type dismissedExternalPredictionsResponse struct {
 
 type externalDismissalStore interface {
 	applyDayAction(ctx context.Context, predictionID string, day time.Time, action, reason string) (externalDismissalResult, error)
-	listDismissed(ctx context.Context, day time.Time, source string) ([]dismissedExternalPrediction, error)
+	listDismissed(ctx context.Context, day time.Time, source string, excludeSources []string) ([]dismissedExternalPrediction, error)
 }
 
 type pgExternalDismissalStore struct {
@@ -160,6 +160,7 @@ func (store *pgExternalDismissalStore) listDismissed(
 	ctx context.Context,
 	day time.Time,
 	source string,
+	excludeSources []string,
 ) ([]dismissedExternalPrediction, error) {
 	dayText := day.Format("2006-01-02")
 	rows, err := store.pool.Query(ctx, `
@@ -196,8 +197,9 @@ func (store *pgExternalDismissalStore) listDismissed(
 			WHERE d.prediction_id = ep.prediction_id
 		  )
 		  AND ($2 = '' OR ep.source_code = $2)
+		  AND (cardinality($3::text[]) = 0 OR NOT (ep.source_code = ANY($3::text[])))
 		ORDER BY latest.acted_at DESC, ep.home_team_text`,
-		dayText, source,
+		dayText, source, excludeSources,
 	)
 	if err != nil {
 		return nil, err
@@ -295,12 +297,26 @@ func (application *App) listDismissedExternalPredictions(response http.ResponseW
 		application.publicError(response, http.StatusBadRequest, "Invalid source filter")
 		return
 	}
+	var excludeSources []string
+	if rawExclude := strings.TrimSpace(request.URL.Query().Get("exclude_sources")); rawExclude != "" {
+		for _, part := range strings.Split(rawExclude, ",") {
+			code := strings.TrimSpace(part)
+			if code == "" {
+				continue
+			}
+			if !externalSourceCode.MatchString(code) {
+				application.publicError(response, http.StatusBadRequest, "Invalid exclude_sources filter")
+				return
+			}
+			excludeSources = append(excludeSources, code)
+		}
+	}
 	store, err := application.dismissalStore()
 	if err != nil {
 		application.publicError(response, http.StatusServiceUnavailable, "External prediction removal is unavailable")
 		return
 	}
-	items, err := store.listDismissed(request.Context(), day, source)
+	items, err := store.listDismissed(request.Context(), day, source, excludeSources)
 	if err != nil {
 		application.publicError(response, http.StatusInternalServerError, "Failed to load removed external predictions")
 		return

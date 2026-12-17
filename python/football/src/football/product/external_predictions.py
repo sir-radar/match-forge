@@ -246,6 +246,10 @@ class PredictionPublication:
     persistence_failures: int = 0
 
 
+_RETAIN_CHUNK_SIZE = 500
+_FREEPICKZ_PAGES = ("https://freepickz.com/", "https://freepickz.com/sample-page/")
+
+
 def retain_predictions(
     connection: Connection[Any],
     rows: Sequence[ImportedPrediction],
@@ -259,14 +263,13 @@ def retain_predictions(
     observed_at = collected_at or datetime.now(UTC)
     if observed_at.tzinfo is None or observed_at.utcoffset() is None:
         raise ValueError("collected_at must include a timezone")
-    from football.product.external_prediction_recovery import refresh_prediction_binding
 
     alias_overrides = (
         load_active_alias_overrides(connection)
         if any(row.market == "UNMAPPED" for row in rows)
         else {}
     )
-    resolved_rows = []
+    resolved_rows: list[ImportedPrediction] = []
     for row in rows:
         _validate_provider_identity(row.provider_code, row.provider_fixture_id)
         if row.market == "UNMAPPED" and alias_overrides:
@@ -282,47 +285,397 @@ def retain_predictions(
     # Serialize exact source revisions even when one request has extra fixture metadata.
     # The same source-content order serializes overlapping import batches.
     revisions = sorted(
-        ((prediction_content_sha256(source_code, row), row) for row in resolved_rows),
+        (
+            (
+                prediction_content_sha256(source_code, row),
+                prediction_revision_sha256(source_code, row),
+                row,
+            )
+            for row in resolved_rows
+        ),
         key=lambda item: item[0],
     )
     publication = PredictionPublication()
-    for digest, row in revisions:
-        connection.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended('external-pick:' || %s,0))",
-            (digest,),
+    seen_revisions: set[str] = set()
+    unique_items: list[tuple[str, str, ImportedPrediction]] = []
+    for digest, revision, row in revisions:
+        if revision in seen_revisions:
+            publication.existing += 1
+            continue
+        seen_revisions.add(revision)
+        unique_items.append((digest, revision, row))
+
+    for start in range(0, len(unique_items), _RETAIN_CHUNK_SIZE):
+        _retain_prediction_chunk(
+            connection=connection,
+            chunk=unique_items[start : start + _RETAIN_CHUNK_SIZE],
+            source_code=source_code,
+            observed_at=observed_at,
+            date_validated=date_validated,
+            collection_attempt_id=collection_attempt_id,
+            publication=publication,
         )
-        prediction_id, inserted = _retain_prediction(connection, source_code, row, observed_at)
-        capture = connection.execute(
-            """INSERT INTO football.external_prediction_captures(prediction_id,observed_at)
-            VALUES(%s,%s) ON CONFLICT(prediction_id,observed_at) DO NOTHING""",
-            (prediction_id, observed_at),
-        )
-        if collection_attempt_id is not None:
-            connection.execute(
-                """INSERT INTO football.external_prediction_capture_evidence
-                (capture_id,collection_attempt_id,original_selection)
-                SELECT capture_id,%s,%s FROM football.external_prediction_captures
-                WHERE prediction_id=%s AND observed_at=%s ON CONFLICT(capture_id) DO NOTHING""",
-                (collection_attempt_id, row.original_selection, prediction_id, observed_at),
-            )
-        if date_validated:
-            connection.execute(
-                """INSERT INTO football.external_prediction_date_reviews
-                (prediction_id,source_date,date_status,reason)
-                VALUES (%s,%s,'VERIFIED','validated source date')
-                ON CONFLICT(prediction_id) DO NOTHING""",
-                (prediction_id, row.prediction_date),
-            )
-        enriched = record_fixture_evidence(connection, prediction_id, source_code, row, observed_at)
-        if inserted or capture.rowcount or enriched:
-            refresh_prediction_binding(connection, prediction_id)
-        publication.inserted += inserted
-        publication.existing += 1 - inserted
-        publication.captures += max(inserted, capture.rowcount)
-        publication.fixture_evidence += int(enriched)
     if commit:
         connection.commit()
     return publication
+
+
+def _lookup_existing_chunk_predictions(
+    connection: Connection[Any],
+    chunk: Sequence[tuple[str, str, ImportedPrediction]],
+    source_code: str,
+) -> list[UUID | None]:
+    indices = list(range(len(chunk)))
+    existing_rows = connection.execute(
+        """WITH keys AS (
+            SELECT idx, source_page, prediction_date, original_date_text,
+                   competition_text, home_team_text, away_team_text,
+                   market, selection, revision_sha256, is_freepickz_shared
+            FROM unnest(
+                %s::int[], %s::text[], %s::date[], %s::text[], %s::text[],
+                %s::text[], %s::text[], %s::text[], %s::text[], %s::text[], %s::boolean[]
+            ) AS k(idx, source_page, prediction_date, original_date_text,
+                   competition_text, home_team_text, away_team_text,
+                   market, selection, revision_sha256, is_freepickz_shared)
+        ),
+        matched AS (
+            SELECT k.idx, ep.prediction_id, (ep.revision_sha256 = k.revision_sha256) AS exact
+            FROM keys k
+            JOIN football.external_predictions ep
+              ON ep.source_code = %s
+             AND ep.prediction_date = k.prediction_date
+             AND (ep.source_page = k.source_page
+                  OR (k.is_freepickz_shared AND ep.source_page = ANY(%s::text[])))
+             AND ep.original_date_text = k.original_date_text
+             AND ep.competition_text = k.competition_text
+             AND ep.home_team_text = k.home_team_text
+             AND ep.away_team_text = k.away_team_text
+             AND ep.market = k.market
+             AND ep.selection = k.selection
+        ),
+        ranked AS (
+            SELECT idx, prediction_id, exact, count(*) OVER (PARTITION BY idx) AS match_count
+            FROM matched
+        )
+        SELECT DISTINCT ON (idx) idx, prediction_id, exact, match_count
+        FROM ranked
+        ORDER BY idx, exact DESC""",
+        (
+            indices,
+            [row.source_page for _, _, row in chunk],
+            [row.prediction_date for _, _, row in chunk],
+            [row.original_date_text for _, _, row in chunk],
+            [row.competition for _, _, row in chunk],
+            [row.home_team for _, _, row in chunk],
+            [row.away_team for _, _, row in chunk],
+            [row.market for _, _, row in chunk],
+            [row.selection for _, _, row in chunk],
+            [revision for _, revision, _ in chunk],
+            [
+                source_code == "freepickz_com" and row.source_page in _FREEPICKZ_PAGES
+                for _, _, row in chunk
+            ],
+            source_code,
+            list(_FREEPICKZ_PAGES),
+        ),
+    ).fetchall()
+
+    prediction_ids: list[UUID | None] = [None] * len(chunk)
+    for idx, pid, exact, match_count in existing_rows:
+        if match_count == 1 or exact:
+            prediction_ids[idx] = cast(UUID, pid)
+    return prediction_ids
+
+
+def _insert_missing_chunk_predictions(
+    connection: Connection[Any],
+    chunk: Sequence[tuple[str, str, ImportedPrediction]],
+    prediction_ids: list[UUID | None],
+    source_code: str,
+    observed_at: datetime,
+) -> set[UUID]:
+    missing_indices = [idx for idx, pid in enumerate(prediction_ids) if pid is None]
+    if not missing_indices:
+        return set()
+
+    ins_pids: list[UUID] = []
+    ins_revs: list[str] = []
+    ins_pages: list[str] = []
+    ins_dates: list[date] = []
+    ins_orig_dates: list[str] = []
+    ins_fixtures: list[UUID | None] = []
+    ins_comps: list[str] = []
+    ins_homes: list[str] = []
+    ins_aways: list[str] = []
+    ins_markets: list[str] = []
+    ins_selections: list[str] = []
+    ins_statuses: list[str] = []
+    ins_kickoffs: list[datetime | None] = []
+    ins_tzs: list[str | None] = []
+    ins_pcodes: list[str | None] = []
+    ins_pfids: list[str | None] = []
+    ins_prov: list[str] = []
+    ins_odds: list[float | None] = []
+    ins_bookies: list[str | None] = []
+    ins_pub_at: list[datetime | None] = []
+    ins_meta: list[str | None] = []
+
+    for idx in missing_indices:
+        _, revision, row = chunk[idx]
+        fixture, status, provenance = _match_fixture(connection, row)
+        pid = stable_id("external-prediction", revision)
+        prediction_ids[idx] = pid
+        ins_pids.append(pid)
+        ins_revs.append(revision)
+        ins_pages.append(row.source_page)
+        ins_dates.append(row.prediction_date)
+        ins_orig_dates.append(row.original_date_text)
+        ins_fixtures.append(cast(UUID | None, fixture))
+        ins_comps.append(row.competition)
+        ins_homes.append(row.home_team)
+        ins_aways.append(row.away_team)
+        ins_markets.append(row.market)
+        ins_selections.append(row.selection)
+        ins_statuses.append(status)
+        ins_kickoffs.append(row.kickoff_at)
+        ins_tzs.append(row.source_timezone)
+        ins_pcodes.append(row.provider_code)
+        ins_pfids.append(row.provider_fixture_id)
+        ins_prov.append(json.dumps(provenance, sort_keys=True))
+        ins_odds.append(row.source_odds)
+        ins_bookies.append(row.source_bookmaker)
+        ins_pub_at.append(row.source_published_at)
+        ins_meta.append(
+            json.dumps(row.provider_metadata, sort_keys=True)
+            if row.provider_metadata is not None
+            else None
+        )
+
+    inserted_rows = connection.execute(
+        """INSERT INTO football.external_predictions (
+            prediction_id,revision_sha256,source_code,source_page,prediction_date,original_date_text,
+            collected_at,fixture_id,competition_text,home_team_text,away_team_text,market,selection,
+            match_status,source_kickoff_at,source_timezone,provider_code,provider_fixture_id,
+            mapping_provenance,source_odds,source_bookmaker,source_published_at,provider_metadata
+        )
+        SELECT k.pid,k.rev,%s,k.page,k.pdate,k.odate,
+               %s,k.fixture,k.comp,k.home,k.away,k.market,k.selection,
+               k.status,k.kickoff,k.tz,k.pcode,k.pfid,
+               k.prov::jsonb,k.odds,k.bookie,k.pub_at,k.meta::jsonb
+        FROM unnest(
+            %s::uuid[], %s::text[], %s::text[], %s::date[], %s::text[],
+            %s::uuid[], %s::text[], %s::text[], %s::text[], %s::text[], %s::text[],
+            %s::text[], %s::timestamptz[], %s::text[], %s::text[], %s::text[],
+            %s::text[], %s::numeric[], %s::text[], %s::timestamptz[], %s::text[]
+        ) AS k(pid,rev,page,pdate,odate,fixture,comp,home,away,market,selection,
+               status,kickoff,tz,pcode,pfid,prov,odds,bookie,pub_at,meta)
+        ON CONFLICT (revision_sha256) DO NOTHING
+        RETURNING prediction_id""",
+        (
+            source_code,
+            observed_at,
+            ins_pids,
+            ins_revs,
+            ins_pages,
+            ins_dates,
+            ins_orig_dates,
+            ins_fixtures,
+            ins_comps,
+            ins_homes,
+            ins_aways,
+            ins_markets,
+            ins_selections,
+            ins_statuses,
+            ins_kickoffs,
+            ins_tzs,
+            ins_pcodes,
+            ins_pfids,
+            ins_prov,
+            ins_odds,
+            ins_bookies,
+            ins_pub_at,
+            ins_meta,
+        ),
+    ).fetchall()
+    return {cast(UUID, r[0]) for r in inserted_rows}
+
+
+def _insert_chunk_fixture_evidence(
+    connection: Connection[Any],
+    chunk: Sequence[tuple[str, str, ImportedPrediction]],
+    resolved_pids: Sequence[UUID],
+    source_code: str,
+    observed_at: datetime,
+) -> set[UUID]:
+    ev_pids: list[UUID] = []
+    ev_shas: list[str] = []
+    ev_pcodes: list[str | None] = []
+    ev_pfids: list[str | None] = []
+    ev_r2ids: list[str | None] = []
+    ev_urls: list[str | None] = []
+    ev_ktexts: list[str | None] = []
+    ev_kats: list[datetime | None] = []
+    ev_crefs: list[str] = []
+    for idx, (_, _, row) in enumerate(chunk):
+        if not any(
+            (
+                row.provider_code,
+                row.fixture_reference_url,
+                row.source_kickoff_text,
+                row.kickoff_at,
+                row.conflicting_fixture_references,
+            )
+        ):
+            continue
+        native_id = r2bet_match_id(row.fixture_reference_url) if source_code == "r2bet" else None
+        conflicting = sorted(row.conflicting_fixture_references)
+        evidence = {
+            "provider_code": row.provider_code,
+            "provider_fixture_id": row.provider_fixture_id,
+            "r2bet_match_id": native_id,
+            "fixture_reference_url": row.fixture_reference_url,
+            "source_kickoff_text": row.source_kickoff_text,
+            "source_kickoff_at": row.kickoff_at.isoformat() if row.kickoff_at else None,
+            "conflicting_references": conflicting,
+            "archive_sha256": None,
+        }
+        ev_pids.append(resolved_pids[idx])
+        ev_shas.append(sha256_json(evidence))
+        ev_pcodes.append(row.provider_code)
+        ev_pfids.append(row.provider_fixture_id)
+        ev_r2ids.append(native_id)
+        ev_urls.append(row.fixture_reference_url)
+        ev_ktexts.append(row.source_kickoff_text)
+        ev_kats.append(row.kickoff_at)
+        ev_crefs.append("\x1f".join(conflicting))
+
+    if not ev_pids:
+        return set()
+    ev_rows = connection.execute(
+        """INSERT INTO football.external_prediction_fixture_evidence (
+            prediction_id,evidence_sha256,observed_at,provider_code,provider_fixture_id,
+            r2bet_match_id,fixture_reference_url,source_kickoff_text,source_kickoff_at,
+            conflicting_references,archive_sha256
+        )
+        SELECT k.pid,k.sha,%s,k.pcode,k.pfid,k.r2id,k.url,k.ktext,k.kat,
+               COALESCE(string_to_array(NULLIF(k.crefs,''),E'\\x1f'),'{}'::text[]),NULL
+        FROM unnest(
+            %s::uuid[], %s::text[], %s::text[], %s::text[], %s::text[],
+            %s::text[], %s::text[], %s::timestamptz[], %s::text[]
+        ) AS k(pid,sha,pcode,pfid,r2id,url,ktext,kat,crefs)
+        ON CONFLICT DO NOTHING
+        RETURNING prediction_id""",
+        (
+            observed_at,
+            ev_pids,
+            ev_shas,
+            ev_pcodes,
+            ev_pfids,
+            ev_r2ids,
+            ev_urls,
+            ev_ktexts,
+            ev_kats,
+            ev_crefs,
+        ),
+    ).fetchall()
+    return {cast(UUID, r[0]) for r in ev_rows}
+
+
+def _retain_prediction_chunk(
+    *,
+    connection: Connection[Any],
+    chunk: Sequence[tuple[str, str, ImportedPrediction]],
+    source_code: str,
+    observed_at: datetime,
+    date_validated: bool,
+    collection_attempt_id: UUID | None,
+    publication: PredictionPublication,
+) -> None:
+    from football.product.external_prediction_recovery import refresh_prediction_binding
+
+    unique_digests = sorted({digest for digest, _, _ in chunk})
+    connection.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('external-pick:' || d, 0)) "
+        "FROM unnest(%s::text[]) AS d",
+        (unique_digests,),
+    )
+
+    prediction_ids = _lookup_existing_chunk_predictions(connection, chunk, source_code)
+    newly_inserted_pids = _insert_missing_chunk_predictions(
+        connection, chunk, prediction_ids, source_code, observed_at
+    )
+
+    resolved_pids = [cast(UUID, pid) for pid in prediction_ids]
+    existing_pids = [pid for pid in resolved_pids if pid not in newly_inserted_pids]
+    new_capture_pids: set[UUID] = set()
+    if existing_pids:
+        cap_rows = connection.execute(
+            """INSERT INTO football.external_prediction_captures(prediction_id,observed_at)
+            SELECT pid,%s FROM unnest(%s::uuid[]) AS pid
+            ON CONFLICT(prediction_id,observed_at) DO NOTHING
+            RETURNING prediction_id""",
+            (observed_at, existing_pids),
+        ).fetchall()
+        new_capture_pids = {cast(UUID, r[0]) for r in cap_rows}
+
+    if collection_attempt_id is not None:
+        connection.execute(
+            """INSERT INTO football.external_prediction_capture_evidence
+            (capture_id,collection_attempt_id,original_selection)
+            SELECT c.capture_id,%s,k.orig_sel
+            FROM unnest(%s::uuid[], %s::text[]) AS k(pid, orig_sel)
+            JOIN football.external_prediction_captures c
+              ON c.prediction_id=k.pid AND c.observed_at=%s
+            ON CONFLICT(capture_id) DO NOTHING""",
+            (
+                collection_attempt_id,
+                resolved_pids,
+                [row.original_selection for _, _, row in chunk],
+                observed_at,
+            ),
+        )
+
+    if date_validated:
+        connection.execute(
+            """INSERT INTO football.external_prediction_date_reviews
+            (prediction_id,source_date,date_status,reason)
+            SELECT k.pid,k.pdate,'VERIFIED','validated source date'
+            FROM unnest(%s::uuid[], %s::date[]) AS k(pid, pdate)
+            ON CONFLICT(prediction_id) DO NOTHING""",
+            (resolved_pids, [row.prediction_date for _, _, row in chunk]),
+        )
+
+    enriched_pids = _insert_chunk_fixture_evidence(
+        connection, chunk, resolved_pids, source_code, observed_at
+    )
+
+    candidate_refresh_pids = {
+        pid
+        for pid in resolved_pids
+        if pid in newly_inserted_pids or pid in new_capture_pids or pid in enriched_pids
+    }
+    if candidate_refresh_pids:
+        existing_bound = {
+            cast(UUID, r[0])
+            for r in connection.execute(
+                "SELECT DISTINCT prediction_id FROM football.external_prediction_bindings "
+                "WHERE prediction_id = ANY(%s::uuid[])",
+                (list(candidate_refresh_pids),),
+            ).fetchall()
+        }
+        for idx, pid in enumerate(resolved_pids):
+            if pid not in candidate_refresh_pids:
+                continue
+            _, _, row = chunk[idx]
+            if row.provider_code is not None or source_code == "r2bet" or pid in existing_bound:
+                refresh_prediction_binding(connection, pid)
+
+    for pid in resolved_pids:
+        is_inserted = 1 if pid in newly_inserted_pids else 0
+        publication.inserted += is_inserted
+        publication.existing += 1 - is_inserted
+        publication.captures += 1 if (is_inserted or pid in new_capture_pids) else 0
+        publication.fixture_evidence += 1 if pid in enriched_pids else 0
 
 
 def _retain_prediction(

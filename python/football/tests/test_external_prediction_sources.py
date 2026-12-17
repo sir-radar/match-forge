@@ -780,3 +780,26 @@ def test_run_external_html_import_skips_synchronous_settlement(
     assert output["prediction_date"] == TARGET_DATE.isoformat()
     assert output["inserted"] == output["parsed"]
     assert output["parsed"] >= 1
+
+
+def test_parse_predictz_html_matches_single_pass() -> None:
+    from football.product.external_prediction_providers import parse_predictz_html
+
+    html = """
+    <html><body>
+      <h1>Football Predictions for December 17th, 2026</h1>
+      <div class="pttable">
+        <div class="ptlg"><a href="/predictions/league/">Test League Tips</a></div>
+        <div class="pttr ptcnt">
+          <div class="ptgame"><a href="/predictions/m1/">Alpha vs Beta</a></div>
+          <a class="btnstsm" data-home="Alpha" data-away="Beta">Stats</a>
+          <div class="ptpredboxsml">Home 2-1</div>
+        </div>
+      </div>
+    </body></html>
+    """
+    parsed_date, rows = parse_predictz_html(html, "https://www.predictz.com/predictions/")
+    assert parsed_date == date(2026, 12, 17)
+    assert len(rows) >= 2
+    assert rows[0].home_team == "Alpha"
+    assert rows[0].away_team == "Beta"

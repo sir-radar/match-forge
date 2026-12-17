@@ -179,6 +179,23 @@ def detect_predictz_page_date(html: str) -> date:
     return page_date
 
 
+def parse_predictz_html(
+    html: str,
+    source_page: str,
+    rejected: Counter[str] | None = None,
+) -> tuple[date, tuple[ImportedPrediction, ...]]:
+    """Parse PredictZ daily or /all-games/ HTML in a single DOM pass, returning (date, rows)."""
+    root = _tree(html)
+    page_date, date_text = _predictz_page_date(root)
+    return page_date, _parse_predictz_tree(
+        root=root,
+        prediction_date=page_date,
+        date_text=date_text,
+        source_page=source_page,
+        rejected=rejected,
+    )
+
+
 def parse_predictz(
     html: str,
     prediction_date: date,
@@ -192,6 +209,23 @@ def parse_predictz(
         raise SourceDateMismatchError(
             f"PredictZ page date {page_date} does not match {prediction_date}"
         )
+    return _parse_predictz_tree(
+        root=root,
+        prediction_date=prediction_date,
+        date_text=date_text,
+        source_page=source_page,
+        rejected=rejected,
+    )
+
+
+def _parse_predictz_tree(
+    *,
+    root: Element,
+    prediction_date: date,
+    date_text: str,
+    source_page: str,
+    rejected: Counter[str] | None,
+) -> tuple[ImportedPrediction, ...]:
     tables = _elements(root, tag="div", class_name="pttable")
     if not tables:
         raise ParserBrokenError("PredictZ prediction tables were not found")
