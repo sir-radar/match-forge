@@ -140,9 +140,13 @@ _YOUTH_TEAM = re.compile(r"\bu ?(1[0-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
 _RESERVE_TEAM = re.compile(r"\b(b|c|ii|iii|res|reserves?|jong)\b")
 
 
+_DOTTED_CLUB_ABBR = re.compile(r"\b[fasre]\s*\.\s*c\s*\.?")
+
+
 def team_category(name: str) -> frozenset[str]:
     """Women's, youth and reserve markers a team name carries."""
-    text = re.sub(r"[^a-z0-9]+", " ", name.casefold())
+    cleaned = _DOTTED_CLUB_ABBR.sub(" ", name.casefold())
+    text = re.sub(r"[^a-z0-9]+", " ", cleaned)
     return frozenset(
         marker
         for marker, pattern in (

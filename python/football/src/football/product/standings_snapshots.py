@@ -66,12 +66,16 @@ _CLUB_AFFIXES = frozenset(
     }
 )
 _YEAR_TOKEN_RE = re.compile(r"^\d{4}$")
+_DOTTED_CLUB_AFFIX_RE = re.compile(
+    r"\b(?:f c|c f|s c|a c|f k|s k|a f c|c f c|s f c|u d|c d|c a|r c|s d|s e|e c|s v|b k|i f|i k)\b"
+)
 
 
 def _strip_club_affixes(normalized: str) -> str:
+    collapsed = " ".join(_DOTTED_CLUB_AFFIX_RE.sub(" ", normalized).split())
     tokens = [
         tok
-        for tok in normalized.split()
+        for tok in collapsed.split()
         if tok not in _CLUB_AFFIXES and not _YEAR_TOKEN_RE.match(tok)
     ]
     return " ".join(tokens) if tokens else normalized

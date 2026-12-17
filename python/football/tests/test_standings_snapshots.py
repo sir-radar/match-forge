@@ -1577,3 +1577,155 @@ def test_partial_group_failure_surfaces_error_while_retaining_valid_group() -> N
             (comp_id,),
         ).fetchone()
         assert snap_count == (1,)
+
+
+def test_dotted_club_affixes_strip_cleanly_while_preserving_categories() -> None:
+    from football.identity.names import normalize_team_name, team_category
+    from football.product.standings_snapshots import CompetitionTeamIndex, _strip_club_affixes
+
+    assert _strip_club_affixes(normalize_team_name("Aurora F.C.")) == "aurora"
+    assert _strip_club_affixes(normalize_team_name("Club Deportivo S.C.")) == "deportivo"
+
+    aurora_id, eb_senior, eb_res = uuid4(), uuid4(), uuid4()
+    idx = CompetitionTeamIndex(
+        participant_ids=frozenset({aurora_id, eb_senior, eb_res}),
+        active_ids=frozenset({aurora_id, eb_senior, eb_res}),
+        active_by_name={"aurora": {aurora_id}, "east bengal": {eb_senior}},
+        all_by_name={
+            "aurora": {aurora_id},
+            "east bengal": {eb_senior},
+            "east bengal ii": {eb_res},
+        },
+        active_by_stripped={"aurora": {aurora_id}, "east bengal": {eb_senior}},
+        all_by_stripped={
+            "aurora": {aurora_id},
+            "east bengal": {eb_senior},
+            "east bengal ii": {eb_res},
+        },
+        team_categories={
+            aurora_id: team_category("Aurora"),
+            eb_senior: team_category("East Bengal"),
+            eb_res: team_category("East Bengal II"),
+        },
+    )
+    assert idx.resolve(None, ("Aurora F.C.",)) == aurora_id
+    assert idx.resolve(None, ("East Bengal FC",)) == eb_senior
+    assert idx.resolve(None, ("East Bengal II",)) == eb_res
+    for reserve_label in (
+        "East Bengal 2",
+        "East Bengal B",
+        "East Bengal Club II",
+        "East Bengal Reserves",
+        "East Bengal FC Reserve Team",
+        "East Bengal W",
+    ):
+        assert idx.resolve(None, (reserve_label,)) != eb_senior
+
+
+def test_contextual_east_bengal_alias_resolution_cfl_vs_isl() -> None:
+    from datetime import timedelta
+
+    from football.identity.resolver import IdentityResolver
+    from football.product.fixture_attribution import fixture_attribution
+    from football.product.standings_snapshots import load_competition_team_index
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        now = datetime.now(UTC)
+        sw_id = admit_provider(conn, "soccerway")
+        sw_snap = uuid4()
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (
+                   %s, %s, %s, 'rev-1', %s, 'raw/sw-eb.json', repeat('d', 64), 'validated'
+               )""",
+            (sw_snap, sw_id, f"sw-eb-{uuid4()}", now),
+        )
+        cfl_id, isl_id = uuid4(), uuid4()
+        cfl_season, isl_season = uuid4(), uuid4()
+        eb_senior, eb_reserve, opp_cfl, opp_isl = uuid4(), uuid4(), uuid4(), uuid4()
+
+        for cid, name in ((cfl_id, "Calcutta Football League"), (isl_id, "Indian Super League")):
+            conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (cid,))
+            conn.execute(
+                """INSERT INTO football.product_competitions (
+                       competition_id, name, country, continent, division, competition_type,
+                       season_label, fixtures_available, results_available, standings_available,
+                       h2h_available, forecast_available, xg_available, team_stats_available,
+                       availability_status, source_roles, updated_at
+                   ) VALUES (
+                       %s, %s, 'India', 'Asia', 1, 'LEAGUE', '2026',
+                       true, true, true, false, false, false, false,
+                       'NOT_ENOUGH_HISTORY', '{}'::jsonb, %s
+                   )""",
+                (cid, name, now),
+            )
+        conn.execute(
+            "INSERT INTO football.seasons (id, competition_id) VALUES (%s, %s), (%s, %s)",
+            (cfl_season, cfl_id, isl_season, isl_id),
+        )
+        for tid, name in (
+            (eb_senior, "East Bengal"),
+            (eb_reserve, "East Bengal II"),
+            (opp_cfl, "Kidderpore SC"),
+            (opp_isl, "Mohun Bagan"),
+        ):
+            conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (tid,))
+            conn.execute(
+                """INSERT INTO football.product_teams (team_id, name, country, updated_at)
+                   VALUES (%s, %s, 'India', %s)""",
+                (tid, name, now),
+            )
+        for cid, sid, home, away in (
+            (cfl_id, cfl_season, eb_reserve, opp_cfl),
+            (isl_id, isl_season, eb_senior, opp_isl),
+        ):
+            fid = uuid4()
+            conn.execute(
+                "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+                (fid, cid, sid),
+            )
+            with fixture_attribution(conn, sw_snap):
+                conn.execute(
+                    """INSERT INTO football.product_fixtures (
+                           fixture_id, competition_id, home_team_id, away_team_id,
+                           kickoff_at, status, identity_status, forecast_availability, updated_at
+                       ) VALUES (
+                           %s, %s, %s, %s, %s, 'SCHEDULED', 'VERIFIED', 'NOT_ENOUGH_HISTORY', %s
+                       )""",
+                    (fid, cid, home, away, now + timedelta(days=1), now),
+                )
+
+        conn.execute(
+            """INSERT INTO football.canonical_team_aliases (
+                   team_id, alias_name, normalized_name, alias_kind,
+                   country, competition_id, team_category,
+                   confidence, provenance, recorded_by, active
+               ) VALUES
+               (%s, 'East Bengal Club II', 'east bengal club ii', 'ABBREVIATION',
+                'India', %s, 'RESERVE', 'CONFIRMED', 'test', 'test', true),
+               (%s, 'East Bengal Reserves', 'east bengal reserves', 'ABBREVIATION',
+                'India', %s, 'RESERVE', 'CONFIRMED', 'test', 'test', true)""",
+            (eb_reserve, cfl_id, eb_reserve, cfl_id),
+        )
+        conn.commit()
+
+        resolver = IdentityResolver(conn)
+        cfl_aliases = resolver.canonical_team_aliases(
+            (eb_reserve,), country="India", competition_id=cfl_id
+        )
+        isl_aliases = resolver.canonical_team_aliases(
+            (eb_reserve,), country="India", competition_id=isl_id
+        )
+        assert "east bengal ii" in cfl_aliases[eb_reserve]
+        assert "east bengal ii" not in isl_aliases[eb_reserve]
+
+        cfl_idx = load_competition_team_index(conn, cfl_id)
+        isl_idx = load_competition_team_index(conn, isl_id)
+        assert cfl_idx.resolve(None, ("East Bengal Club II",)) == eb_reserve
+        assert cfl_idx.resolve(None, ("East Bengal Reserves",)) == eb_reserve
+        assert isl_idx.resolve(None, ("East Bengal FC",)) == eb_senior
+        assert isl_idx.resolve(None, ("East Bengal Club II",)) is None
