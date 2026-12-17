@@ -12,7 +12,8 @@ from psycopg.rows import dict_row
 from football.identity.names import normalize_team_name
 from football.product import competition_redirects, team_identity_aliases, team_merge
 from football.product.soccerway_standings import sync_soccerway_standings
-from football.providers.soccerway import SoccerwayClient, SoccerwaySource
+from football.providers.soccerway import SoccerwayClient
+from football.providers.sources.soccerway import SoccerwaySource
 
 _APPROVAL_REF = "remediate-identity-standings@1"
 _TRINIDAD_PRO_LEAGUE = UUID("f4e0dca8-c479-518f-8eab-2a828d271816")
