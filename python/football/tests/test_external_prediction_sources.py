@@ -758,17 +758,12 @@ def test_run_external_html_import_skips_synchronous_settlement(
         retained_calls.append({"rows": rows, **kwargs})
         return SimpleNamespace(inserted=len(rows), existing=0)
 
+    def fail_sync(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("should not run settlement or reports synchronously")
+
     monkeypatch.setattr(ext_preds, "retain_predictions", fake_retain)
-    monkeypatch.setattr(
-        recovery,
-        "reconcile_external_predictions",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not reconcile synchronously")),
-    )
-    monkeypatch.setattr(
-        public_reports,
-        "run_public_reports",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not run reports synchronously")),
-    )
+    monkeypatch.setattr(recovery, "reconcile_external_predictions", fail_sync)
+    monkeypatch.setattr(public_reports, "run_public_reports", fail_sync)
 
     args = argparse.Namespace(
         source="predictz",
