@@ -400,11 +400,11 @@ REUSABLE = frozenset({"captured", "uploaded", "read_back", "restored"})
 
 
 def connection_lost(error: Exception) -> bool:
-    """Whether the database went away, rather than rejecting the work."""
-    return isinstance(error, psycopg.OperationalError) and (error.sqlstate or "08")[:2] in (
-        "08",
-        "57",
-    )
+    """Whether the database went away, rather than cancelling a query or rejecting work."""
+    if not isinstance(error, psycopg.OperationalError):
+        return False
+    sqlstate = error.sqlstate or "08"
+    return sqlstate.startswith("08") or sqlstate in ("57P01", "57P02", "57P03")
 
 
 def diagnostic(**detail: Any) -> None:

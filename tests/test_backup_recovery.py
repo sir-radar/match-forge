@@ -226,3 +226,35 @@ def test_pipeline_capture_removes_partial_payload_on_failure(
     with pytest.raises(ValueError, match="unavailable dependencies"):
         pipeline.capture()
     assert not pipeline.payload.exists()
+
+
+def test_capture_statement_timeout_and_connection_lost_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import psycopg
+
+    from scripts.backup_pipeline import connection_lost
+    from scripts.backup_recovery import (
+        DEFAULT_CAPTURE_STATEMENT_TIMEOUT_MS,
+        capture_statement_timeout_ms,
+    )
+
+    monkeypatch.delenv("MATCHFORGE_BACKUP_CAPTURE_STATEMENT_TIMEOUT_MS", raising=False)
+    assert capture_statement_timeout_ms() == DEFAULT_CAPTURE_STATEMENT_TIMEOUT_MS
+    monkeypatch.setenv("MATCHFORGE_BACKUP_CAPTURE_STATEMENT_TIMEOUT_MS", "2400000")
+    assert capture_statement_timeout_ms() == 2_400_000
+    monkeypatch.setenv("MATCHFORGE_BACKUP_CAPTURE_STATEMENT_TIMEOUT_MS", "1000")
+    with pytest.raises(ValueError, match="60000"):
+        capture_statement_timeout_ms()
+
+    class _OpError(psycopg.OperationalError):
+        def __init__(self, code: str) -> None:
+            self._code = code
+
+        @property
+        def sqlstate(self) -> str:
+            return self._code
+
+    assert connection_lost(_OpError("57014")) is False
+    assert connection_lost(_OpError("57P01")) is True
+    assert connection_lost(_OpError("08006")) is True

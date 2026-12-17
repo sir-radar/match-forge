@@ -59,6 +59,7 @@ from scripts.recovery_scope import (
 
 DUMP_COMPRESS_MODES = ("0", "lz4", "zstd:1", "zstd:3", "gzip:1")
 DEFAULT_DUMP_COMPRESS = "zstd:1"
+DEFAULT_CAPTURE_STATEMENT_TIMEOUT_MS = 1_800_000
 _COMPRESS_FACTORS: dict[str, tuple[float, float, float]] = {
     "0": (0.85, 1.00, 1.20),
     "lz4": (0.20, 0.28, 0.40),
@@ -73,6 +74,17 @@ def dump_compression_mode() -> str:
     if mode not in DUMP_COMPRESS_MODES:
         raise ValueError(f"unsupported backup dump compression mode: {mode}")
     return mode
+
+
+def capture_statement_timeout_ms() -> int:
+    raw = os.environ.get(
+        "MATCHFORGE_BACKUP_CAPTURE_STATEMENT_TIMEOUT_MS",
+        str(DEFAULT_CAPTURE_STATEMENT_TIMEOUT_MS),
+    ).strip()
+    value = int(raw)
+    if not 60_000 <= value <= 7_200_000:
+        raise ValueError("capture statement timeout must be between 60000 and 7200000 ms")
+    return value
 
 
 def estimate_database_dump_bytes(
@@ -341,9 +353,12 @@ def capture_recovery(
     write_json(output / "recovery.json", report)
     started = time.monotonic()
     globals_before = global_fingerprint()
+    capture_options = (
+        f"-c default_transaction_read_only=on -c statement_timeout={capture_statement_timeout_ms()}"
+    )
     with psycopg.connect(
         os.environ["DATABASE_URL"],
-        options="-c default_transaction_read_only=on -c statement_timeout=300000",
+        options=capture_options,
         application_name="matchforge-manual-recovery-capture",
     ) as connection:
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
