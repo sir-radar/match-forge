@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -406,5 +409,122 @@ func TestRecommendedHTTPHandlerDegradedAndIsolation(t *testing.T) {
 	e2, c2 := EvaluateHighProbabilityMarkets(forecasts, policy, cat)
 	if c1 != c2 || !reflect.DeepEqual(e1, e2) {
 		t.Fatalf("High Probability Markets evaluation must be deterministic and isolated from OddsRelay")
+	}
+}
+
+func TestRecommendedHTTPHandlerStoreErrorReturns500(t *testing.T) {
+	t.Parallel()
+	store := &recommendedStoreStub{err: errors.New("db failure")}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	app := New(Config{}, logger, nil, store)
+	app.oddsRelay = recommendedProviderStub{
+		snap: oddsrelay.DayOddsSnapshot{Provider: "oddsrelay", Bookmaker: "sportybet_ng"},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos", nil)
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on store error, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRecommendedDayDataPostgres(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Recommended DB Test League")
+	if _, err := pool.Exec(ctx, `UPDATE football.product_teams SET name = 'Arsenal' WHERE team_id = $1`, home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE football.product_teams SET name = 'Chelsea' WHERE team_id = $1`, away); err != nil {
+		t.Fatal(err)
+	}
+
+	day := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	kickoff := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	var fixtureID string
+	if err := pool.QueryRow(ctx, `INSERT INTO football.matches(competition_id,season_id) VALUES($1,$2) RETURNING id::text`, competition, season).Scan(&fixtureID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO football.product_fixtures(
+			fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+			status, forecast_availability, identity_status, updated_at
+		) VALUES ($1, $2, $3, $4, $5, 'SCHEDULED', 'FORECAST_AVAILABLE', 'VERIFIED', now())
+	`, fixtureID, competition, home, away, kickoff); err != nil {
+		t.Fatal(err)
+	}
+
+	createdAt := kickoff.Add(-2 * time.Hour)
+	hashHex := strings.Repeat("a", 64)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO football.product_forecasts(
+			forecast_id, semantic_sha256, fixture_id, model_label, model_algorithm_version,
+			model_artifact_sha256, created_at, football_cutoff, knowledge_cutoff, knowledge_mode,
+			expected_home_goals, expected_away_goals, probabilities, score_matrix,
+			payload_sha256, publication_mode
+		) VALUES (
+			gen_random_uuid(), $1, $2, 'MVP_FORECAST', 'v1',
+			$3, $4, $4, $4, 'bitemporal',
+			2.1, 0.7, '{"home":0.84,"draw":0.10,"away":0.06}'::jsonb, '[[0.1]]'::jsonb,
+			$5, 'MVP_OWNER_AUTHORIZED'
+		)
+	`, hashHex, fixtureID, strings.Repeat("b", 64), createdAt, strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO football.product_team_aliases(provider_code, provider_team_id, normalized_name, country, team_id)
+		VALUES ('test_provider', 'test-arsenal-1', 'arsenal fc', 'England', $1)
+	`, home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO football.canonical_team_aliases(
+			team_id, alias_name, normalized_name, alias_kind, confidence, provenance, active, recorded_by
+		) VALUES
+			($1, 'The Gunners', 'the gunners', 'NICKNAME', 'CONFIRMED', 'test', true, 'test'),
+			($1, 'Retired Alias', 'retired alias', 'NICKNAME', 'CONFIRMED', 'test', false, 'test')
+	`, home); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewPostgresProductStore(pool)
+	filters := FixtureFilters{Start: day, End: day.Add(24 * time.Hour)}
+	dayInput, err := store.RecommendedDayData(ctx, filters)
+	if err != nil {
+		t.Fatalf("RecommendedDayData failed: %v", err)
+	}
+	dayInput.Date = "2026-12-17"
+	dayInput.Timezone = "UTC"
+
+	if dayInput.TotalFixtures != 1 || len(dayInput.Fixtures) != 1 {
+		t.Fatalf("expected 1 total and 1 qualifying fixture, got %d / %d", dayInput.TotalFixtures, len(dayInput.Fixtures))
+	}
+	item := dayInput.Fixtures[0]
+	if item.Fixture.GoalScorers == nil {
+		t.Fatalf("expected non-nil GoalScorers slice")
+	}
+	if item.Competition.Sources == nil {
+		t.Fatalf("expected non-nil Competition.Sources map")
+	}
+	if !slices.Contains(item.HomeAliases, "Arsenal") ||
+		!slices.Contains(item.HomeAliases, "arsenal fc") ||
+		!slices.Contains(item.HomeAliases, "The Gunners") {
+		t.Fatalf("missing expected home aliases: %v", item.HomeAliases)
+	}
+	if slices.Contains(item.HomeAliases, "Retired Alias") {
+		t.Fatalf("inactive canonical_team_aliases row must not be included: %v", item.HomeAliases)
+	}
+
+	resp := BuildRecommendedDay(dayInput, oddsrelay.DayOddsSnapshot{}, nil, kickoff.Add(-time.Hour), 6*time.Hour)
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal RecommendedDayResponse: %v", err)
+	}
+	if strings.Contains(string(raw), `"goal_scorers":null`) {
+		t.Fatalf("goal_scorers must serialize as [] not null: %s", string(raw))
 	}
 }

@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"football-forecasting/go/api/internal/oddsrelay"
@@ -30,24 +31,32 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 	filters := FixtureFilters{}
 	filters.setMatchday(requestedDate, location)
 
-	dayInput, err := application.product.RecommendedDayData(request.Context(), filters)
-	if err != nil {
-		application.respondProduct(response, RecommendedDayResponse{}, err)
-		return
-	}
-	dayInput.Date = rawDate
-	dayInput.Timezone = location.String()
-
 	forceRefresh := strings.EqualFold(strings.TrimSpace(request.URL.Query().Get("refresh")), "true")
-	var snapshot oddsrelay.DayOddsSnapshot
-	var providerErr error
+	var (
+		dayInput    RecommendedDayInput
+		dayInputErr error
+		snapshot    oddsrelay.DayOddsSnapshot
+		providerErr error
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		dayInput, dayInputErr = application.product.RecommendedDayData(request.Context(), filters)
+	}()
+
 	if application.oddsRelay != nil {
-		snapshot, providerErr = application.oddsRelay.FetchSoccerDayOdds(
-			request.Context(),
-			filters.Start.UTC(),
-			filters.End.UTC(),
-			forceRefresh,
-		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			snapshot, providerErr = application.oddsRelay.FetchSoccerDayOdds(
+				request.Context(),
+				filters.Start.UTC(),
+				filters.End.UTC(),
+				forceRefresh,
+			)
+		}()
 	} else {
 		providerErr = &oddsrelay.ProviderError{
 			Status:  oddsrelay.StatusUnconfigured,
@@ -55,6 +64,14 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 			Message: "OddsRelay provider is not configured",
 		}
 	}
+	wg.Wait()
+
+	if dayInputErr != nil {
+		application.respondProduct(response, RecommendedDayResponse{}, dayInputErr)
+		return
+	}
+	dayInput.Date = rawDate
+	dayInput.Timezone = location.String()
 
 	payload := BuildRecommendedDay(
 		dayInput,

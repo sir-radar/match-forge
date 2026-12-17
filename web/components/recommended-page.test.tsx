@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RecommendedPage } from "@/components/recommended-page";
 import { api } from "@/lib/api";
@@ -228,5 +228,33 @@ describe("RecommendedPage", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("OddsRelay subscription expired"));
     expect(screen.getByText("No SportyBet NG verified recommendations")).toBeInTheDocument();
+  });
+
+  it("keeps Refresh odds enabled when clicking Today while already on today", async () => {
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(baseResponse());
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    const refreshButton = screen.getByRole("button", { name: "Refresh odds" });
+    expect(refreshButton).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+
+    expect(refreshButton).toBeEnabled();
+  });
+
+  it("shows fetch error when switching dates even if previous day data is loaded", async () => {
+    vi.spyOn(api, "recommendedDay")
+      .mockResolvedValueOnce(baseResponse())
+      .mockRejectedValueOnce(new Error("Request failed: 500"));
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+
+    await waitFor(() => expect(screen.getByText("Request failed: 500")).toBeInTheDocument());
   });
 });
