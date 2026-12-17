@@ -2905,6 +2905,30 @@ def test_release_dir_pruning_yields_to_waiting_merge(
     assert collected == []
 
 
+def test_maintain_backups_skips_when_merge_is_waiting(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness.cycle()
+    agent = harness.agent()
+    agent.state = agent.load()
+    physical_calls: list[bool] = []
+    monkeypatch.setattr(
+        agent.backups,
+        "maintain_physical",
+        lambda idle: physical_calls.append(idle) or {},
+        raising=False,
+    )
+
+    # A merge lands on the remote after this cycle fetched the branch.
+    harness.origin.merge({"go/waiting_backup.go": "package x\n"})
+    assert harness.git.new_merge_waiting()
+    harness.backups.maintained.clear()
+
+    agent.maintain_backups(idle=True)
+    assert harness.backups.maintained == []
+    assert physical_calls == []
+
+
 def test_idle_maintenance_skips_redundant_state_saves(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
