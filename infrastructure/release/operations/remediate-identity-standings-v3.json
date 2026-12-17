@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "remediate-identity-and-standings-v3",
+      "handler": "remediate-identity-standings@2",
+      "classification": "AUTOMATIC",
+      "purpose": "Execute remaining Soccerway team-mapping, new-team creation, NO_STANDINGS_EXPECTED classification, and standings remediation after parser and identity fixes.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}

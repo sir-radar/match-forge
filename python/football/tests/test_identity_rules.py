@@ -259,3 +259,14 @@ def test_audit_reads_operating_sql_exports_with_any_text_and_refuses_truncation(
     with pytest.raises(ValueError, match="incomplete"):
         read_exported(texts)
     assert exported_sql("SELECT 1 AS x").startswith("SELECT coalesce(json_agg(q)")
+
+
+def test_team_category_preserves_prefix_initials_and_detects_trailing_reserves() -> None:
+    from football.identity.names import team_category
+
+    assert team_category("B. Bystrica W") == frozenset({"women"})
+    assert team_category("B 93 W") == frozenset({"women"})
+    assert team_category("Hearts B") == frozenset({"reserve"})
+    assert team_category("Velez Sarsfield 2") == frozenset({"reserve"})
+    assert team_category("Floridsdorfer AC (Am)") == frozenset({"reserve"})
+    assert team_category("1 de Mayo") == frozenset()

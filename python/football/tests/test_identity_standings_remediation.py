@@ -143,3 +143,40 @@ def test_sync_remediated_standings_retries_failing_competitions_deduplicated(
     assert result["competitions_attempted"] == len(_STANDINGS_COMPETITION_IDS) + 1
     assert result["competitions_updated"] == 1
     assert result["tables_persisted"] == 1
+
+
+def test_run_identity_standings_remediation_v2_is_idempotent_with_no_client(
+    monkeypatch: Any,
+) -> None:
+    from football.product.identity_standings_remediation import (
+        run_identity_standings_remediation_v2,
+    )
+
+    monkeypatch.setattr(
+        "football.product.identity_standings_remediation.team_identity_aliases.seed_confirmed_canonical_aliases",
+        lambda _cur, **_kw: {"registered": 0, "skipped": 0},
+    )
+    monkeypatch.setattr(
+        "football.product.identity_standings_remediation._apply_existing_soccerway_mappings",
+        lambda _conn: {"ALREADY_MAPPED": 10},
+    )
+    monkeypatch.setattr(
+        "football.product.identity_standings_remediation._create_and_map_new_teams",
+        lambda _conn: {"ALREADY_MAPPED": 5},
+    )
+    monkeypatch.setattr(
+        "football.product.identity_standings_remediation._reclassify_no_standings_expected",
+        lambda _conn: {
+            "reclassified_no_standings_expected": 0,
+            "cups_standings_available_fixed": 0,
+        },
+    )
+    monkeypatch.setattr(
+        "football.product.identity_standings_remediation._sync_remediated_standings",
+        lambda _conn: {"status": "SKIPPED_NO_CLIENT", "reason": "test"},
+    )
+
+    result = run_identity_standings_remediation_v2(MagicMock())
+    assert result["existing_mappings"] == {"ALREADY_MAPPED": 10}
+    assert result["new_teams"] == {"ALREADY_MAPPED": 5}
+    assert result["standings_sync"]["status"] == "SKIPPED_NO_CLIENT"

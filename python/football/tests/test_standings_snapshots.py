@@ -1737,3 +1737,152 @@ def test_contextual_east_bengal_alias_resolution_cfl_vs_isl() -> None:
         assert cfl_idx.resolve(None, ("East Bengal Reserves",)) == eb_reserve
         assert isl_idx.resolve(None, ("East Bengal FC",)) == eb_senior
         assert isl_idx.resolve(None, ("East Bengal Club II",)) is None
+
+
+def test_validate_standing_table_supports_placement_and_play_out_continuation() -> None:
+    t1, t2, t3, t4 = uuid4(), uuid4(), uuid4(), uuid4()
+    placement = validate_standing_table(
+        "PLACEMENT GROUP",
+        "",
+        [
+            StandingRowInput(t1, 7, 36, 14, 9, 13, 43, 40, 3, 51),
+            StandingRowInput(t2, 8, 36, 12, 12, 12, 39, 44, -5, 48),
+            StandingRowInput(t3, 9, 36, 12, 11, 13, 40, 41, -1, 47),
+            StandingRowInput(t4, 10, 36, 12, 9, 15, 32, 43, -11, 45),
+        ],
+        season_label="2026",
+    )
+    assert placement is not None
+    assert [r.position for r in placement.rows] == [7, 8, 9, 10]
+
+    play_out = validate_standing_table(
+        "FIRST STAGE PLAY OUT",
+        "",
+        [
+            StandingRowInput(t1, 7, 16, 8, 3, 5, 27, 19, 8, 27),
+            StandingRowInput(t2, 8, 16, 6, 6, 4, 20, 15, 5, 24),
+        ],
+        season_label="2026",
+    )
+    assert play_out is not None
+
+    # Non-contiguous rows and regular-stage non-1-based rows must still fail.
+    assert (
+        validate_standing_table(
+            "PLACEMENT GROUP",
+            "",
+            [
+                StandingRowInput(t1, 7, 36, 14, 9, 13, 43, 40, 3, 51),
+                StandingRowInput(t2, 9, 36, 12, 12, 12, 39, 44, -5, 48),
+            ],
+            season_label="2026",
+        )
+        is None
+    )
+    assert (
+        validate_standing_table(
+            "MAIN",
+            "",
+            [
+                StandingRowInput(t1, 7, 36, 14, 9, 13, 43, 40, 3, 51),
+                StandingRowInput(t2, 8, 36, 12, 12, 12, 39, 44, -5, 48),
+            ],
+            season_label="2026",
+        )
+        is None
+    )
+
+
+def test_persist_competition_tables_checks_multi_group_per_stage(monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from football.product import soccerway_standings
+    from football.product.standings_snapshots import CompetitionTeamIndex
+    from football.providers.soccerway import SoccerwayStandingRow, SoccerwayStandingTable
+
+    comp_id = uuid4()
+    t1, t2, t3, t4 = uuid4(), uuid4(), uuid4(), uuid4()
+    fake_idx = CompetitionTeamIndex(
+        participant_ids=frozenset({t1, t2, t3, t4}),
+        active_ids=frozenset({t1, t2, t3, t4}),
+        active_by_name={"a": {t1}, "b": {t2}, "c": {t3}, "d": {t4}},
+        all_by_name={"a": {t1}, "b": {t2}, "c": {t3}, "d": {t4}},
+        active_by_stripped={"a": {t1}, "b": {t2}, "c": {t3}, "d": {t4}},
+        all_by_stripped={"a": {t1}, "b": {t2}, "c": {t3}, "d": {t4}},
+        verified_ids=frozenset({t1, t2, t3, t4}),
+    )
+    monkeypatch.setattr(
+        soccerway_standings, "load_competition_team_index", lambda *_a, **_kw: fake_idx
+    )
+    monkeypatch.setattr(soccerway_standings, "_lookup_team_id", lambda *_a, **_kw: None)
+    persisted_scopes: list[tuple[str, str]] = []
+
+    def fake_persist(_conn, _cid, _season, validated, *_a, **_kw):
+        persisted_scopes.append((validated.stage, validated.group_name))
+        return uuid4()
+
+    monkeypatch.setattr(soccerway_standings, "persist_standings_snapshot", fake_persist)
+
+    now = datetime.now(UTC)
+    tables = [
+        SoccerwayStandingTable(
+            stage_name="Tabla Anual",
+            group_name="",
+            rows=(
+                SoccerwayStandingRow(1, "1", "A", 1, 1, 0, 0, 2, 0, 2, 3),
+                SoccerwayStandingRow(2, "2", "B", 1, 0, 0, 1, 0, 2, -2, 0),
+            ),
+            fetched_at=now,
+        ),
+        SoccerwayStandingTable(
+            stage_name="Apertura",
+            group_name="Group A",
+            rows=(
+                SoccerwayStandingRow(1, "1", "A", 1, 1, 0, 0, 2, 0, 2, 3),
+                SoccerwayStandingRow(2, "2", "B", 1, 0, 0, 1, 0, 2, -2, 0),
+            ),
+            fetched_at=now,
+        ),
+        SoccerwayStandingTable(
+            stage_name="Apertura",
+            group_name="Group B",
+            rows=(
+                SoccerwayStandingRow(1, "3", "C", 1, 1, 0, 0, 1, 0, 1, 3),
+                SoccerwayStandingRow(2, "4", "D", 1, 0, 0, 1, 0, 1, -1, 0),
+            ),
+            fetched_at=now,
+        ),
+    ]
+    summary = {"tables_persisted": 0, "tables_skipped": 0, "synthetic_tables_skipped": 0}
+    persisted, skipped, err = soccerway_standings._persist_competition_tables(
+        MagicMock(), comp_id, "2026", tables, now, summary
+    )
+    assert (persisted, skipped, err) == (3, 0, None)
+    assert persisted_scopes == [
+        ("TABLA ANUAL", ""),
+        ("APERTURA", "group a"),
+        ("APERTURA", "group b"),
+    ]
+
+
+def test_is_no_standings_expected_distinguishes_knockout_vs_group_cups() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.soccerway_standings import _is_no_standings_expected
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = None
+    assert _is_no_standings_expected(conn, uuid4(), "CUP", "FA Cup") is True
+    assert _is_no_standings_expected(conn, uuid4(), "UNKNOWN", "Trofeo de Campeones") is True
+    assert _is_no_standings_expected(conn, uuid4(), "LEAGUE", "Premier League") is False
+
+    conn.execute.return_value.fetchone.return_value = (1,)
+    assert _is_no_standings_expected(conn, uuid4(), "CUP", "Uzbekistan Cup") is False
+
+
+def test_strip_club_affixes_normalizes_reserve_suffix_without_senior_collision() -> None:
+    from football.product.standings_snapshots import _strip_club_affixes
+
+    assert _strip_club_affixes("velez sarsfield 2") == "velez sarsfield ii"
+    assert _strip_club_affixes("velez sarsfield res") == "velez sarsfield ii"
+    assert _strip_club_affixes("velez sarsfield") == "velez sarsfield"

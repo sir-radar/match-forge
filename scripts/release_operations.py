@@ -60,6 +60,7 @@ GOVERNED_DUPLICATE_DELETION_HANDLER = "governed-duplicate-deletion@1"
 REMEDIATE_RESOLUTION_BACKLOG_HANDLER = "remediate-resolution-backlog@1"
 REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER = "remediate-external-predictions-backlog@1"
 IDENTITY_STANDINGS_REMEDIATION_HANDLER = "remediate-identity-standings@1"
+IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER = "remediate-identity-standings@2"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -520,6 +521,25 @@ HANDLERS = {
         "Curated aliases seeded, Trinidad competition redirected, Shabab Al Ghar mapped,"
         " Bolivia playoff round_name repaired, East Bengal ISL conflation repaired,"
         " eligible duplicate merges applied, and standings re-synced with report saved.",
+        "Inspect the recorded remediation report and database state, then retry from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/identity_standings_remediation.py",
+            "python/football/src/football/product/team_identity_aliases.py",
+            "python/football/src/football/product/soccerway_standings.py",
+            "python/football/src/football/product/standings_snapshots.py",
+            "python/football/src/football/identity/names.py",
+        ),
+        1,
+        "Remaining Soccerway team mappings, new teams, NO_STANDINGS_EXPECTED"
+        " classifications, parser fixes, and standings re-sync completed with report saved.",
         "Inspect the recorded remediation report and database state, then retry from Admin.",
         needs_migrations=False,
         follows_release=True,

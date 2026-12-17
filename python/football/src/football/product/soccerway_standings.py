@@ -33,10 +33,12 @@ _STANDINGS_SYNC_PREFIX = "standings-sync:"
 _ACTIVE_REFRESH_INTERVAL = timedelta(hours=6)
 _SWEEP_REFRESH_INTERVAL = timedelta(hours=24)
 _NO_FEED_RECHECK_INTERVAL = timedelta(days=7)
+_NO_STANDINGS_EXPECTED_RECHECK_INTERVAL = timedelta(days=30)
 _BASE_BACKOFF_MINUTES = 15
 _MAX_BACKOFF_HOURS = 6
 
 _NO_FEED_ERROR = "NO_STANDINGS_FEED"
+_NO_STANDINGS_EXPECTED_STATUS = "NO_STANDINGS_EXPECTED"
 _UNMAPPED_TEAM_ERROR = "UNMAPPED_TEAM"
 _DUPLICATE_DATA_ERROR = "DUPLICATE_DATA"
 _AMBIGUOUS_IDENTITY_ERROR = "AMBIGUOUS_IDENTITY"
@@ -50,6 +52,35 @@ _SYNTHETIC_RANKING_RE = re.compile(
     r"^ranking of (?:second|third|fourth|fifth|2nd|3rd|4th|5th)[- ]placed teams$",
     re.IGNORECASE,
 )
+_NO_STANDINGS_EXPECTED_NAME_RE = re.compile(
+    r"\b(?:cup|copa|coppa|coupe|pokal|pokalen|beker|taca|taça|trophy|knockout"
+    r"|super\s+cup|trofeo\s+de\s+campeones|friendl(?:y|ies))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_no_standings_expected(
+    connection: Connection[Any],
+    comp_id: UUID,
+    comp_type: str,
+    comp_name: str,
+) -> bool:
+    """Return True for pure knockout cups, super cups, and friendlies without group stages."""
+    if comp_type not in {"CUP", "FRIENDLY"} and not _NO_STANDINGS_EXPECTED_NAME_RE.search(
+        comp_name
+    ):
+        return False
+    row = connection.execute(
+        """
+        SELECT 1
+        FROM football.product_fixtures
+        WHERE competition_id = %s
+          AND (round_name ILIKE '%%group%%' OR round_name ILIKE '%%league phase%%')
+        LIMIT 1
+        """,
+        (comp_id,),
+    ).fetchone()
+    return row is None
 
 
 def _backoff_interval(failed_requests: int) -> timedelta:
@@ -254,20 +285,31 @@ def _persist_competition_tables(
         return 0, synthetic_skipped, _NO_FEED_ERROR
 
     team_index = load_competition_team_index(connection, comp_id, provider_code=SOCCERWAY_PROVIDER)
-    distinct_groups = {t.group_name.strip().lower() for t in real_tables if t.group_name.strip()}
-    distinct_stages = {t.stage_name.strip().lower() for t in real_tables if t.stage_name.strip()}
-    multi_group = len(distinct_groups) > 1
+    groups_by_stage: dict[str, set[str]] = {}
+    tables_by_stage: dict[str, int] = {}
+    distinct_stages: set[str] = set()
+    for t in real_tables:
+        stage_key = t.stage_name.strip().lower()
+        if stage_key:
+            distinct_stages.add(stage_key)
+        tables_by_stage[stage_key] = tables_by_stage.get(stage_key, 0) + 1
+        if t.group_name.strip():
+            groups_by_stage.setdefault(stage_key, set()).add(t.group_name.strip().lower())
     multi_stage = len(distinct_stages) > 1
 
     persisted = 0
     skipped = 0
     first_error: str | None = None
     for table in real_tables:
+        stage_key = table.stage_name.strip().lower()
+        stage_multi_group = (
+            len(groups_by_stage.get(stage_key, ())) > 1 or tables_by_stage.get(stage_key, 0) > 1
+        )
         validated, err = _resolve_soccerway_table(
             connection,
             team_index,
             table,
-            multi_group=multi_group,
+            multi_group=stage_multi_group,
             multi_stage=multi_stage,
             season_label=season_label,
             observed_at=observed_at,
@@ -381,6 +423,7 @@ def _sync_one_competition(
     is_active: bool,
     failed_requests: int,
     summary: dict[str, Any],
+    comp_type: str = "UNKNOWN",
 ) -> bool:
     observed_at = datetime.now(UTC)
     effective_season = (
@@ -402,16 +445,23 @@ def _sync_one_competition(
 
     if not all_tables:
         with connection.transaction():
+            expected_none = _is_no_standings_expected(connection, comp_id, comp_type, comp_name)
+            status = _NO_STANDINGS_EXPECTED_STATUS if expected_none else _NO_FEED_ERROR
+            interval = (
+                _NO_STANDINGS_EXPECTED_RECHECK_INTERVAL
+                if expected_none
+                else _NO_FEED_RECHECK_INTERVAL
+            )
             _record_sync_checkpoint(
                 connection,
                 comp_id,
                 observed_at=observed_at,
-                next_attempt_at=observed_at + _NO_FEED_RECHECK_INTERVAL,
+                next_attempt_at=observed_at + interval,
                 succeeded=False,
-                error=_NO_FEED_ERROR,
+                error=status,
                 reset_failures=True,
             )
-        summary["no_standings_feed"] += 1
+        summary["no_standings_expected" if expected_none else "no_standings_feed"] += 1
         return False
 
     try:
@@ -450,16 +500,23 @@ def _sync_one_competition(
                 )
                 return True
             if table_error == _NO_FEED_ERROR:
+                expected_none = _is_no_standings_expected(connection, comp_id, comp_type, comp_name)
+                status = _NO_STANDINGS_EXPECTED_STATUS if expected_none else _NO_FEED_ERROR
+                interval = (
+                    _NO_STANDINGS_EXPECTED_RECHECK_INTERVAL
+                    if expected_none
+                    else _NO_FEED_RECHECK_INTERVAL
+                )
                 _record_sync_checkpoint(
                     connection,
                     comp_id,
                     observed_at=observed_at,
-                    next_attempt_at=observed_at + _NO_FEED_RECHECK_INTERVAL,
+                    next_attempt_at=observed_at + interval,
                     succeeded=False,
-                    error=_NO_FEED_ERROR,
+                    error=status,
                     reset_failures=True,
                 )
-                summary["no_standings_feed"] += 1
+                summary["no_standings_expected" if expected_none else "no_standings_feed"] += 1
                 return False
             err_msg = (table_error or _INCOMPLETE_TABLE_ERROR)[:300]
             _record_sync_checkpoint(
@@ -524,6 +581,7 @@ def _query_due_competitions(
                 c.competition_id,
                 c.name,
                 c.season_label,
+                c.competition_type,
                 ARRAY_AGG(
                     DISTINCT split_part(rt.resource_name, ':', 3)
                     ORDER BY split_part(rt.resource_name, ':', 3)
@@ -567,10 +625,11 @@ def _query_due_competitions(
               ON ss.provider_code = %s
              AND ss.resource_name = %s || c.competition_id::text
             WHERE {" AND ".join(filters)}
-            GROUP BY c.competition_id, c.name, c.season_label,
+            GROUP BY c.competition_id, c.name, c.season_label, c.competition_type,
                      ss.last_attempt_at, ss.last_success_at, ss.failed_requests
         )
-        SELECT competition_id, name, season_label, routes, is_active, failed_requests
+        SELECT competition_id, name, season_label, routes, is_active, failed_requests,
+               competition_type
         FROM mapped
         ORDER BY priority_tier ASC, last_attempt_at ASC NULLS FIRST, name ASC
         {limit_sql}
@@ -609,6 +668,7 @@ def sync_soccerway_standings(
         "tables_skipped": 0,
         "synthetic_tables_skipped": 0,
         "no_standings_feed": 0,
+        "no_standings_expected": 0,
         "incomplete_or_unmapped": 0,
         "unmapped_team": 0,
         "duplicate_data": 0,
@@ -623,7 +683,8 @@ def sync_soccerway_standings(
         "errors": [],
     }
     for idx, row_tuple in enumerate(rows):
-        comp_id, comp_name, season_label, raw_routes, is_active, failed_requests = row_tuple
+        comp_id, comp_name, season_label, raw_routes, is_active, failed_requests = row_tuple[:6]
+        comp_type = str(row_tuple[6]) if len(row_tuple) > 6 and row_tuple[6] else "UNKNOWN"
         if idx > 0 and delay_seconds > 0:
             time.sleep(delay_seconds)
         routes = [r for r in (raw_routes or []) if isinstance(r, str) and r]
@@ -639,6 +700,7 @@ def sync_soccerway_standings(
             is_active=bool(is_active),
             failed_requests=int(failed_requests or 0),
             summary=summary,
+            comp_type=comp_type,
         )
     return summary
 
@@ -692,7 +754,8 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE NOT has_route) AS without_route,
             COUNT(*) FILTER (WHERE has_snapshot) AS with_observed_snapshot,
             COUNT(*) FILTER (
-                WHERE has_snapshot AND last_error IS NOT NULL AND last_error <> %s
+                WHERE has_snapshot AND last_error IS NOT NULL
+                  AND last_error NOT IN (%s, %s)
             ) AS with_observed_snapshot_and_error,
             COUNT(*) FILTER (WHERE fresh_24h) AS fresh_within_24h,
             COUNT(*) FILTER (WHERE has_snapshot AND NOT fresh_24h) AS stale_over_24h,
@@ -729,6 +792,7 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             _STANDINGS_SYNC_PREFIX,
             SOCCERWAY_PROVIDER,
             _NO_FEED_ERROR,
+            _NO_STANDINGS_EXPECTED_STATUS,
             _NO_FEED_ERROR,
         ),
     ).fetchall()
@@ -872,7 +936,10 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
                 WHERE NOT (has_h AND has_a)
                   AND NOT is_cup_or_knockout
                   AND NOT has_snap
-                  AND (last_error IS NULL OR last_error <> 'NO_STANDINGS_FEED')
+                  AND (
+                      last_error IS NULL
+                      OR last_error NOT IN ('NO_STANDINGS_FEED', 'NO_STANDINGS_EXPECTED')
+                  )
             ) AS missing_or_stale_snapshot,
             COUNT(*) FILTER (
                 WHERE NOT (has_h AND has_a)
