@@ -7,6 +7,116 @@ import (
 	"time"
 )
 
+type backlogRemediationHealth struct {
+	LastRunAt           string `json:"last_run_at,omitempty"`
+	LastSuccessAt       string `json:"last_success_at,omitempty"`
+	LastStatus          string `json:"last_status"`
+	LastDurationMs      int64  `json:"last_duration_ms"`
+	RunsTotal           int64  `json:"runs_total"`
+	FailuresTotal       int64  `json:"failures_total"`
+	RemediatedTotal     int64  `json:"remediated_total"`
+	RemainingUnresolved int64  `json:"remaining_unresolved"`
+	LastError           string `json:"last_error,omitempty"`
+	Running             bool   `json:"running"`
+}
+
+const backlogRemediationInterval = 30 * time.Minute
+const backlogRemediationTimeout = 135 * time.Second
+
+func (application *App) backlogHealthSnapshot() backlogRemediationHealth {
+	application.backlogMu.Lock()
+	defer application.backlogMu.Unlock()
+	snapshot := application.backlogHealth
+	if snapshot.LastStatus == "" {
+		snapshot.LastStatus = "IDLE"
+	}
+	snapshot.Running = application.backlogRunning.Load()
+	return snapshot
+}
+
+func (application *App) RunBacklogRemediationOnce(ctx context.Context) bool {
+	runner, ok := application.syncRunner.(resolutionRunner)
+	if !ok {
+		return false
+	}
+	if !application.backlogRunning.CompareAndSwap(false, true) {
+		return false
+	}
+	defer application.backlogRunning.Store(false)
+
+	started := time.Now().UTC()
+	stepCtx, cancel := context.WithTimeout(ctx, backlogRemediationTimeout)
+	defer cancel()
+	result, err := runner.Resolution(stepCtx, resolutionRequest{Operation: "run_backlog_remediation"})
+	durationMs := time.Since(started).Milliseconds()
+
+	application.backlogMu.Lock()
+	defer application.backlogMu.Unlock()
+	application.backlogHealth.LastRunAt = started.Format(time.RFC3339)
+	application.backlogHealth.LastDurationMs = durationMs
+	application.backlogHealth.RunsTotal++
+	if err != nil || result.StatusCode != 200 {
+		application.backlogHealth.FailuresTotal++
+		application.backlogHealth.LastStatus = "FAILED"
+		if err != nil {
+			application.backlogHealth.LastError = err.Error()
+		} else if result.Error != "" {
+			application.backlogHealth.LastError = result.Error
+		} else {
+			application.backlogHealth.LastError = "backlog remediation failed"
+		}
+		return false
+	}
+	var payload struct {
+		Status              string `json:"status"`
+		Remediated          int64  `json:"remediated"`
+		RemainingUnresolved int64  `json:"remaining_unresolved"`
+	}
+	if json.Unmarshal(result.Data, &payload) != nil || payload.Status == "" {
+		application.backlogHealth.FailuresTotal++
+		application.backlogHealth.LastStatus = "FAILED"
+		application.backlogHealth.LastError = "invalid backlog remediation response"
+		return false
+	}
+	application.backlogHealth.LastStatus = payload.Status
+	application.backlogHealth.LastError = ""
+	application.backlogHealth.RemediatedTotal += payload.Remediated
+	application.backlogHealth.RemainingUnresolved = payload.RemainingUnresolved
+	if payload.Status == "COMPLETED" || payload.Status == "INTERRUPTED" || payload.Status == "SKIPPED_LOCKED" {
+		application.backlogHealth.LastSuccessAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return true
+}
+
+func (application *App) startBacklogRemediation(ctx context.Context) func() {
+	if _, ok := application.syncRunner.(resolutionRunner); !ok {
+		return func() {}
+	}
+	owned, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(backlogRemediationInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-owned.Done():
+				return
+			case <-ticker.C:
+				application.RunBacklogRemediationOnce(owned)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(application.config.ShutdownTimeout):
+			application.logger.Warn("backlog remediation shutdown timed out")
+		}
+	}
+}
+
 type resolutionRecoveryRunner interface {
 	RecoverResolution(context.Context) (bool, error)
 }

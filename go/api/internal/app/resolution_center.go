@@ -82,10 +82,27 @@ func (application *App) runResolution(response http.ResponseWriter, request *htt
 				notifier.WakeResolutionRecovery()
 			}
 		}
-		application.writeJSON(response, http.StatusOK, result.Data)
+		data := result.Data
+		if input.Operation == "read" && input.View == "overview" {
+			data = application.attachWorkerHealth(data)
+		}
+		application.writeJSON(response, http.StatusOK, data)
 		return
 	}
 	application.resolutionDomainFailure(response, input, result)
+}
+
+func (application *App) attachWorkerHealth(data json.RawMessage) json.RawMessage {
+	var body map[string]any
+	if json.Unmarshal(data, &body) != nil || body == nil {
+		return data
+	}
+	body["worker_health"] = application.backlogHealthSnapshot()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return data
+	}
+	return encoded
 }
 
 var resolutionStatusCodes = map[int]string{

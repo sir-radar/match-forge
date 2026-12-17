@@ -166,6 +166,11 @@ def execute(
     operation = request.get("operation")
     if operation == "recover_work":
         return run_pending_recovery(connection, root)
+    if operation == "run_backlog_remediation":
+        from football.product.resolution_backlog_remediation import run_remediation
+
+        budget = float(request.get("time_budget_seconds", 120.0))
+        return run_remediation(connection, root, time_budget_seconds=min(max(budget, 5.0), 300.0))
     if operation == "read":
         if request.get("view") != "overview":
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

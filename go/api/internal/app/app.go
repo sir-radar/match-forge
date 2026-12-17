@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"football-forecasting/go/api/internal/oddfeeds"
@@ -44,6 +45,9 @@ type App struct {
 	snapshotWriter     *DecisionSnapshotWriter
 	oddsCaptureMu      sync.Mutex
 	oddsCaptureWriter  *OddsQuoteCaptureWriter
+	backlogMu          sync.Mutex
+	backlogRunning     atomic.Bool
+	backlogHealth      backlogRemediationHealth
 }
 
 // New constructs the operational API without starting network listeners.
@@ -294,6 +298,8 @@ func (application *App) Run(ctx context.Context) error {
 	go application.keepAdminReadsWarm(ctx)
 	stopRecovery := application.startResolutionRecovery(ctx)
 	defer stopRecovery()
+	stopBacklog := application.startBacklogRemediation(ctx)
+	defer stopBacklog()
 
 	return application.serve(ctx, server, listener)
 }

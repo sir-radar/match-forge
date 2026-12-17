@@ -7,6 +7,7 @@ canonical mappings.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time as clock
 from collections.abc import Callable
@@ -238,6 +239,7 @@ def _admit_pending_identities(
             (list(suspended),),
         ).fetchall()
     ]
+    connection.commit()
     admitted: dict[str, int] = {}
     for provider in providers:
         if deadline is not None and _should_stop(deadline, stop):
@@ -404,28 +406,38 @@ def _dispose_unbound_stale_natives_batch(
     return disposed
 
 
-def run_remediation(
+def _try_remediation_lock(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT pg_try_advisory_lock(hashtextextended('resolution-backlog-remediation', 0))"
+    ).fetchone()
+    connection.commit()
+    return bool(row and row[0])
+
+
+def _release_remediation_lock(connection: Connection[Any]) -> None:
+    with contextlib.suppress(Exception):
+        connection.rollback()
+    with contextlib.suppress(Exception):
+        connection.execute(
+            "SELECT pg_advisory_unlock(hashtextextended('resolution-backlog-remediation', 0))"
+        )
+        connection.commit()
+
+
+def _run_remediation_steps(
     connection: Connection[Any],
     data_root: Path,
-    *,
-    dry_run: bool = False,
-    time_budget_seconds: float = 300.0,
-    progress: dict[str, Any] | None = None,
-    stop: Callable[[], bool] | None = None,
+    state: dict[str, Any],
+    suspended: tuple[str, ...],
+    deadline: float,
+    stop: Callable[[], bool] | None,
 ) -> dict[str, Any]:
-    """Execute bounded, resumable Resolution Center backlog remediation."""
-    if dry_run:
-        return dry_run_report(connection)
-
-    state = dict(progress or {})
-    deadline = clock.monotonic() + time_budget_seconds
-    suspended = _suspended_providers(connection)
-
     if not state.get("synthetic_cleaned") and not _should_stop(deadline, stop):
         state["synthetic_providers_cleaned"] = _cleanup_synthetic_providers(connection)
         state["synthetic_cleaned"] = True
 
     if not state.get("identities_admitted") and not _should_stop(deadline, stop):
+        connection.commit()
         admitted, completed = _admit_pending_identities(
             connection, data_root, suspended, deadline=deadline, stop=stop
         )
@@ -469,6 +481,59 @@ def run_remediation(
             "unbound_natives_drained",
         )
     )
+    admitted_total = sum(
+        int(v)
+        for v in (state.get("identities_admitted_counts") or {}).values()
+        if isinstance(v, int)
+    )
+    remediated_total = (
+        int(state.get("synthetic_providers_cleaned", 0))
+        + admitted_total
+        + promoted
+        + settled
+        + disposed
+    )
+    remaining_report = dry_run_report(connection)
+    remaining_unresolved = int(remaining_report.get("unresolved_identities", 0)) + int(
+        remaining_report.get("provisional_fixtures", 0)
+    )
     state["completed"] = completed
+    state["interrupted"] = not completed
+    state["remediated"] = remediated_total
+    state["remaining_unresolved"] = remaining_unresolved
+    state["failed"] = 0
+    state["status"] = "COMPLETED" if completed else "INTERRUPTED"
     state["suspended_providers_preserved"] = list(suspended)
     return state
+
+
+def run_remediation(
+    connection: Connection[Any],
+    data_root: Path,
+    *,
+    dry_run: bool = False,
+    time_budget_seconds: float = 300.0,
+    progress: dict[str, Any] | None = None,
+    stop: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Execute bounded, resumable Resolution Center backlog remediation."""
+    if dry_run:
+        return dry_run_report(connection)
+
+    if not _try_remediation_lock(connection):
+        return {
+            "status": "SKIPPED_LOCKED",
+            "completed": False,
+            "remediated": 0,
+            "remaining_unresolved": 0,
+            "failed": 0,
+            "interrupted": False,
+        }
+
+    state = dict(progress or {})
+    try:
+        deadline = clock.monotonic() + time_budget_seconds
+        suspended = _suspended_providers(connection)
+        return _run_remediation_steps(connection, data_root, state, suspended, deadline, stop)
+    finally:
+        _release_remediation_lock(connection)
