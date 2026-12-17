@@ -201,9 +201,9 @@ def extract_competition_edition(name: str | None) -> CompetitionEdition:
             continue
         label, start, end = parsed
         if mode == "embedded":
-            candidate = f"{cleaned[:match.start()]} {cleaned[match.end():]}"
+            candidate = f"{cleaned[: match.start()]} {cleaned[match.end() :]}"
         else:
-            candidate = f"{cleaned[:match.start()]} {cleaned[match.end():]}"
+            candidate = f"{cleaned[: match.start()]} {cleaned[match.end() :]}"
         candidate = _LEADING_SEP.sub("", _TRAILING_SEP.sub("", " ".join(candidate.split()))).strip()
         if not candidate:
             continue
@@ -221,6 +221,8 @@ def dynamic_edition_year(reference: date | datetime | None = None) -> int:
     if reference is None:
         return datetime.now(UTC).year
     return reference.year
+
+
 # A part of one competition some sources print after its name ("Serie A - Relegation
 # Round", "K-League 1 Final Group A"). Qualification is kept: it can be a competition of
 # its own ("Africa Cup of Nations Qualification"), as can a regional or numbered group.

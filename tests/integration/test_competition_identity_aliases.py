@@ -359,15 +359,18 @@ def test_reykjavik_cup_year_edition_reconciliation_and_ingestion_prevention(
         assert rehomed["retired"] == 1
 
         # Duplicate is retired, fixture & mapping moved to base_id with season '2027' intact.
-        assert c.execute(
-            "SELECT football.product_competition_retired(%s)", (copy_id,)
-        ).fetchone()[0] is True
-        assert c.execute(
-            "SELECT football.product_competition_retired(%s)", (norway_id,)
-        ).fetchone()[0] is False
-        assert c.execute(
-            "SELECT football.product_competition_retired(%s)", (women_id,)
-        ).fetchone()[0] is False
+        assert (
+            c.execute("SELECT football.product_competition_retired(%s)", (copy_id,)).fetchone()[0]
+            is True
+        )
+        assert (
+            c.execute("SELECT football.product_competition_retired(%s)", (norway_id,)).fetchone()[0]
+            is False
+        )
+        assert (
+            c.execute("SELECT football.product_competition_retired(%s)", (women_id,)).fetchone()[0]
+            is False
+        )
         assert c.execute(
             """SELECT f.competition_id, m.season_id
                FROM football.product_fixtures f
@@ -375,14 +378,18 @@ def test_reykjavik_cup_year_edition_reconciliation_and_ingestion_prevention(
                WHERE f.fixture_id = %s""",
             (fixture_id,),
         ).fetchone() == (base_id, season_2027_id)
-        assert c.execute(
-            "SELECT football.product_competition_root(%s)", (copy_id,)
-        ).fetchone()[0] == base_id
+        assert (
+            c.execute("SELECT football.product_competition_root(%s)", (copy_id,)).fetchone()[0]
+            == base_id
+        )
         # Old provider ID now resolves to canonical base_id.
-        assert c.execute(
-            """SELECT competition_id FROM football.competition_provider_mappings
+        assert (
+            c.execute(
+                """SELECT competition_id FROM football.competition_provider_mappings
                WHERE provider_competition_id = 'ext-reykjavik-2027' AND valid_to IS NULL"""
-        ).fetchone()[0] == base_id
+            ).fetchone()[0]
+            == base_id
+        )
         # Idempotent: re-running plan finds zero new redirects.
         assert competition_redirects.year_edition_candidates(c) == []
 

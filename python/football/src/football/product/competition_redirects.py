@@ -217,11 +217,7 @@ def _words(name: str, country: str) -> frozenset[str]:
     non-identifying phase/stage qualifiers when other distinguishing words remain."""
     drop = set(competition_name_key(country).words) | {"uefa"}
     edition_free = extract_competition_edition(name).base_name
-    base = frozenset(
-        word
-        for word in competition_name_key(edition_free).words
-        if word not in drop
-    )
+    base = frozenset(word for word in competition_name_key(edition_free).words if word not in drop)
     trimmed = base - _PHASE_WORDS
     return trimmed if trimmed else base
 
@@ -1132,16 +1128,23 @@ def year_edition_candidates(connection: Connection[Any]) -> list[Redirect]:
             continue
         edition_info = extract_competition_edition(cname)
         groups.setdefault((scope_key, key), []).append(
-            (cid, cname, cgeo, status, season_label, int(fixture_count), bool(has_sync),
-             edition_info.edition, slug)
+            (
+                cid,
+                cname,
+                cgeo,
+                status,
+                season_label,
+                int(fixture_count),
+                bool(has_sync),
+                edition_info.edition,
+                slug,
+            )
         )
     redirects: list[Redirect] = []
     for (_, key), items in groups.items():
         if len(items) < 2 or not any(item[7] is not None for item in items):
             continue
-        verified_base_roots = [
-            item for item in items if item[7] is None and item[3] == "VERIFIED"
-        ]
+        verified_base_roots = [item for item in items if item[7] is None and item[3] == "VERIFIED"]
         # Abstain when multiple distinct VERIFIED base-named competitions share the key.
         if len(verified_base_roots) > 1:
             continue
