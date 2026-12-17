@@ -107,6 +107,18 @@ type Config struct {
 	OddsRelayBaseURL      string
 	OddsRelayCacheTTL     time.Duration
 	OddsRelayMaxStaleness time.Duration
+	// OddsPrimaryProvider selects which provider supplies active Recommendations
+	// ("oddsrelay" default, or "oddfeeds").
+	OddsPrimaryProvider string
+	// OddFeeds settings control the OddFeeds provider independently of primary selection.
+	OddFeedsEnabled            bool
+	OddFeedsAPIKey             string
+	OddFeedsBaseURL            string
+	OddFeedsMaxRequestUnits    int
+	OddFeedsRateLimitPerMin    int
+	OddFeedsMonthlyBudgetUnits int
+	OddFeedsCollectionInterval time.Duration
+	OddFeedsBookmakerIDs       []int
 }
 
 // requiredEnvs reads each variable in order and reports the first one missing.
@@ -206,6 +218,15 @@ func ConfigFromEnv(version string) (Config, error) {
 		OddsRelayBaseURL:           strings.TrimSpace(os.Getenv("ODDS_RELAY_BASE_URL")),
 		OddsRelayCacheTTL:          10 * time.Minute,
 		OddsRelayMaxStaleness:      6 * time.Hour,
+		OddsPrimaryProvider:        oddsPrimaryProviderFromEnv(),
+		OddFeedsEnabled:            strings.EqualFold(strings.TrimSpace(os.Getenv("ODDFEEDS_ENABLED")), "true"),
+		OddFeedsAPIKey:             strings.TrimSpace(os.Getenv("ODD_FEEDS_API_KEY")),
+		OddFeedsBaseURL:            strings.TrimSpace(os.Getenv("ODDFEEDS_BASE_URL")),
+		OddFeedsMaxRequestUnits:    positiveIntFromEnv("ODDFEEDS_MAX_REQUEST_UNITS", 20),
+		OddFeedsRateLimitPerMin:    positiveIntFromEnv("ODDFEEDS_RATE_LIMIT_PER_MIN", 8),
+		OddFeedsMonthlyBudgetUnits: positiveIntFromEnv("ODDFEEDS_MONTHLY_BUDGET_UNITS", 900),
+		OddFeedsCollectionInterval: nonNegativeDurationFromEnv("ODDFEEDS_COLLECTION_INTERVAL", 0),
+		OddFeedsBookmakerIDs:       intListFromEnv("ODDFEEDS_BOOKMAKER_IDS"),
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
 		return Config{}, err
@@ -244,7 +265,60 @@ func validateRuntimeConfig(config *Config) error {
 			return fmt.Errorf("%s must be host:port: %w", address.name, err)
 		}
 	}
+	if config.OddsPrimaryProvider != "" &&
+		config.OddsPrimaryProvider != "oddsrelay" &&
+		config.OddsPrimaryProvider != "oddfeeds" {
+		return fmt.Errorf("ODDS_PRIMARY_PROVIDER must be 'oddsrelay' or 'oddfeeds', got %q", config.OddsPrimaryProvider)
+	}
 	return nil
+}
+
+func oddsPrimaryProviderFromEnv() string {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("ODDS_PRIMARY_PROVIDER")))
+	if v == "" {
+		return "oddsrelay"
+	}
+	return v
+}
+
+func positiveIntFromEnv(name string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func nonNegativeDurationFromEnv(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" || raw == "0" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		return fallback
+	}
+	return d
+}
+
+func intListFromEnv(name string) []int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err == nil && n > 0 {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func runtimeDurationsFromEnv() (time.Duration, time.Duration, time.Duration, error) {

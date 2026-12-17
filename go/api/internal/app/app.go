@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"football-forecasting/go/api/internal/oddfeeds"
 	"football-forecasting/go/api/internal/oddsrelay"
 	"football-forecasting/go/api/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,6 +31,7 @@ type App struct {
 	backupHub          *eventHub
 	cache              *readCache
 	oddsRelay          oddsrelay.Provider
+	oddFeeds           oddsrelay.Provider
 	shutdown           chan struct{}
 	shutdownOnce       sync.Once
 	externalStreams    chan struct{}
@@ -68,6 +70,7 @@ func NewWithSyncRunner(
 		product: product, syncRunner: syncRunner,
 		cache:           cache,
 		oddsRelay:       oddsrelay.NewCachedProvider(oddsrelay.NewClient(config.OddsRelayAPIKey, config.OddsRelayBaseURL), cache.client, config.RedisKeyPrefix, config.OddsRelayCacheTTL, logger),
+		oddFeeds:        oddsrelay.NewCachedProvider(oddfeeds.NewClient(config.OddFeedsEnabled, config.OddFeedsAPIKey, config.OddFeedsBaseURL, config.OddFeedsMaxRequestUnits, config.OddFeedsRateLimitPerMin, config.OddFeedsBookmakerIDs), cache.client, config.RedisKeyPrefix+"oddfeeds:", config.OddsRelayCacheTTL, logger),
 		shutdown:        make(chan struct{}),
 		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 		backupHub:       newEventHub(nil),
@@ -331,6 +334,9 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	}
 	if application.config.SoccerVitalLiveEnabled {
 		go application.runSoccerVitalPostMatchSchedule(ctx)
+	}
+	if application.config.OddFeedsEnabled && application.config.OddFeedsCollectionInterval > 0 {
+		go application.runOddFeedsCollectionSchedule(ctx)
 	}
 }
 

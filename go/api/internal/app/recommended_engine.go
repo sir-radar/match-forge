@@ -116,15 +116,21 @@ type RecommendedDayResponse struct {
 }
 
 type matchedOutcomePrice struct {
-	DecimalOdds float64
-	UpdatedAt   time.Time
-	Stale       bool
+	DecimalOdds     float64
+	UpdatedAt       time.Time
+	Stale           bool
+	BookmakerKey    string
+	BookmakerName   string
+	ProviderQuoteID string
+	MarketPeriod    string
 }
 
 type rankedCandidate struct {
 	entry          QualifyingMarketEntry
 	agreementCount int
 	decimalOdds    float64
+	bookmakerKey   string
+	bookmakerName  string
 	oddsUpdatedAt  time.Time
 	impliedProbPct float64
 	estimatedEVPct float64
@@ -238,30 +244,34 @@ func evaluateRecommendedFixture(
 		return nil, nil, &p
 	}
 
-	matchedEvent, ambiguous := matchOddsRelayEvent(item, eventIndex)
+	matchedEvents, ambiguous := matchProviderEvents(item, eventIndex)
 	if ambiguous {
 		p := buildProbabilityOnlyFixture(
 			item,
 			"AMBIGUOUS_FIXTURE_MATCH",
-			"Multiple conflicting SportyBet NG events matched this fixture; excluded for safety.",
+			fmt.Sprintf("Multiple conflicting %s events matched this fixture; excluded for safety.", providerBookmakerLabel(providerStatus)),
 		)
 		return nil, nil, &p
 	}
-	if matchedEvent == nil {
-		p := buildProbabilityOnlyFixture(item, "FIXTURE_NOT_COVERED", "No matching SportyBet NG event was found for this fixture.")
+	if len(matchedEvents) == 0 {
+		p := buildProbabilityOnlyFixture(
+			item,
+			"FIXTURE_NOT_COVERED",
+			fmt.Sprintf("No matching %s event was found for this fixture.", providerBookmakerLabel(providerStatus)),
+		)
 		return nil, nil, &p
 	}
 
-	priceIndex := indexEventMarketPrices(*matchedEvent, now, maxStaleness)
+	priceIndex := indexEventsMarketPrices(matchedEvents, now, maxStaleness)
 	candidates, staleExcluded := matchQualifyingCandidates(item.Markets, priceIndex)
 	summary.OddsMatchedMarkets += len(candidates)
 
 	if len(candidates) == 0 {
 		code := "NO_MATCHED_MARKETS"
-		msg := "None of the qualifying High Probability Markets have an active SportyBet NG price."
+		msg := fmt.Sprintf("None of the qualifying High Probability Markets have an active %s price.", providerBookmakerLabel(providerStatus))
 		if staleExcluded > 0 {
 			code = "STALE_ODDS"
-			msg = "Matching SportyBet NG odds were excluded because they exceeded freshness limits."
+			msg = fmt.Sprintf("Matching %s odds were excluded because they exceeded freshness limits.", providerBookmakerLabel(providerStatus))
 		}
 		p := buildProbabilityOnlyFixture(item, code, msg)
 		return nil, nil, &p
@@ -289,10 +299,24 @@ func evaluateRecommendedFixture(
 }
 
 func buildProviderStatus(snapshot oddsrelay.DayOddsSnapshot, providerErr error) RecommendedOddsProviderStatus {
+	providerName := strings.TrimSpace(snapshot.Provider)
+	if providerName == "" {
+		providerName = "oddsrelay"
+	}
+	bookmakerKey := strings.TrimSpace(snapshot.Bookmaker)
+	bookmakerName := oddsrelay.DefaultBookTitle
+	if providerName == "oddfeeds" {
+		if bookmakerKey == "" {
+			bookmakerKey = "multi"
+		}
+		bookmakerName = "OddFeeds"
+	} else if bookmakerKey == "" {
+		bookmakerKey = oddsrelay.DefaultBookmaker
+	}
 	status := RecommendedOddsProviderStatus{
-		Provider:      "oddsrelay",
-		Bookmaker:     oddsrelay.DefaultBookmaker,
-		BookmakerName: oddsrelay.DefaultBookTitle,
+		Provider:      providerName,
+		Bookmaker:     bookmakerKey,
+		BookmakerName: bookmakerName,
 		Status:        oddsrelay.StatusOK,
 		Cached:        snapshot.Cached,
 	}
@@ -308,21 +332,32 @@ func buildProviderStatus(snapshot oddsrelay.DayOddsSnapshot, providerErr error) 
 		status.Message = pe.Message
 	} else {
 		status.Status = oddsrelay.StatusUnavailable
-		status.Message = "SportyBet NG odds are temporarily unavailable."
+		status.Message = fmt.Sprintf("%s odds are temporarily unavailable.", providerBookmakerLabel(status))
 	}
 	return status
 }
 
+func providerBookmakerLabel(st RecommendedOddsProviderStatus) string {
+	if strings.TrimSpace(st.BookmakerName) != "" {
+		return st.BookmakerName
+	}
+	if strings.EqualFold(st.Provider, "oddfeeds") {
+		return "OddFeeds"
+	}
+	return oddsrelay.DefaultBookTitle
+}
+
 func providerUnavailableFixtureReason(st RecommendedOddsProviderStatus) string {
+	label := providerBookmakerLabel(st)
 	switch st.Status {
 	case oddsrelay.StatusExpired:
-		return "OddsRelay subscription expired; showing probability-qualified status only."
+		return fmt.Sprintf("%s subscription expired; showing probability-qualified status only.", label)
 	case oddsrelay.StatusAuthFailed, oddsrelay.StatusUnconfigured:
-		return "OddsRelay authentication is unavailable; SportyBet NG odds could not be verified."
+		return fmt.Sprintf("%s authentication is unavailable; %s odds could not be verified.", st.Provider, label)
 	case oddsrelay.StatusRateLimited:
-		return "OddsRelay rate limit reached; SportyBet NG odds could not be verified."
+		return fmt.Sprintf("%s rate limit reached; %s odds could not be verified.", st.Provider, label)
 	default:
-		return "SportyBet NG odds are temporarily unavailable."
+		return fmt.Sprintf("%s odds are temporarily unavailable.", label)
 	}
 }
 
@@ -383,6 +418,17 @@ func newOddsEventIndex(events []oddsrelay.EventOdds) *oddsEventIndex {
 }
 
 func matchOddsRelayEvent(item RecommendedFixtureInput, index *oddsEventIndex) (*oddsrelay.EventOdds, bool) {
+	events, ambiguous := matchProviderEvents(item, index)
+	if ambiguous || len(events) == 0 {
+		return nil, ambiguous
+	}
+	return events[0], false
+}
+
+// matchProviderEvents matches a canonical fixture against indexed provider events.
+// Multiple EventOdds sharing the same EventID (e.g. multiple OddFeeds bookmakers for one match)
+// are returned together as a single non-ambiguous match; multiple distinct EventIDs are ambiguous.
+func matchProviderEvents(item RecommendedFixtureInput, index *oddsEventIndex) ([]*oddsrelay.EventOdds, bool) {
 	if index == nil {
 		return nil, false
 	}
@@ -390,18 +436,35 @@ func matchOddsRelayEvent(item RecommendedFixtureInput, index *oddsEventIndex) (*
 	awayExact, awayStripped := buildAliasSets(item.AwayAliases)
 	dateOnly := isDateOnlyKickoffTime(item.Fixture.KickoffAt)
 
-	if exactMatches := lookupCompatibleEvents(index.byExact, homeExact, awayExact, item.Fixture.KickoffAt, dateOnly); len(exactMatches) == 1 {
-		return exactMatches[0], false
-	} else if len(exactMatches) > 1 {
-		return nil, true
+	if exactMatches := lookupCompatibleEvents(index.byExact, homeExact, awayExact, item.Fixture.KickoffAt, dateOnly); len(exactMatches) > 0 {
+		if distinctEventIDCount(exactMatches) > 1 {
+			return nil, true
+		}
+		return exactMatches, false
 	}
 
-	if strippedMatches := lookupCompatibleEvents(index.byStripped, homeStripped, awayStripped, item.Fixture.KickoffAt, dateOnly); len(strippedMatches) == 1 {
-		return strippedMatches[0], false
-	} else if len(strippedMatches) > 1 {
-		return nil, true
+	if strippedMatches := lookupCompatibleEvents(index.byStripped, homeStripped, awayStripped, item.Fixture.KickoffAt, dateOnly); len(strippedMatches) > 0 {
+		if distinctEventIDCount(strippedMatches) > 1 {
+			return nil, true
+		}
+		return strippedMatches, false
 	}
 	return nil, false
+}
+
+func distinctEventIDCount(events []*oddsrelay.EventOdds) int {
+	if len(events) <= 1 {
+		return len(events)
+	}
+	seen := make(map[string]struct{}, len(events))
+	for _, ev := range events {
+		id := strings.TrimSpace(ev.EventID)
+		if id == "" {
+			id = fmt.Sprintf("%p", ev)
+		}
+		seen[id] = struct{}{}
+	}
+	return len(seen)
 }
 
 func lookupCompatibleEvents(
@@ -465,25 +528,46 @@ func kickoffCompatible(fixtureTime, eventTime time.Time, dateOnly bool) bool {
 }
 
 func indexEventMarketPrices(ev oddsrelay.EventOdds, now time.Time, maxStaleness time.Duration) map[string]matchedOutcomePrice {
+	return indexEventsMarketPrices([]*oddsrelay.EventOdds{&ev}, now, maxStaleness)
+}
+
+func indexEventsMarketPrices(events []*oddsrelay.EventOdds, now time.Time, maxStaleness time.Duration) map[string]matchedOutcomePrice {
 	out := make(map[string]matchedOutcomePrice)
-	for _, mk := range ev.Markets {
-		updatedAt := mk.LastUpdate
-		if updatedAt.IsZero() {
-			updatedAt = ev.LastUpdate
+	for _, ev := range events {
+		if ev == nil {
+			continue
 		}
-		stale := updatedAt.IsZero() || now.UTC().Sub(updatedAt.UTC()) > maxStaleness
-		for _, oc := range mk.Outcomes {
-			marketID, selKey, ok := oddsrelay.NormalizeMarketSelection(mk.Key, oc)
-			if !ok {
-				continue
+		bkKey := strings.TrimSpace(ev.BookmakerKey)
+		if bkKey == "" {
+			bkKey = oddsrelay.DefaultBookmaker
+		}
+		bkName := strings.TrimSpace(ev.BookmakerName)
+		if bkName == "" {
+			bkName = oddsrelay.DefaultBookTitle
+		}
+		for _, mk := range ev.Markets {
+			updatedAt := mk.LastUpdate
+			if updatedAt.IsZero() {
+				updatedAt = ev.LastUpdate
 			}
-			composite := marketID + "|" + selKey
-			existing, exists := out[composite]
-			if !exists || (!stale && existing.Stale) || (stale == existing.Stale && oc.Price > existing.DecimalOdds) {
-				out[composite] = matchedOutcomePrice{
-					DecimalOdds: oc.Price,
-					UpdatedAt:   updatedAt.UTC(),
-					Stale:       stale,
+			stale := updatedAt.IsZero() || now.UTC().Sub(updatedAt.UTC()) > maxStaleness
+			for _, oc := range mk.Outcomes {
+				marketID, selKey, ok := oddsrelay.NormalizeMarketSelection(mk.Key, oc)
+				if !ok {
+					continue
+				}
+				composite := marketID + "|" + selKey
+				existing, exists := out[composite]
+				if !exists || (!stale && existing.Stale) || (stale == existing.Stale && oc.Price > existing.DecimalOdds) {
+					out[composite] = matchedOutcomePrice{
+						DecimalOdds:     oc.Price,
+						UpdatedAt:       updatedAt.UTC(),
+						Stale:           stale,
+						BookmakerKey:    bkKey,
+						BookmakerName:   bkName,
+						ProviderQuoteID: oc.QuoteID,
+						MarketPeriod:    oc.Period,
+					}
 				}
 			}
 		}
@@ -526,10 +610,20 @@ func matchQualifyingCandidates(
 		}
 		impliedPct := math.Round((1.0/price.DecimalOdds)*10000.0) / 100.0
 		evPct := math.Round(((entry.Probability*price.DecimalOdds)-1.0)*10000.0) / 100.0
+		bkKey := strings.TrimSpace(price.BookmakerKey)
+		if bkKey == "" {
+			bkKey = oddsrelay.DefaultBookmaker
+		}
+		bkName := strings.TrimSpace(price.BookmakerName)
+		if bkName == "" {
+			bkName = oddsrelay.DefaultBookTitle
+		}
 		candidates = append(candidates, rankedCandidate{
 			entry:          entry,
 			agreementCount: agreementCounts[k],
 			decimalOdds:    price.DecimalOdds,
+			bookmakerKey:   bkKey,
+			bookmakerName:  bkName,
 			oddsUpdatedAt:  price.UpdatedAt,
 			impliedProbPct: impliedPct,
 			estimatedEVPct: evPct,
@@ -690,6 +784,14 @@ func selectTopTwoWithExplanations(candidates []rankedCandidate, eligibleCount, o
 		reasons := buildSelectionReasons(c, rank, eligibleCount, oddsMatchedCount, pos == 1 && correlationAdjusted)
 		comparison := buildComparisonNote(candidates, idx)
 		alCopy := c.alignment
+		bkName := strings.TrimSpace(c.bookmakerName)
+		if bkName == "" {
+			bkName = oddsrelay.DefaultBookTitle
+		}
+		bkKey := strings.TrimSpace(c.bookmakerKey)
+		if bkKey == "" {
+			bkKey = oddsrelay.DefaultBookmaker
+		}
 		out = append(out, RecommendedSelection{
 			MarketID:              c.entry.MarketID,
 			MarketName:            c.entry.MarketName,
@@ -705,8 +807,8 @@ func selectTopTwoWithExplanations(candidates []rankedCandidate, eligibleCount, o
 			ForecastID:            c.entry.ForecastID,
 			ModelAgreementCount:   c.agreementCount,
 			DecimalOdds:           c.decimalOdds,
-			Bookmaker:             oddsrelay.DefaultBookTitle,
-			BookmakerKey:          oddsrelay.DefaultBookmaker,
+			Bookmaker:             bkName,
+			BookmakerKey:          bkKey,
 			OddsUpdatedAt:         c.oddsUpdatedAt,
 			ImpliedProbabilityPct: c.impliedProbPct,
 			EstimatedEVPct:        c.estimatedEVPct,
@@ -735,21 +837,27 @@ func buildSelectionReasons(
 			thresholdSourceText(c.entry.ThresholdSource),
 		),
 	}
+	bkName := strings.TrimSpace(c.bookmakerName)
+	if bkName == "" {
+		bkName = oddsrelay.DefaultBookTitle
+	}
 	if rank == 1 {
 		reasons = append(reasons, fmt.Sprintf(
-			"Highest model probability (%.1f%%) among %d odds-verified qualifying %s (SportyBet NG %.2f).",
+			"Highest model probability (%.1f%%) among %d odds-verified qualifying %s (%s %.2f).",
 			c.entry.ProbabilityPct,
 			matchedCount,
 			pluralMarket(matchedCount),
+			bkName,
 			c.decimalOdds,
 		))
 	} else {
 		reasons = append(reasons, fmt.Sprintf(
-			"Ranked #%d by model probability (%.1f%%) among %d odds-verified qualifying %s (SportyBet NG %.2f).",
+			"Ranked #%d by model probability (%.1f%%) among %d odds-verified qualifying %s (%s %.2f).",
 			rank,
 			c.entry.ProbabilityPct,
 			matchedCount,
 			pluralMarket(matchedCount),
+			bkName,
 			c.decimalOdds,
 		))
 	}
@@ -782,7 +890,8 @@ func buildSelectionReasons(
 		reasons = append(reasons, fmt.Sprintf("Supported by %d eligible production models.", c.agreementCount))
 	}
 	reasons = append(reasons, fmt.Sprintf(
-		"SportyBet NG price verified (updated %s); ranked %s of %d eligible %s for this fixture.",
+		"%s price verified (updated %s); ranked %s of %d eligible %s for this fixture.",
+		bkName,
 		c.oddsUpdatedAt.UTC().Format("15:04 UTC"),
 		ordinalRank(rank),
 		eligibleCount,

@@ -57,14 +57,16 @@ func (e *ProviderError) Unwrap() error {
 	return e.Err
 }
 
-// OutcomeOdds is one priced selection returned by SportyBet NG via OddsRelay.
+// OutcomeOdds is one priced selection returned by a bookmaker.
 type OutcomeOdds struct {
-	Name  string   `json:"name"`
-	Price float64  `json:"price"`
-	Side  string   `json:"side,omitempty"`
-	Point *float64 `json:"point,omitempty"`
-	Team  string   `json:"team,omitempty"`
-	Unit  string   `json:"unit,omitempty"`
+	Name    string   `json:"name"`
+	Price   float64  `json:"price"`
+	Side    string   `json:"side,omitempty"`
+	Point   *float64 `json:"point,omitempty"`
+	Team    string   `json:"team,omitempty"`
+	Unit    string   `json:"unit,omitempty"`
+	QuoteID string   `json:"quote_id,omitempty"`
+	Period  string   `json:"period,omitempty"`
 }
 
 // MarketOdds is one market block for a bookmaker on an event.
