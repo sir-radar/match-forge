@@ -588,9 +588,12 @@ function SelectionCard({ sel }: { sel: RecommendedSelection }) {
               className="mt-2 rounded bg-mf-container px-2.5 py-1.5 font-mono text-[11px] text-mf-muted"
             >
               Alignment {(sel.alignment.final_alignment_score * 100).toFixed(0)}% ·{" "}
-              {sel.alignment.supporting_family_count} independent{" "}
+              {sel.alignment.supporting_family_count}{" "}
               {sel.alignment.supporting_family_count === 1 ? "family" : "families"} ·{" "}
-              {sel.alignment.direct_contradiction_count} conflicts
+              {(sel.alignment.independent_source_count ?? 0) > 1
+                ? `${sel.alignment.independent_source_count} independent models`
+                : "Single model"}{" "}
+              · {sel.alignment.direct_contradiction_count} conflicts
             </p>
           )}
         </div>

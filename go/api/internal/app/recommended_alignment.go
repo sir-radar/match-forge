@@ -51,6 +51,10 @@ type AlignmentScores struct {
 	SupportingFamilyCount      int     `json:"supporting_family_count"`
 	ContradictingFamilyCount   int     `json:"contradicting_family_count"`
 	ComparableOutcomeCount     int     `json:"comparable_outcome_count"`
+	MarketDiversityCount       int     `json:"market_diversity_count"`
+	IndependentSourceCount     int     `json:"independent_source_count"`
+	UnknownProvenanceCount     int     `json:"unknown_provenance_count"`
+	SingleSourceDominated      bool    `json:"single_source_dominated"`
 	Eligible                   bool    `json:"eligible"`
 	RejectionReason            string  `json:"rejection_reason,omitempty"`
 }
@@ -68,9 +72,10 @@ type semanticProfile struct {
 }
 
 type evidenceOutcome struct {
-	key     alignmentSelectionKey
-	prob    float64
-	profile semanticProfile
+	key        alignmentSelectionKey
+	prob       float64
+	profile    semanticProfile
+	provenance PredictionProvenance
 }
 
 type familyAggregation struct {
@@ -355,9 +360,10 @@ func compareWinMasks(
 // canonical fixture across all three alignment dimensions and determines eligibility.
 func EvaluateFixtureAlignment(entries []QualifyingMarketEntry) map[alignmentSelectionKey]AlignmentScores {
 	evidence := sanitizeFixtureEvidence(entries)
+	provSummary := SummarizeCandidateProvenance(entries)
 	result := make(map[alignmentSelectionKey]AlignmentScores, len(evidence))
 	for i := range evidence {
-		result[evidence[i].key] = scoreCandidateAlignment(i, evidence)
+		result[evidence[i].key] = scoreCandidateAlignment(i, evidence, provSummary)
 	}
 	return result
 }
@@ -375,9 +381,10 @@ func sanitizeFixtureEvidence(entries []QualifyingMarketEntry) []evidenceOutcome 
 		prev, exists := bestByKey[k]
 		if !exists || entry.Probability > prev.prob {
 			bestByKey[k] = evidenceOutcome{
-				key:     k,
-				prob:    entry.Probability,
-				profile: buildSemanticProfile(k.marketID, k.selectionKey),
+				key:        k,
+				prob:       entry.Probability,
+				profile:    buildSemanticProfile(k.marketID, k.selectionKey),
+				provenance: BuildPredictionProvenance(entry.ModelID, entry.ModelVersion, entry.ForecastID),
 			}
 		}
 	}
@@ -411,10 +418,17 @@ func isEligibleEvidenceEntry(entry QualifyingMarketEntry) bool {
 	return true
 }
 
-func scoreCandidateAlignment(idx int, evidence []evidenceOutcome) AlignmentScores {
+func scoreCandidateAlignment(idx int, evidence []evidenceOutcome, provSummary ProvenanceSummary) AlignmentScores {
 	cand := evidence[idx]
 	families := make(map[string]*familyAggregation)
-	scores := AlignmentScores{Eligible: true}
+	independentSources := make(map[string]float64)
+	scores := AlignmentScores{
+		MarketDiversityCount:   provSummary.MarketDiversityCount,
+		IndependentSourceCount: provSummary.IndependentSourceCount,
+		UnknownProvenanceCount: provSummary.UnknownProvenanceCount,
+		SingleSourceDominated:  provSummary.SingleSourceDominated,
+		Eligible:               true,
+	}
 	maxDirectProb := 0.0
 
 	for j, peer := range evidence {
@@ -428,6 +442,7 @@ func scoreCandidateAlignment(idx int, evidence []evidenceOutcome) AlignmentScore
 		scores.ComparableOutcomeCount++
 		agg := getOrCreateFamilyAgg(families, peer.profile.family)
 		updateFamilyAggregation(&scores, agg, rel, peer.prob, &maxDirectProb)
+		recordIndependentSourceSupport(independentSources, cand.provenance, peer.provenance, rel, peer.prob)
 	}
 
 	if scores.ComparableOutcomeCount == 0 {
@@ -436,8 +451,31 @@ func scoreCandidateAlignment(idx int, evidence []evidenceOutcome) AlignmentScore
 		return scores
 	}
 
-	finalizeAlignmentDimensions(&scores, cand, families, maxDirectProb)
+	finalizeAlignmentDimensions(&scores, cand, families, independentSources, maxDirectProb)
 	return scores
+}
+
+func recordIndependentSourceSupport(
+	sources map[string]float64,
+	candProv, peerProv PredictionProvenance,
+	rel PairRelationship,
+	peerProb float64,
+) {
+	if !candProv.Known || !peerProv.Known || peerProv.SourceFamilyKey == candProv.SourceFamilyKey {
+		return
+	}
+	var signal float64
+	switch rel.Relationship {
+	case RelationshipReinforcing:
+		signal = peerProb
+	case RelationshipCompatible:
+		signal = 0.65 * peerProb
+	default:
+		return
+	}
+	if signal > sources[peerProv.SourceFamilyKey] {
+		sources[peerProv.SourceFamilyKey] = signal
+	}
 }
 
 func getOrCreateFamilyAgg(families map[string]*familyAggregation, family string) *familyAggregation {
@@ -495,10 +533,11 @@ func finalizeAlignmentDimensions(
 	scores *AlignmentScores,
 	cand evidenceOutcome,
 	families map[string]*familyAggregation,
+	independentSources map[string]float64,
 	maxDirectProb float64,
 ) {
 	compatNum, compatDen := 0.0, 0.0
-	indSupportSum, contraSum := 0.0, 0.0
+	contraSum := 0.0
 
 	for fam, agg := range families {
 		w := otherFamilyCompatibilityW
@@ -512,7 +551,6 @@ func finalizeAlignmentDimensions(
 			netSupport := math.Max(0.0, agg.bestSupportSignal-agg.bestDirectContra)
 			if netSupport > 0 {
 				scores.SupportingFamilyCount++
-				indSupportSum += netSupport
 			}
 		}
 
@@ -521,6 +559,11 @@ func finalizeAlignmentDimensions(
 			scores.ContradictingFamilyCount++
 		}
 		contraSum += famContra
+	}
+
+	indSupportSum := 0.0
+	for _, sig := range independentSources {
+		indSupportSum += sig
 	}
 
 	compatScore := clamp01(compatNum / compatDen)

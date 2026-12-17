@@ -3123,6 +3123,10 @@ export type RecommendedAlignmentScores = {
   supporting_family_count: number;
   contradicting_family_count: number;
   comparable_outcome_count: number;
+  market_diversity_count?: number;
+  independent_source_count?: number;
+  unknown_provenance_count?: number;
+  single_source_dominated?: boolean;
   eligible: boolean;
   rejection_reason?: string;
 };
@@ -3211,6 +3215,10 @@ function parseRecommendedAlignment(value: unknown): RecommendedAlignmentScores |
     supporting_family_count: integer(a.supporting_family_count, "supporting_family_count", 0),
     contradicting_family_count: integer(a.contradicting_family_count, "contradicting_family_count", 0),
     comparable_outcome_count: integer(a.comparable_outcome_count, "comparable_outcome_count", 0),
+    market_diversity_count: a.market_diversity_count === undefined ? undefined : integer(a.market_diversity_count, "market_diversity_count", 0),
+    independent_source_count: a.independent_source_count === undefined ? undefined : integer(a.independent_source_count, "independent_source_count", 0),
+    unknown_provenance_count: a.unknown_provenance_count === undefined ? undefined : integer(a.unknown_provenance_count, "unknown_provenance_count", 0),
+    single_source_dominated: a.single_source_dominated === undefined ? undefined : boolean(a.single_source_dominated, "single_source_dominated"),
     eligible: boolean(a.eligible, "eligible"),
     rejection_reason: a.rejection_reason === undefined || a.rejection_reason === null ? undefined : String(a.rejection_reason),
   };
