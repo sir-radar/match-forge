@@ -429,24 +429,6 @@ _DIRECT_UUID_SOCCERWAY_MAPPINGS: tuple[tuple[str, UUID, str, str], ...] = (
     ("8njPmvTl", UUID("8f6cf1c9-e994-5102-8cd4-8e97061c80f7"), "San Antonio", "USA"),
     ("n7hQTLN3", UUID("7ea71837-4ac6-5fa4-84df-9b3a3602eaee"), "Fundacion Amigos", "Argentina"),
     ("E3mSorY2", UUID("fd6bb0bc-0cac-52d5-8df0-92378dc2a946"), "Costa Brava", "Argentina"),
-    (
-        "UP87Tii5",
-        UUID("ff046b66-8d95-5e64-9fb5-3e19c452940f"),
-        "Wellington Phoenix II",
-        "New Zealand",
-    ),
-    ("niXdFRnJ", UUID("17286874-2ac5-50ff-b996-af6353899f43"), "Côte d'Ivoire U17", "World"),
-    ("h8oolhB3", UUID("d8c960e7-56fa-594a-9535-b0e57baa5b10"), "Paris Saint-Germain U21", "World"),
-    ("G49IoEW1", UUID("f7643180-edf2-51be-9ba3-62ae5388411b"), "ŽNK Mura W", "World"),
-    ("4017efed", UUID("4017efed-e177-5073-b1cf-9c756a18d684"), "Belasica", "Macedonia"),
-)
-
-# Correction: Macedonia Belasica Soccerway ID is INkzns51, not 4017efed.
-_DIRECT_UUID_SOCCERWAY_MAPPINGS = (
-    ("dtMNCXyk", UUID("9810f000-2cc6-5062-93d6-7465c4c4c1a6"), "Indy Eleven", "USA"),
-    ("8njPmvTl", UUID("8f6cf1c9-e994-5102-8cd4-8e97061c80f7"), "San Antonio", "USA"),
-    ("n7hQTLN3", UUID("7ea71837-4ac6-5fa4-84df-9b3a3602eaee"), "Fundacion Amigos", "Argentina"),
-    ("E3mSorY2", UUID("fd6bb0bc-0cac-52d5-8df0-92378dc2a946"), "Costa Brava", "Argentina"),
     ("niXdFRnJ", UUID("17286874-2ac5-50ff-b996-af6353899f43"), "Côte d'Ivoire U17", "World"),
     ("h8oolhB3", UUID("d8c960e7-56fa-594a-9535-b0e57baa5b10"), "Paris Saint-Germain U21", "World"),
     ("G49IoEW1", UUID("f7643180-edf2-51be-9ba3-62ae5388411b"), "ŽNK Mura W", "World"),
