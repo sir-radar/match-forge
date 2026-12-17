@@ -92,20 +92,41 @@ it("parses recurrence KPI and worker health from overview", () => {
     errors: {},
     recurrence: {
       window_days: 30,
-      overall: { recurrence_count: 0, resolved_count: 10, recurrence_rate: 0, insufficient_history: false, target_rate: 0 },
-      by_entity_type: { team: { recurrence_count: 0, resolved_count: 10, recurrence_rate: 0, insufficient_history: false } },
-      recent_recurrences: [],
+      overall: { recurrence_count: 1, resolved_count: 10, recurrence_rate: 0.1, insufficient_history: false, target_rate: 0 },
+      by_entity_type: {
+        team: { recurrence_count: 1, resolved_count: 10, recurrence_rate: 0.1, insufficient_history: false },
+        fixture: { recurrence_count: 0, resolved_count: 0, recurrence_rate: null, insufficient_history: true },
+      },
+      recent_recurrences: [
+        {
+          entity_type: "team",
+          canonical_entity_key: "team-1",
+          recreating_event_id: "fix-1",
+          provider_code: "soccerway",
+          original_resolution_ref: "team_merge:dec-1",
+          recreating_operation: "soccerway_sync",
+          root_cause: "absorbed_team_reused_in_fixture",
+          detected_at: "2026-12-17T09:00:00Z",
+        },
+      ],
     },
     worker_health: {
-      last_status: "COMPLETED",
+      last_status: "SKIPPED_LOCKED",
+      last_success_at: "2026-12-17T08:00:00Z",
+      last_skipped_at: "2026-12-17T09:30:00Z",
       last_duration_ms: 42,
-      runs_total: 1,
+      runs_total: 2,
       failures_total: 0,
+      skipped_locked_total: 1,
       remediated_total: 3,
-      remaining_unresolved: 0,
+      remaining_unresolved: 5,
       running: false,
     },
   });
-  expect(parsed.recurrence?.overall.recurrence_rate).toBe(0);
-  expect(parsed.worker_health?.last_status).toBe("COMPLETED");
+  expect(parsed.recurrence?.overall.recurrence_rate).toBe(0.1);
+  expect(parsed.recurrence?.by_entity_type.fixture.insufficient_history).toBe(true);
+  expect(parsed.recurrence?.recent_recurrences).toHaveLength(1);
+  expect(parsed.worker_health?.last_status).toBe("SKIPPED_LOCKED");
+  expect(parsed.worker_health?.skipped_locked_total).toBe(1);
+  expect(parsed.worker_health?.remaining_unresolved).toBe(5);
 });
