@@ -134,3 +134,91 @@ def test_ensure_case_a_merged_submits_duplicate_report(monkeypatch: Any) -> None
     assert len(submitted) == 1
     assert submitted[0]["actor"] == "admin:session"
     assert submitted[0]["req"]["preferred_fixture_id"] == "b0c48662-5ad7-5705-818e-4f74bc198030"
+
+
+def test_reconcile_wrong_dates_never_moves_same_day_match_onto_adjacent_day(
+    monkeypatch: Any,
+) -> None:
+    from football.product.external_prediction_matching import CandidateFixture, TeamIndex
+
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    pred_id = UUID(int=303)
+    fix_id = UUID(int=404)
+    comp_id = UUID(int=505)
+    home_id = UUID(int=606)
+    away_id = UUID(int=707)
+
+    # Prediction is already on 2026-12-16, matching Lyon W vs Häcken W at 20:00 UTC on 2026-12-16.
+    # Suppose another fixture in the catalogue happens to be on 2026-12-17, so candidate_dates
+    # includes 2026-12-17. Probing 2026-12-17 must NOT move the 2026-12-16 prediction onto 2026-12-17.
+    cursor.execute.return_value.fetchall.return_value = [
+        {
+            "prediction_id": pred_id,
+            "source_code": "statarea",
+            "prediction_date": date(2026, 12, 16),
+            "competition_text": "UEFA Champions League Women",
+            "home_team_text": "Lyon (w)",
+            "away_team_text": "Hacken (w)",
+            "source_kickoff_at": datetime(2026, 12, 16, 20, 0, tzinfo=UTC),
+        }
+    ]
+    lyon_fix = CandidateFixture(
+        fixture_id=fix_id,
+        kickoff_at=datetime(2026, 12, 16, 20, 0, tzinfo=UTC),
+        home_names=("Lyon W",),
+        away_names=("Häcken W",),
+        home_team_id=home_id,
+        away_team_id=away_id,
+        competition_id=comp_id,
+        competition_name="UEFA Champions League Women",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=fix_id,
+    )
+    other_day_fix = CandidateFixture(
+        fixture_id=UUID(int=405),
+        kickoff_at=datetime(2026, 12, 17, 20, 0, tzinfo=UTC),
+        home_names=("Other A",),
+        away_names=("Other B",),
+        home_team_id=UUID(int=608),
+        away_team_id=UUID(int=709),
+        competition_id=comp_id,
+        competition_name="UEFA Champions League Women",
+        competition_country="Europe",
+        competition_type="CUP",
+        division=None,
+        identity_status="VERIFIED",
+        effective_fixture_id=UUID(int=405),
+    )
+
+    monkeypatch.setattr(rem, "load_countries", lambda _c: frozenset({"europe"}))
+    monkeypatch.setattr(rem, "load_known_team_index", lambda _c: TeamIndex())
+    monkeypatch.setattr(rem, "load_candidates", lambda _c, _s, _e: [lyon_fix, other_day_fix])
+
+    state: dict[str, Any] = {"dates_moved": 0}
+    rem._reconcile_wrong_dates(conn, state, 0.0, 60.0)
+    assert state["dates_moved"] == 0
+
+
+def test_repair_corrupted_date_corrections_restores_kickoff_utc_date() -> None:
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    pred_id = UUID(int=808)
+    cursor.execute.return_value.fetchall.return_value = [
+        {
+            "prediction_id": pred_id,
+            "corrected_prediction_date": date(2026, 12, 17),
+            "corrected_kickoff_at": datetime(2026, 12, 16, 20, 0, tzinfo=UTC),
+            "corrected_timezone": "Europe/Berlin",
+            "expected_date": date(2026, 12, 16),
+        }
+    ]
+    state: dict[str, Any] = {"date_repairs": 0}
+    rem._repair_corrupted_date_corrections(conn, state)
+    assert state["date_repairs"] == 1
+    insert_call = cursor.execute.call_args_list[1]
+    assert insert_call[0][1][0] == pred_id
+    assert insert_call[0][1][1] == date(2026, 12, 16)

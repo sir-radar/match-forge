@@ -417,6 +417,11 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "external_prediction_day_dismissals": {
+      "domain": "external_predictions",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "external_prediction_deletions": {
       "domain": "external_predictions",
       "kind": "evidence",

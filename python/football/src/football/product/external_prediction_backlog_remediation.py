@@ -143,6 +143,7 @@ def _init_state(connection: Connection[Any], progress: dict[str, Any] | None) ->
     state.setdefault("team_merge_results", [])
     state.setdefault("duplicate_groups_resolved", 0)
     state.setdefault("statarea_tz_corrected", 0)
+    state.setdefault("date_repairs", 0)
     state.setdefault("dates_moved", 0)
     state.setdefault("rematched", 0)
     state.setdefault("deleted", 0)
@@ -165,6 +166,7 @@ def _run_stage3(
     budget: float,
 ) -> None:
     _fix_statarea_timezone_rows(connection, state)
+    _repair_corrupted_date_corrections(connection, state)
     _reconcile_wrong_dates(connection, state, started, budget)
 
 
@@ -334,6 +336,61 @@ def _fix_statarea_timezone_rows(connection: Connection[Any], state: dict[str, An
             state["statarea_tz_corrected"] += 1
 
 
+def _repair_corrupted_date_corrections(connection: Connection[Any], state: dict[str, Any]) -> None:
+    """Repair date corrections where corrected_prediction_date disagrees with kickoff UTC date."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """SELECT DISTINCT ON (dc.prediction_id)
+                      dc.prediction_id,
+                      dc.corrected_prediction_date,
+                      dc.corrected_kickoff_at,
+                      dc.corrected_timezone,
+                      (dc.corrected_kickoff_at AT TIME ZONE 'UTC')::date AS expected_date
+               FROM football.external_prediction_date_corrections dc
+               ORDER BY dc.prediction_id, dc.corrected_at DESC, dc.correction_id DESC"""
+        ).fetchall()
+    mismatched = [
+        row
+        for row in rows
+        if row["corrected_kickoff_at"] is not None
+        and row["expected_date"] is not None
+        and row["corrected_prediction_date"] != row["expected_date"]
+    ]
+    if not mismatched:
+        return
+    with connection.transaction(), connection.cursor() as cursor:
+        for row in mismatched:
+            cursor.execute(
+                """INSERT INTO football.external_prediction_date_corrections (
+                       prediction_id, corrected_prediction_date, corrected_kickoff_at,
+                       corrected_timezone, reason, evidence, corrected_by
+                   ) VALUES (
+                       %s, %s, %s, %s,
+                       'Repaired off-by-one date correction to match kickoff UTC date',
+                       %s::jsonb, %s
+                   )""",
+                (
+                    row["prediction_id"],
+                    row["expected_date"],
+                    row["corrected_kickoff_at"],
+                    row["corrected_timezone"],
+                    json.dumps(
+                        {
+                            "previous_corrected_date": row["corrected_prediction_date"].isoformat(),
+                            "repaired_prediction_date": row["expected_date"].isoformat(),
+                            "kickoff_at": row["corrected_kickoff_at"].isoformat(),
+                        }
+                    ),
+                    ACTOR,
+                ),
+            )
+            cursor.execute(
+                "SELECT football.enqueue_external_prediction_refresh(%s)",
+                (row["prediction_id"],),
+            )
+            state["date_repairs"] = state.get("date_repairs", 0) + 1
+
+
 def _reconcile_wrong_dates(
     connection: Connection[Any],
     state: dict[str, Any],
@@ -404,22 +461,27 @@ def _reconcile_wrong_dates(
             )
             dec = decide(probe, fixtures, countries, known_teams=known_teams)
             if dec.classification == "CONTEXTUAL_MATCH" and dec.fixture_id is not None:
-                chosen = next(
-                    (
-                        c.fixture
-                        for c in dec.candidates
-                        if c.fixture.effective_fixture_id == dec.fixture_id
-                    ),
+                chosen_assessment = next(
+                    (c for c in dec.candidates if c.fixture.effective_fixture_id == dec.fixture_id),
                     None,
                 )
-                matched_dates.append((test_date, dec.fixture_id, chosen))
+                if chosen_assessment is None or chosen_assessment.date not in {
+                    "EXACT_KICKOFF",
+                    "SAME_DAY",
+                }:
+                    continue
+                chosen = chosen_assessment.fixture
+                actual_date = chosen.kickoff_at.astimezone(UTC).date()
+                if test_date != actual_date:
+                    continue
+                matched_dates.append((actual_date, dec.fixture_id, chosen))
 
         # Only move when a unique true match day is found across the ±15-day window.
         unique_fixtures = {fid for _, fid, _ in matched_dates}
         if len(unique_fixtures) != 1:
             continue
         true_date, target_fid, chosen_fix = matched_dates[0]
-        if true_date == pred_date:
+        if true_date == pred_date or chosen_fix is None:
             continue
         with connection.transaction(), connection.cursor() as cursor:
             cursor.execute(

@@ -68,6 +68,8 @@ class ConfirmedAliasSeed:
     valid_from: date | None = None
     valid_to: date | None = None
     team_category: str | None = None
+    competition_name: str | None = None
+    same_club_names: tuple[str, ...] = ()
 
 
 CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
@@ -511,6 +513,121 @@ CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
         "East Bengal formerly sponsored as Quess East Bengal",
         country="India",
     ),
+    ConfirmedAliasSeed(
+        "Aarhus",
+        "AGF",
+        "ABBREVIATION",
+        "Aarhus Gymnastikforening abbreviated as AGF",
+        country="Denmark",
+        same_club_names=("AGF",),
+    ),
+    ConfirmedAliasSeed(
+        "Aarhus",
+        "AGF",
+        "ABBREVIATION",
+        "Aarhus Gymnastikforening abbreviated as AGF in UEFA Europa Conference League",
+        country="Denmark",
+        competition_name="UEFA Europa Conference League",
+        same_club_names=("AGF",),
+    ),
+    ConfirmedAliasSeed(
+        "Inter Club d'Escaldes",
+        "Inter Club D Escaldes",
+        "PROVIDER_LABEL",
+        "Inter Club d'Escaldes printed without apostrophe by BTFStats",
+        country="Andorra",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "Inter Club d'Escaldes",
+        "Inter Club dEscaldes",
+        "PROVIDER_LABEL",
+        "Inter Club d'Escaldes printed as dEscaldes by Statarea/SoccerVital",
+        country="Andorra",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "Kauno Žalgiris",
+        "FK Zalgiris Kaunas",
+        "PROVIDER_LABEL",
+        "FK Kauno Žalgiris (Soccerway 0p17kQla) printed as FK Zalgiris Kaunas; distinct from FK Žalgiris Vilnius",
+        country="Lithuania",
+    ),
+    ConfirmedAliasSeed(
+        "Kauno Žalgiris",
+        "FK Zalgiris Kaunas",
+        "PROVIDER_LABEL",
+        "FK Kauno Žalgiris (Soccerway 0p17kQla) printed as FK Zalgiris Kaunas in UEFA Europa Conference League",
+        country="Lithuania",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "Kauno Žalgiris",
+        "Zalgiris Kaunas",
+        "PROVIDER_LABEL",
+        "FK Kauno Žalgiris (Soccerway 0p17kQla) printed as Zalgiris Kaunas",
+        country="Lithuania",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "FC Iberia 1999",
+        "Saburtalo",
+        "CLUB_RENAME",
+        "FC Saburtalo Tbilisi renamed FC Iberia 1999 in 2024 (Soccerway dhfRkskl); short historical name Saburtalo",
+        country="Georgia",
+    ),
+    ConfirmedAliasSeed(
+        "FC Iberia 1999",
+        "Saburtalo",
+        "CLUB_RENAME",
+        "FC Saburtalo Tbilisi renamed FC Iberia 1999 in 2024 (Soccerway dhfRkskl); short historical name Saburtalo in UEFA Europa Conference League",
+        country="Georgia",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "FC Iberia 1999",
+        "Saburtalo Tbilisi",
+        "CLUB_RENAME",
+        "FC Saburtalo Tbilisi renamed FC Iberia 1999 in 2024; external label retained",
+        country="Georgia",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "KuPS",
+        "Kuopio",
+        "ABBREVIATION",
+        "Kuopion Palloseura (KuPS) printed as its city name Kuopio",
+        country="Finland",
+    ),
+    ConfirmedAliasSeed(
+        "KuPS",
+        "Kuopio",
+        "ABBREVIATION",
+        "Kuopion Palloseura (KuPS) printed as Kuopio in UEFA Europa Conference League",
+        country="Finland",
+        competition_name="UEFA Europa Conference League",
+    ),
+    ConfirmedAliasSeed(
+        "Ha Noi",
+        "Hanoi FC",
+        "PROVIDER_LABEL",
+        "Hà Nội FC printed as Hanoi FC and Ha Noi in Vietnam V.League 1",
+        country="Vietnam",
+    ),
+    ConfirmedAliasSeed(
+        "Isenmulang Kalteng",
+        "Adhyaksa",
+        "CLUB_RENAME",
+        "Adhyaksa FC renamed Isenmulang Kalteng FC in July 2026 (Indonesia Liga 1)",
+        country="Indonesia",
+    ),
+    ConfirmedAliasSeed(
+        "Isenmulang Kalteng",
+        "Adhyaksa FC",
+        "CLUB_RENAME",
+        "Adhyaksa FC renamed Isenmulang Kalteng FC in July 2026 (Indonesia Liga 1)",
+        country="Indonesia",
+    ),
 )
 
 
@@ -634,35 +751,84 @@ def promote_confirmed_team_alias(
     )
 
 
+def _resolve_competition_root_ids(
+    cursor: Cursor[dict[str, Any]], names: Iterable[str]
+) -> dict[str, UUID]:
+    wanted = sorted({name for name in names if name})
+    if not wanted:
+        return {}
+    rows = cursor.execute(
+        """SELECT lower(c.name) AS lowered,
+                  football.product_competition_root(c.competition_id) AS competition_id
+           FROM football.product_competitions c
+           WHERE lower(c.name) = ANY(%s)""",
+        ([name.casefold() for name in wanted],),
+    ).fetchall()
+    resolved: dict[str, UUID] = {}
+    for row in rows:
+        lowered = row.get("lowered")
+        comp_id = row.get("competition_id")
+        if lowered and comp_id:
+            resolved.setdefault(str(lowered), UUID(str(comp_id)))
+    return resolved
+
+
 def seed_confirmed_canonical_aliases(
     cursor: Cursor[dict[str, Any]], *, recorded_by: str
 ) -> dict[str, int]:
     """Idempotently register curated aliases when the canonical team matches name and country."""
     registered = 0
     skipped = 0
+    comp_ids = _resolve_competition_root_ids(
+        cursor,
+        (item.competition_name for item in CURATED_CANONICAL_TEAM_ALIASES if item.competition_name),
+    )
     for item in CURATED_CANONICAL_TEAM_ALIASES:
+        competition_id: UUID | None = None
+        if item.competition_name is not None:
+            competition_id = comp_ids.get(item.competition_name.casefold())
+            if competition_id is None:
+                skipped += 1
+                continue
         rows = cursor.execute(
             """SELECT DISTINCT football.product_team_merge_at(t.team_id, statement_timestamp())
-                               AS canonical_team_id
+                               AS canonical_team_id,
+                      t.name AS team_name
                FROM football.product_teams t
-               WHERE t.name = %s
-                 AND (
-                     %s::text IS NULL
-                     OR lower(coalesce(t.country, '')) = lower(%s::text)
-                     OR EXISTS (
-                         SELECT 1 FROM football.product_fixtures f
-                         JOIN football.product_competitions c
-                           ON c.competition_id = football.product_competition_root(f.competition_id)
-                         WHERE (f.home_team_id = t.team_id OR f.away_team_id = t.team_id)
-                           AND lower(c.country) = lower(%s::text)
-                     )
-                 )""",
-            (item.canonical_name, item.country, item.country, item.country),
+               WHERE (
+                   %s::text IS NULL
+                   OR lower(coalesce(t.country, '')) = lower(%s::text)
+                   OR EXISTS (
+                       SELECT 1 FROM football.product_fixtures f
+                       JOIN football.product_competitions c
+                         ON c.competition_id = football.product_competition_root(f.competition_id)
+                       WHERE (f.home_team_id = t.team_id OR f.away_team_id = t.team_id)
+                         AND lower(c.country) = lower(%s::text)
+                   )
+               )
+                 AND (%s::text IS NOT NULL OR t.name = %s)""",
+            (item.country, item.country, item.country, item.country, item.canonical_name),
         ).fetchall()
-        if not rows:
+        target_norm = normalize_team_name(item.canonical_name)
+        same_club_norms = {normalize_team_name(name) for name in item.same_club_names}
+        copies: list[UUID] = []
+        same_club_ids: list[UUID] = []
+        for row in rows:
+            team_name = row.get("team_name")
+            cid = UUID(str(row["canonical_team_id"]))
+            if team_name is None:
+                copies.append(cid)
+                continue
+            norm = normalize_team_name(str(team_name))
+            if norm == target_norm:
+                copies.append(cid)
+            elif norm in same_club_norms:
+                same_club_ids.append(cid)
+        copies = list(dict.fromkeys(copies))
+        if not copies:
             skipped += 1
             continue
-        copies = [UUID(str(row["canonical_team_id"])) for row in rows]
+        all_same_club = list(dict.fromkeys([*copies, *same_club_ids]))
         for team_id in copies:
             register_canonical_team_alias(
                 cursor,
@@ -677,8 +843,9 @@ def seed_confirmed_canonical_aliases(
                 valid_from=item.valid_from,
                 valid_to=item.valid_to,
                 evidence={"seed": "CURATED_CANONICAL_TEAM_ALIASES"},
+                competition_id=competition_id,
                 team_category=item.team_category,
-                same_club=copies,
+                same_club=all_same_club,
             )
             registered += 1
     return {"registered": registered, "skipped": skipped}
