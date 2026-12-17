@@ -122,7 +122,10 @@ def run_remediation(
         ),
     )
     if allow_delete:
-        stages = (*stages, ("stage5_done", lambda: _delete_irreconcilable_predictions(connection, state)))
+        stages = (
+            *stages,
+            ("stage5_done", lambda: _delete_irreconcilable_predictions(connection, state)),
+        )
     for flag, fn in stages:
         if not state.get(flag):
             fn()
