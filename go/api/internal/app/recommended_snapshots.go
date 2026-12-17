@@ -2,15 +2,22 @@ package app
 
 import (
 	"context"
+	"log"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	strategyStandardID          = "STANDARD"
+	strategyFeaturePickID       = "ONE_PICK_PER_FEATURE"
 	decisionStatusSelected      = "SELECTED"
 	decisionStatusRejected      = "REJECTED"
 	defaultSnapshotBatchTimeout = 2 * time.Second
+	snapshotQueueCapacity       = 64
+	snapshotMaxRetries          = 2
+	snapshotRetryBaseDelay      = 50 * time.Millisecond
 )
 
 // RecommendationDecisionSnapshot captures an immutable pre-kickoff recommendation decision
@@ -54,8 +61,151 @@ type RecommendationDecisionSettlement struct {
 	RealizedReturn    *float64 `json:"realized_return,omitempty"`
 }
 
+// DecisionSnapshotWriterStats exposes observability counters for asynchronous snapshot writes.
+type DecisionSnapshotWriterStats struct {
+	Enqueued int64 `json:"enqueued"`
+	Written  int64 `json:"written"`
+	Retried  int64 `json:"retried"`
+	Failed   int64 `json:"failed"`
+	Dropped  int64 `json:"dropped"`
+}
+
 type decisionSnapshotRecorder interface {
 	RecordRecommendationDecisionSnapshots(ctx context.Context, snapshots []RecommendationDecisionSnapshot) (int, error)
+}
+
+// DecisionSnapshotWriter persists recommendation decision batches asynchronously
+// via a bounded queue, bounded retries, and graceful flush on shutdown.
+type DecisionSnapshotWriter struct {
+	recorder   decisionSnapshotRecorder
+	queue      chan []RecommendationDecisionSnapshot
+	done       chan struct{}
+	closeOnce  sync.Once
+	timeout    time.Duration
+	retryDelay time.Duration
+	enqueued   atomic.Int64
+	written    atomic.Int64
+	retried    atomic.Int64
+	failed     atomic.Int64
+	dropped    atomic.Int64
+}
+
+// NewDecisionSnapshotWriter creates and starts a bounded async snapshot writer.
+func NewDecisionSnapshotWriter(recorder decisionSnapshotRecorder) *DecisionSnapshotWriter {
+	w := &DecisionSnapshotWriter{
+		recorder:   recorder,
+		queue:      make(chan []RecommendationDecisionSnapshot, snapshotQueueCapacity),
+		done:       make(chan struct{}),
+		timeout:    defaultSnapshotBatchTimeout,
+		retryDelay: snapshotRetryBaseDelay,
+	}
+	go w.run()
+	return w
+}
+
+// Enqueue submits a snapshot batch without blocking the HTTP request path.
+func (w *DecisionSnapshotWriter) Enqueue(snapshots []RecommendationDecisionSnapshot) bool {
+	if w == nil || w.recorder == nil || len(snapshots) == 0 {
+		return false
+	}
+	select {
+	case w.queue <- snapshots:
+		w.enqueued.Add(int64(len(snapshots)))
+		return true
+	default:
+		w.dropped.Add(int64(len(snapshots)))
+		log.Printf("recommended decision snapshot queue full; dropped %d snapshots", len(snapshots))
+		return false
+	}
+}
+
+// Stats returns a point-in-time copy of writer observability counters.
+func (w *DecisionSnapshotWriter) Stats() DecisionSnapshotWriterStats {
+	if w == nil {
+		return DecisionSnapshotWriterStats{}
+	}
+	return DecisionSnapshotWriterStats{
+		Enqueued: w.enqueued.Load(),
+		Written:  w.written.Load(),
+		Retried:  w.retried.Load(),
+		Failed:   w.failed.Load(),
+		Dropped:  w.dropped.Load(),
+	}
+}
+
+// Flush closes the queue and waits for pending snapshot writes up to ctx.Done().
+func (w *DecisionSnapshotWriter) Flush(ctx context.Context) error {
+	if w == nil {
+		return nil
+	}
+	w.closeOnce.Do(func() {
+		close(w.queue)
+	})
+	select {
+	case <-w.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (w *DecisionSnapshotWriter) run() {
+	defer close(w.done)
+	for batch := range w.queue {
+		w.persistWithRetry(batch)
+	}
+}
+
+func (w *DecisionSnapshotWriter) persistWithRetry(batch []RecommendationDecisionSnapshot) {
+	for attempt := 0; attempt <= snapshotMaxRetries; attempt++ {
+		if attempt > 0 {
+			w.retried.Add(1)
+			time.Sleep(w.retryDelay * time.Duration(attempt))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
+		_, err := w.recorder.RecordRecommendationDecisionSnapshots(ctx, batch)
+		cancel()
+		if err == nil {
+			w.written.Add(int64(len(batch)))
+			return
+		}
+		if attempt == snapshotMaxRetries {
+			w.failed.Add(int64(len(batch)))
+			log.Printf("recommended decision snapshot write failed after %d retries: %v", snapshotMaxRetries, err)
+		}
+	}
+}
+
+func (application *App) enqueueDecisionSnapshots(snapshots []RecommendationDecisionSnapshot) {
+	if application == nil || len(snapshots) == 0 {
+		return
+	}
+	recorder, ok := application.product.(decisionSnapshotRecorder)
+	if !ok {
+		return
+	}
+	application.snapshotWriterMu.Lock()
+	if application.snapshotWriter == nil {
+		application.snapshotWriter = NewDecisionSnapshotWriter(recorder)
+	}
+	writer := application.snapshotWriter
+	application.snapshotWriterMu.Unlock()
+	writer.Enqueue(snapshots)
+}
+
+func (application *App) flushSnapshotWriter() {
+	if application == nil {
+		return
+	}
+	application.snapshotWriterMu.Lock()
+	writer := application.snapshotWriter
+	application.snapshotWriterMu.Unlock()
+	if writer == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultSnapshotBatchTimeout)
+	defer cancel()
+	_ = writer.Flush(ctx)
 }
 
 type selectionKeyPair struct {
@@ -64,7 +214,7 @@ type selectionKeyPair struct {
 }
 
 // BuildRecommendedDecisionSnapshots constructs append-only pre-kickoff decision records
-// for both selected recommendations and rejected qualifying candidates.
+// for both STANDARD (selected + rejected) and ONE_PICK_PER_FEATURE selections.
 func BuildRecommendedDecisionSnapshots(
 	input RecommendedDayInput,
 	resp RecommendedDayResponse,
@@ -77,7 +227,7 @@ func BuildRecommendedDecisionSnapshots(
 	selectedByFixture := indexSelectedByFixture(resp.Fixtures)
 	probOnlyReasonByFixture := indexProbOnlyReasons(resp.ProbabilityOnlyFixtures)
 
-	snapshots := make([]RecommendationDecisionSnapshot, 0, len(input.Fixtures)*2)
+	snapshots := make([]RecommendationDecisionSnapshot, 0, len(input.Fixtures)*2+len(resp.FeaturePicks))
 	for _, item := range input.Fixtures {
 		if !item.Fixture.KickoffAt.After(decisionUTC) {
 			continue
@@ -91,7 +241,59 @@ func BuildRecommendedDecisionSnapshots(
 			decisionUTC,
 		)
 	}
+	snapshots = appendFeaturePickSnapshots(snapshots, input, resp.FeaturePicks, decisionUTC)
 	return snapshots
+}
+
+func appendFeaturePickSnapshots(
+	dst []RecommendationDecisionSnapshot,
+	input RecommendedDayInput,
+	picks []RecommendedFeaturePick,
+	decisionUTC time.Time,
+) []RecommendationDecisionSnapshot {
+	for _, pick := range picks {
+		sel := pick.Selection
+		if !pick.Fixture.KickoffAt.After(decisionUTC) || strings.TrimSpace(sel.ForecastID) == "" {
+			continue
+		}
+		prov := BuildPredictionProvenance(sel.ModelID, sel.ModelVersion, sel.ForecastID)
+		rank := sel.RankPosition
+		snap := RecommendationDecisionSnapshot{
+			StrategyID:       strategyFeaturePickID,
+			PolicyVersion:    input.PolicyVersion,
+			ThresholdPct:     sel.ThresholdPct,
+			FixtureID:        pick.Fixture.ID,
+			KickoffAt:        pick.Fixture.KickoffAt.UTC(),
+			MatchdayDate:     input.Date,
+			MatchdayTimezone: input.Timezone,
+			DecisionAt:       decisionUTC,
+			ForecastID:       sel.ForecastID,
+			ModelID:          sel.ModelID,
+			ModelVersion:     sel.ModelVersion,
+			ProvenanceKey:    prov.ProvenanceKey,
+			FeatureKey:       pick.FeatureKey,
+			MarketID:         sel.MarketID,
+			SelectionKey:     sel.SelectionKey,
+			RawProbability:   sel.Probability,
+			DecisionStatus:   decisionStatusSelected,
+			RankingPosition:  &rank,
+		}
+		attachSelectionOdds(&snap, sel)
+		dst = append(dst, snap)
+	}
+	return dst
+}
+
+func attachSelectionOdds(snap *RecommendationDecisionSnapshot, sel RecommendedSelection) {
+	if sel.DecimalOdds <= 0 {
+		return
+	}
+	odds := sel.DecimalOdds
+	provider := sel.BookmakerKey
+	observed := sel.OddsUpdatedAt.UTC()
+	snap.DecimalOdds = &odds
+	snap.OddsProvider = &provider
+	snap.OddsObservedAt = &observed
 }
 
 func indexSelectedByFixture(cards []RecommendedFixtureCard) map[string]map[selectionKeyPair]RecommendedSelection {
@@ -179,14 +381,7 @@ func buildSingleDecisionSnapshot(
 		snap.DecisionStatus = decisionStatusSelected
 		rank := sel.RankPosition
 		snap.RankingPosition = &rank
-		if sel.DecimalOdds > 0 {
-			odds := sel.DecimalOdds
-			provider := sel.BookmakerKey
-			observed := sel.OddsUpdatedAt.UTC()
-			snap.DecimalOdds = &odds
-			snap.OddsProvider = &provider
-			snap.OddsObservedAt = &observed
-		}
+		attachSelectionOdds(&snap, sel)
 		return snap
 	}
 	reason := "NOT_SELECTED_IN_TOP_TWO"
@@ -195,6 +390,61 @@ func buildSingleDecisionSnapshot(
 	}
 	snap.RejectionReason = &reason
 	return snap
+}
+
+// SettleDecisionSnapshotOutcome resolves a decision snapshot's post-match settlement
+// outcome and unit return (when authentic decimal odds exist).
+func SettleDecisionSnapshotOutcome(
+	marketID, selectionKey, status, scoreBasis string,
+	homeScore, awayScore *int,
+	decimalOdds *float64,
+) (string, *float64, bool) {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "POSTPONED", "CANCELLED", "ABANDONED", "AWARDED":
+		return "VOID", realizedUnitReturn("VOID", decimalOdds), true
+	case "FINISHED":
+		return settleFinishedDecisionOutcome(marketID, selectionKey, scoreBasis, homeScore, awayScore, decimalOdds)
+	default:
+		return "", nil, false
+	}
+}
+
+func settleFinishedDecisionOutcome(
+	marketID, selectionKey, scoreBasis string,
+	homeScore, awayScore *int,
+	decimalOdds *float64,
+) (string, *float64, bool) {
+	if strings.ToUpper(strings.TrimSpace(scoreBasis)) != "REGULATION_90" || homeScore == nil || awayScore == nil {
+		return "", nil, false
+	}
+	switch settleQualifyingSelection(marketID, selectionKey, *homeScore, *awayScore) {
+	case HighProbOutcomeWon:
+		return "FULL_WIN", realizedUnitReturn("FULL_WIN", decimalOdds), true
+	case HighProbOutcomeLost:
+		return "FULL_LOSS", realizedUnitReturn("FULL_LOSS", decimalOdds), true
+	case HighProbOutcomeVoid:
+		return "VOID", realizedUnitReturn("VOID", decimalOdds), true
+	default:
+		return "", nil, false
+	}
+}
+
+func realizedUnitReturn(outcome string, decimalOdds *float64) *float64 {
+	if decimalOdds == nil || *decimalOdds <= 1.0 {
+		return nil
+	}
+	var ret float64
+	switch outcome {
+	case "FULL_WIN":
+		ret = *decimalOdds - 1.0
+	case "FULL_LOSS":
+		ret = -1.0
+	case "VOID":
+		ret = 0.0
+	default:
+		return nil
+	}
+	return &ret
 }
 
 // RecordRecommendationDecisionSnapshots persists immutable pre-kickoff decision snapshots.
@@ -261,7 +511,8 @@ func (store *PostgresProductStore) RecordRecommendationDecisionSnapshots(
 }
 
 // ListUnsettledDecisionSnapshots returns recorded decision snapshots whose canonical
-// fixture has finished in REGULATION_90 but have not yet been settled.
+// fixture has finished in REGULATION_90 (or reached a voidable terminal status) and
+// have not yet been settled.
 func (store *PostgresProductStore) ListUnsettledDecisionSnapshots(
 	ctx context.Context,
 	limit int,
@@ -281,10 +532,15 @@ func (store *PostgresProductStore) ListUnsettledDecisionSnapshots(
 		JOIN football.product_fixtures pf ON pf.fixture_id = d.fixture_id
 		LEFT JOIN football.recommendation_decision_settlements s ON s.snapshot_id = d.snapshot_id
 		WHERE s.snapshot_id IS NULL
-		  AND pf.status = 'FINISHED'
-		  AND pf.result_score_basis = 'REGULATION_90'
-		  AND pf.home_score IS NOT NULL
-		  AND pf.away_score IS NOT NULL
+		  AND (
+			pf.status IN ('POSTPONED', 'CANCELLED', 'ABANDONED', 'AWARDED')
+			OR (
+				pf.status = 'FINISHED'
+				AND pf.result_score_basis = 'REGULATION_90'
+				AND pf.home_score IS NOT NULL
+				AND pf.away_score IS NOT NULL
+			)
+		  )
 		ORDER BY d.kickoff_at ASC, d.snapshot_id ASC
 		LIMIT $1
 	`, limit)
