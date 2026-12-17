@@ -1,6 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppShell } from "@/components/app-shell";
 import { RecommendedPage } from "@/components/recommended-page";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/recommended" }));
 import { api } from "@/lib/api";
 import type { RecommendedDayResponse } from "@/lib/contracts";
 
@@ -256,6 +259,7 @@ function baseResponse(overrides: Partial<RecommendedDayResponse> = {}): Recommen
 describe("RecommendedPage", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("renders recommendations with SportyBet NG odds, probabilities, and Why this pick explanations", async () => {
@@ -477,5 +481,33 @@ describe("RecommendedPage", () => {
     fireEvent.click(screen.getByTestId("tab-one-per-feature"));
     expect(screen.getByTestId("market-outcome-badge")).toHaveTextContent("Void");
     expect(screen.getByText("FT 2–1")).toBeInTheDocument();
+  });
+
+  it("supports Back to top in AppShell without resetting active tab or recommendation state", async () => {
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(baseResponse());
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+    vi.stubGlobal("scrollTo", vi.fn());
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+
+    const { unmount } = render(
+      <AppShell>
+        <RecommendedPage />
+      </AppShell>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId("tab-one-per-feature"));
+    expect(screen.getByTestId("tab-one-per-feature")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByTestId("feature-pick-card")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 350 });
+    act(() => window.dispatchEvent(new Event("scroll")));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to top" }));
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(screen.getByTestId("tab-one-per-feature")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByTestId("feature-pick-card")).toHaveLength(1);
+    unmount();
   });
 });

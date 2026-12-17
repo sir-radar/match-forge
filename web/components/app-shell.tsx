@@ -25,6 +25,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <a className="skip-link" href="#main">Skip to content</a>
         <OperationalNotifications />
         {children}
+        <BackToTop />
         <MobileNavigation pathname={pathname} />
       </div>
     );
@@ -50,7 +51,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main id="main" tabIndex={-1}><OperationalNotifications />{children}</main>
-      {pathname === "/" && <BackToTop />}
+      {(pathname === "/" || pathname === "/recommended" || pathname.startsWith("/recommended/")) && <BackToTop />}
       <MobileNavigation pathname={pathname} />
       <footer className="footer-note">
         MatchForge forecasts are independent probability estimates. No bookmaker odds, betting slips, or guarantees.
