@@ -24,7 +24,8 @@ CREATE INDEX IF NOT EXISTS product_read_reports_interpretation_latest_idx
     WHERE report_kind = 'INTERPRETATION' AND horizon = 'LATEST';
 
 CREATE INDEX IF NOT EXISTS match_provider_mappings_active_provider_match_idx
-    ON football.match_provider_mappings (provider_id, provider_match_id)
+    ON football.match_provider_mappings (provider_match_id, provider_id)
+    INCLUDE (match_id, mapping_method, mapping_confidence)
     WHERE valid_to IS NULL;
 
 -- +goose Down

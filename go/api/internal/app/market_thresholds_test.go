@@ -904,4 +904,74 @@ func TestAttachFixtureHighProbabilitySummariesDisputeQuerySkip(t *testing.T) {
 	if got := groupsUncovered[0].Fixtures[0].HighProbabilityMarkets; got == nil || got.Outcome != nil {
 		t.Fatalf("expected nil Outcome for uncovered disputed fixture, got %+v", got)
 	}
+
+	// When persisted settlements only partially cover qualifying entries on a finished fixture,
+	// product_result_disputes MUST still be queried for the unresolved entries.
+	interpTwo, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{
+				"market_id": "BTTS", "group": "GOALS", "label": "BTTS",
+				"selections": []map[string]any{
+					{"key": "YES", "label": "Yes", "probability": 0.85, "exact": true},
+				},
+			},
+			{
+				"market_id": "DOUBLE_CHANCE", "group": "MATCH_RESULT", "label": "Double Chance",
+				"selections": []map[string]any{
+					{"key": "HOME_OR_DRAW", "label": "1X", "probability": 0.90, "exact": true},
+				},
+			},
+		},
+	})
+	qPartial := newQuerier([][]any{{"fix-1", "fc-1", "m1", "v1", "BTTS", "YES", HighProbOutcomeWon}}, [][]any{{"fix-1"}})
+	origOnQuery := qPartial.onQuery
+	qPartial.onQuery = func(sql string, args ...any) pgx.Rows {
+		switch {
+		case strings.Contains(sql, "football.market_catalogue"):
+			return &stubRows{data: [][]any{
+				{"BTTS", "BTTS", "GOALS", []byte("[]"), true, "PREDICTION_ENABLED", false, true, []byte(`["m1"]`), false, []byte("[]")},
+				{"DOUBLE_CHANCE", "Double Chance", "MATCH_RESULT", []byte("[]"), true, "PREDICTION_ENABLED", false, true, []byte(`["m1"]`), false, []byte("[]")},
+			}}
+		case strings.Contains(sql, "football.product_prematch_forecasts"):
+			return &stubRows{data: [][]any{{
+				"fix-1", "fc-1", "m1", "v1", now, "PRE_MATCH", []byte("{}"), interpTwo,
+			}}}
+		default:
+			return origOnQuery(sql, args...)
+		}
+	}
+	groupsPartial := makeGroup()
+	if err := store.attachFixtureHighProbabilitySummaries(context.Background(), qPartial, groupsPartial); err != nil {
+		t.Fatalf("attachFixtureHighProbabilitySummaries(partial) error: %v", err)
+	}
+	partialDisputes := 0
+	for _, sql := range qPartial.queries {
+		if strings.Contains(sql, "product_result_disputes") {
+			partialDisputes++
+		}
+	}
+	if partialDisputes != 1 {
+		t.Fatalf("expected 1 product_result_disputes query for partial persisted settlement, got %d", partialDisputes)
+	}
+	if got := groupsPartial[0].Fixtures[0].HighProbabilityMarkets; got == nil || got.QualifyingCount != 2 || got.Outcome == nil || got.Outcome.WonCount != 1 || got.Outcome.EligibleCount != 1 {
+		t.Fatalf("unexpected partial disputed summary: %+v", got)
+	}
+
+	// Non-finished fixtures never query product_result_disputes and attach QualifyingCount with nil Outcome.
+	qScheduled := newQuerier(nil, nil)
+	groupsScheduled := makeGroup()
+	groupsScheduled[0].Fixtures[0].Status = "SCHEDULED"
+	groupsScheduled[0].Fixtures[0].HomeScore = nil
+	groupsScheduled[0].Fixtures[0].AwayScore = nil
+	if err := store.attachFixtureHighProbabilitySummaries(context.Background(), qScheduled, groupsScheduled); err != nil {
+		t.Fatalf("attachFixtureHighProbabilitySummaries(scheduled) error: %v", err)
+	}
+	for _, sql := range qScheduled.queries {
+		if strings.Contains(sql, "product_result_disputes") {
+			t.Fatalf("expected product_result_disputes query to be skipped for non-finished fixture")
+		}
+	}
+	if got := groupsScheduled[0].Fixtures[0].HighProbabilityMarkets; got == nil || got.QualifyingCount != 1 || got.Outcome != nil {
+		t.Fatalf("unexpected summary for scheduled fixture: %+v", got)
+	}
 }
