@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -608,14 +609,14 @@ func TestApplyPersistedHighProbabilitySettlementsPartialAndVoid(t *testing.T) {
 		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5"},
 	}
 	persisted := map[persistedSettlementKey]string{
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "RESULT_1X2", SelectionKey: "HOME"}:           HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "RESULT_1X2", SelectionKey: "HOME"}:            HighProbOutcomeWon,
 		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DOUBLE_CHANCE", SelectionKey: "HOME_OR_DRAW"}: HighProbOutcomeWon,
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_1_5", SelectionKey: "OVER"}:      HighProbOutcomeWon,
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "OVER"}:      HighProbOutcomeWon,
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "BTTS", SelectionKey: "YES"}:                 HighProbOutcomeWon,
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_TO_SCORE", SelectionKey: "HOME_YES"}:   HighProbOutcomeLost,
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DRAW_NO_BET", SelectionKey: "HOME"}:          HighProbOutcomeVoid,
-		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5"}:    HighProbOutcomePending,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_1_5", SelectionKey: "OVER"}:       HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "OVER"}:       HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "BTTS", SelectionKey: "YES"}:                   HighProbOutcomeWon,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_TO_SCORE", SelectionKey: "HOME_YES"}:     HighProbOutcomeLost,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "DRAW_NO_BET", SelectionKey: "HOME"}:           HighProbOutcomeVoid,
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5"}:     HighProbOutcomePending,
 	}
 
 	out, summary, used := applyPersistedHighProbabilitySettlements(entries, persisted)
@@ -719,5 +720,37 @@ func TestHighProbabilitySettlementHandlersStartDedupAndSummary(t *testing.T) {
 	}
 	if statusResp.Summary == nil || statusResp.Summary.FixturesSettled != 2 || statusResp.Summary.PredictionsWon != 10 {
 		t.Fatalf("unexpected summary: %+v", statusResp.Summary)
+	}
+}
+
+func TestResolveHighProbabilitySettlementsPartialFallbackAndIdempotence(t *testing.T) {
+	entries := []QualifyingMarketEntry{
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_GOALS", SelectionKey: "HOME_UNDER_3_5"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_4_5"},
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER"},
+	}
+	persisted := map[persistedSettlementKey]string{
+		{ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", MarketID: "TEAM_GOALS", SelectionKey: "HOME_UNDER_3_5"}: HighProbOutcomeWon,
+	}
+	ctx := fixtureSettlementContext{
+		Status: "FINISHED", HomeScore: intPtr(2), AwayScore: intPtr(5), ResultScoreBasis: "REGULATION_90",
+	}
+
+	resolved1, sum1 := ResolveHighProbabilitySettlements(entries, persisted, ctx)
+	resolved2, sum2 := ResolveHighProbabilitySettlements(entries, persisted, ctx)
+	if !reflect.DeepEqual(resolved1, resolved2) || !reflect.DeepEqual(sum1, sum2) {
+		t.Fatalf("ResolveHighProbabilitySettlements must be idempotent")
+	}
+	if sum1 == nil || sum1.WonCount != 1 || sum1.EligibleCount != 3 {
+		t.Fatalf("expected 1/3 summary, got %+v", sum1)
+	}
+	if *resolved1[0].Outcome != HighProbOutcomeWon {
+		t.Fatalf("expected persisted WON for HOME_UNDER_3_5, got %v", *resolved1[0].Outcome)
+	}
+	if *resolved1[1].Outcome != HighProbOutcomeLost {
+		t.Fatalf("expected live fallback LOST for AWAY_UNDER_4_5 (5 goals), got %v", *resolved1[1].Outcome)
+	}
+	if *resolved1[2].Outcome != HighProbOutcomeLost {
+		t.Fatalf("expected live fallback LOST for TOTAL_GOALS_2_5 UNDER (2-5), got %v", *resolved1[2].Outcome)
 	}
 }

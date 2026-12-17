@@ -530,3 +530,98 @@ func assertRecommendedJSONRoundTrip(t *testing.T, dayInput RecommendedDayInput, 
 		t.Fatalf("goal_scorers must serialize as [] not null: %s", string(raw))
 	}
 }
+
+func TestRecommendedReusesSharedOutcomeEvaluatorAndSnapshots(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 20, 0, 0, 0, time.UTC)
+	kickoff := now.Add(-3 * time.Hour)
+	oddsTime := kickoff.Add(-30 * time.Minute)
+	h2, a1 := 2, 1
+	h4, a5 := 4, 5
+	h0, a0 := 0, 0
+	odds185 := 1.85
+	odds210 := 2.10
+	rank1, rank2 := 1, 2
+
+	makeInput := func(status, basis string, hs, as *int, disputed bool, snaps []RecommendationDecisionSnapshot) RecommendedDayInput {
+		ctx := fixtureSettlementContext{
+			Status: status, HomeScore: hs, AwayScore: as, ResultScoreBasis: basis, Disputed: disputed,
+			HomeTeamName: "Arsenal", AwayTeamName: "Chelsea",
+		}
+		entries := []QualifyingMarketEntry{
+			{MarketID: "TEAM_GOALS", MarketName: "Team Goals", Category: "GOALS", SelectionKey: "HOME_UNDER_3_5", SelectionLabel: "Arsenal Under 3.5", Probability: 0.90, ProbabilityPct: 90, ThresholdPct: 80, ThresholdSource: "GLOBAL_DEFAULT", ModelID: "m1", ModelVersion: "v1", ForecastID: "fc-1"},
+			{MarketID: "TEAM_GOALS", MarketName: "Team Goals", Category: "GOALS", SelectionKey: "AWAY_UNDER_4_5", SelectionLabel: "Chelsea Under 4.5", Probability: 0.89, ProbabilityPct: 89, ThresholdPct: 80, ThresholdSource: "GLOBAL_DEFAULT", ModelID: "m1", ModelVersion: "v1", ForecastID: "fc-1"},
+			{MarketID: "TOTAL_GOALS_2_5", MarketName: "Over/Under 2.5 Goals", Category: "GOALS", SelectionKey: "UNDER", SelectionLabel: "Under 2.5", Probability: 0.88, ProbabilityPct: 88, ThresholdPct: 80, ThresholdSource: "GLOBAL_DEFAULT", ModelID: "m1", ModelVersion: "v1", ForecastID: "fc-1"},
+			{MarketID: "DRAW_NO_BET", MarketName: "Draw no bet", Category: "MATCH_RESULT", SelectionKey: "HOME", SelectionLabel: "Home", Probability: 0.87, ProbabilityPct: 87, ThresholdPct: 80, ThresholdSource: "GLOBAL_DEFAULT", ModelID: "m1", ModelVersion: "v1", ForecastID: "fc-1"},
+			{MarketID: "CORNERS_TOTAL", MarketName: "Total Corners", Category: "CORNERS", SelectionKey: "OVER_8_5", SelectionLabel: "Over 8.5", Probability: 0.86, ProbabilityPct: 86, ThresholdPct: 80, ThresholdSource: "GLOBAL_DEFAULT", ModelID: "m1", ModelVersion: "v1", ForecastID: "fc-1"},
+		}
+		settled, _ := ResolveHighProbabilitySettlements(entries, nil, ctx)
+		return RecommendedDayInput{
+			Date: "2026-12-17", Timezone: "UTC", PolicyVersion: 1, TotalFixtures: 1,
+			Fixtures: []RecommendedFixtureInput{{
+				Competition: Competition{ID: "c1", Name: "Premier League"},
+				Fixture: Fixture{
+					ID: "fix-1", KickoffAt: kickoff, Status: status,
+					Home: Team{ID: "h1", Name: "Arsenal"}, Away: Team{ID: "a1", Name: "Chelsea"},
+					HomeScore: hs, AwayScore: as, ResultScoreBasis: basis,
+				},
+				QualifyingCount: len(settled), PolicyVersion: 1, Markets: settled, Disputed: disputed,
+			}},
+			SelectedSnapshots: snaps,
+		}
+	}
+
+	// Finished fixture (2-1): HOME_UNDER_3_5 -> WON, TOTAL_GOALS_2_5 UNDER -> LOST (independent on same fixture).
+	// OddsRelay snapshot is empty (post-match), so BuildRecommendedDay reconstructs from immutable snapshots.
+	snaps := []RecommendationDecisionSnapshot{
+		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TEAM_GOALS", MarketID: "TEAM_GOALS", SelectionKey: "HOME_UNDER_3_5", RawProbability: 0.90, ThresholdPct: 80, DecimalOdds: &odds185, OddsObservedAt: &oddsTime, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
+		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TOTAL_GOALS", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER", RawProbability: 0.88, ThresholdPct: 80, DecimalOdds: &odds210, OddsObservedAt: &oddsTime, DecisionStatus: decisionStatusSelected, RankingPosition: &rank2, DecisionAt: oddsTime},
+		{StrategyID: strategyFeaturePickID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TEAM_GOALS", MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_4_5", RawProbability: 0.89, ThresholdPct: 80, DecimalOdds: &odds185, OddsObservedAt: &oddsTime, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
+	}
+
+	resp := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h2, &a1, false, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	if len(resp.Fixtures) != 1 || len(resp.Fixtures[0].Selections) != 2 {
+		t.Fatalf("expected 1 fixture with 2 snapshot-reconstructed selections, got %+v", resp.Fixtures)
+	}
+	s0, s1 := resp.Fixtures[0].Selections[0], resp.Fixtures[0].Selections[1]
+	if s0.Outcome == nil || *s0.Outcome != HighProbOutcomeWon {
+		t.Fatalf("expected HOME_UNDER_3_5 on 2-1 to be WON, got %v", s0.Outcome)
+	}
+	if s1.Outcome == nil || *s1.Outcome != HighProbOutcomeLost {
+		t.Fatalf("expected TOTAL_GOALS_2_5 UNDER on 2-1 to be LOST, got %v", s1.Outcome)
+	}
+	if len(resp.FeaturePicks) != 1 || resp.FeaturePicks[0].Selection.Outcome == nil || *resp.FeaturePicks[0].Selection.Outcome != HighProbOutcomeWon {
+		t.Fatalf("expected ONE_PICK_PER_FEATURE AWAY_UNDER_4_5 on 2-1 to be WON, got %+v", resp.FeaturePicks)
+	}
+
+	// Cross-feature parity for 4-5 (HOME_UNDER_3_5 LOST, AWAY_UNDER_4_5 LOST), 0-0 (DRAW_NO_BET VOID), unsupported (PENDING), disputed/postponed (nil).
+	highScoreSnaps := []RecommendationDecisionSnapshot{
+		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TEAM_GOALS", MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_4_5", RawProbability: 0.89, ThresholdPct: 80, DecimalOdds: &odds185, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
+		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "CORNERS", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5", RawProbability: 0.86, ThresholdPct: 80, DecimalOdds: &odds210, DecisionStatus: decisionStatusSelected, RankingPosition: &rank2, DecisionAt: oddsTime},
+	}
+	respHigh := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h4, &a5, false, highScoreSnaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	if *respHigh.Fixtures[0].Selections[0].Outcome != HighProbOutcomeLost {
+		t.Fatalf("expected AWAY_UNDER_4_5 on 4-5 to be LOST, got %v", *respHigh.Fixtures[0].Selections[0].Outcome)
+	}
+	if *respHigh.Fixtures[0].Selections[1].Outcome != HighProbOutcomePending {
+		t.Fatalf("expected unsupported CORNERS_TOTAL to be PENDING, got %v", *respHigh.Fixtures[0].Selections[1].Outcome)
+	}
+
+	voidSnaps := []RecommendationDecisionSnapshot{
+		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "MATCH_RESULT", MarketID: "DRAW_NO_BET", SelectionKey: "HOME", RawProbability: 0.87, ThresholdPct: 80, DecimalOdds: &odds185, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
+	}
+	respVoid := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h0, &a0, false, voidSnaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	if *respVoid.Fixtures[0].Selections[0].Outcome != HighProbOutcomeVoid {
+		t.Fatalf("expected DRAW_NO_BET on 0-0 to be VOID, got %v", *respVoid.Fixtures[0].Selections[0].Outcome)
+	}
+
+	respDisputed := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h2, &a1, true, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	if respDisputed.Fixtures[0].Selections[0].Outcome != nil {
+		t.Fatalf("expected nil outcome when fixture result is disputed, got %v", *respDisputed.Fixtures[0].Selections[0].Outcome)
+	}
+
+	respPostponed := BuildRecommendedDay(makeInput("POSTPONED", "UNKNOWN", nil, nil, false, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	if respPostponed.Fixtures[0].Selections[0].Outcome != nil {
+		t.Fatalf("expected nil outcome when fixture is postponed, got %v", *respPostponed.Fixtures[0].Selections[0].Outcome)
+	}
+}

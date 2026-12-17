@@ -167,13 +167,23 @@ func BuildRecommendedDay(
 		ProbabilityOnlyFixtures: []ProbabilityOnlyFixture{},
 	}
 
+	standardSnaps, featureSnaps := indexSelectedSnapshots(input.SelectedSnapshots)
+	inputByFixture := make(map[string]RecommendedFixtureInput, len(input.Fixtures))
+
 	var featurePool []featurePoolCandidate
 	for _, item := range input.Fixtures {
+		inputByFixture[item.Fixture.ID] = item
 		resp.Summary.QualifyingMarketsEvaluated += item.QualifyingCount
 		card, eligibleCands, probOnly := evaluateRecommendedFixture(
 			item, oddsAvailable, providerStatus, eventIndex, now, maxStaleness, &resp.Summary,
 		)
 		if probOnly != nil {
+			if snapCard := buildCardFromSnapshots(item, standardSnaps[item.Fixture.ID]); snapCard != nil {
+				resp.Summary.RecommendedFixtures++
+				resp.Summary.TotalRecommendations += len(snapCard.Selections)
+				resp.Fixtures = append(resp.Fixtures, *snapCard)
+				continue
+			}
 			resp.ProbabilityOnlyFixtures = append(resp.ProbabilityOnlyFixtures, *probOnly)
 			continue
 		}
@@ -183,7 +193,11 @@ func BuildRecommendedDay(
 		featurePool = appendFixtureToFeaturePool(featurePool, item, card.OddsMatchedCount, eligibleCands)
 	}
 
-	resp.FeaturePicks = selectOnePickPerFeature(featurePool)
+	resp.FeaturePicks = appendSnapshotFeaturePicks(
+		selectOnePickPerFeature(featurePool),
+		featureSnaps,
+		inputByFixture,
+	)
 
 	sort.Slice(resp.Fixtures, func(i, j int) bool {
 		pi := highestSelectionProbability(resp.Fixtures[i].Selections)
@@ -1009,6 +1023,212 @@ func selectOnePickPerFeature(pool []featurePoolCandidate) []RecommendedFeaturePi
 		return picks[i].FeatureKey < picks[j].FeatureKey
 	})
 	return picks
+}
+
+func indexSelectedSnapshots(
+	snapshots []RecommendationDecisionSnapshot,
+) (map[string][]RecommendationDecisionSnapshot, map[string]RecommendationDecisionSnapshot) {
+	standard := make(map[string][]RecommendationDecisionSnapshot)
+	feature := make(map[string]RecommendationDecisionSnapshot)
+	for _, snap := range snapshots {
+		if snap.DecisionStatus != decisionStatusSelected {
+			continue
+		}
+		switch snap.StrategyID {
+		case strategyStandardID:
+			standard[snap.FixtureID] = append(standard[snap.FixtureID], snap)
+		case strategyFeaturePickID:
+			prev, exists := feature[snap.FeatureKey]
+			if !exists || snap.RawProbability > prev.RawProbability {
+				feature[snap.FeatureKey] = snap
+			}
+		}
+	}
+	return standard, feature
+}
+
+func buildCardFromSnapshots(
+	item RecommendedFixtureInput,
+	snaps []RecommendationDecisionSnapshot,
+) *RecommendedFixtureCard {
+	if len(snaps) == 0 {
+		return nil
+	}
+	ordered := make([]RecommendationDecisionSnapshot, len(snaps))
+	copy(ordered, snaps)
+	sort.Slice(ordered, func(i, j int) bool {
+		ri, rj := snapshotRank(ordered[i]), snapshotRank(ordered[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return ordered[i].RawProbability > ordered[j].RawProbability
+	})
+	if len(ordered) > 2 {
+		ordered = ordered[:2]
+	}
+
+	selections := make([]RecommendedSelection, 0, len(ordered))
+	for i, snap := range ordered {
+		selections = append(selections, selectionFromSnapshot(item, snap, i+1))
+	}
+	return &RecommendedFixtureCard{
+		Competition:            item.Competition,
+		Fixture:                item.Fixture,
+		QualifyingMarketsCount: item.QualifyingCount,
+		OddsMatchedCount:       len(selections),
+		Selections:             selections,
+	}
+}
+
+func appendSnapshotFeaturePicks(
+	picks []RecommendedFeaturePick,
+	featureSnaps map[string]RecommendationDecisionSnapshot,
+	inputByFixture map[string]RecommendedFixtureInput,
+) []RecommendedFeaturePick {
+	if len(featureSnaps) == 0 {
+		return picks
+	}
+	present := make(map[string]bool, len(picks))
+	for _, p := range picks {
+		present[p.FeatureKey] = true
+	}
+	for fKey, snap := range featureSnaps {
+		if present[fKey] {
+			continue
+		}
+		item, ok := inputByFixture[snap.FixtureID]
+		if !ok {
+			continue
+		}
+		sel := selectionFromSnapshot(item, snap, 1)
+		_, fLabel := recommendedFeatureGroup(sel.MarketID, sel.Category)
+		picks = append(picks, RecommendedFeaturePick{
+			FeatureKey:            fKey,
+			FeatureLabel:          fLabel,
+			SelectionNote:         "Recorded pre-kickoff recommendation snapshot.",
+			Competition:           item.Competition,
+			Fixture:               item.Fixture,
+			FeatureCandidateCount: 1,
+			Selection:             sel,
+		})
+	}
+	sort.Slice(picks, func(i, j int) bool {
+		oi, oj := featureSortOrder(picks[i].FeatureKey), featureSortOrder(picks[j].FeatureKey)
+		if oi != oj {
+			return oi < oj
+		}
+		return picks[i].FeatureKey < picks[j].FeatureKey
+	})
+	return picks
+}
+
+func selectionFromSnapshot(
+	item RecommendedFixtureInput,
+	snap RecommendationDecisionSnapshot,
+	defaultRank int,
+) RecommendedSelection {
+	entry := resolveSnapshotMarketEntry(item, snap)
+	odds := 0.0
+	if snap.DecimalOdds != nil && *snap.DecimalOdds > 0 {
+		odds = *snap.DecimalOdds
+	}
+	impliedPct := 0.0
+	evPct := 0.0
+	if odds > 1.0 {
+		impliedPct = math.Round((100.0/odds)*100.0) / 100.0
+		evPct = math.Round(((entry.Probability*odds)-1.0)*10000.0) / 100.0
+	}
+	oddsUpdatedAt := snap.DecisionAt.UTC()
+	if snap.OddsObservedAt != nil {
+		oddsUpdatedAt = snap.OddsObservedAt.UTC()
+	}
+	rank := defaultRank
+	if snap.RankingPosition != nil && *snap.RankingPosition > 0 {
+		rank = *snap.RankingPosition
+	}
+	return RecommendedSelection{
+		MarketID:              entry.MarketID,
+		MarketName:            entry.MarketName,
+		Category:              entry.Category,
+		SelectionKey:          entry.SelectionKey,
+		SelectionLabel:        entry.SelectionLabel,
+		Probability:           entry.Probability,
+		ProbabilityPct:        entry.ProbabilityPct,
+		ThresholdPct:          entry.ThresholdPct,
+		ThresholdSource:       entry.ThresholdSource,
+		ModelID:               entry.ModelID,
+		ModelVersion:          entry.ModelVersion,
+		ForecastID:            entry.ForecastID,
+		ModelAgreementCount:   1,
+		DecimalOdds:           odds,
+		Bookmaker:             oddsrelay.DefaultBookTitle,
+		BookmakerKey:          oddsrelay.DefaultBookmaker,
+		OddsUpdatedAt:         oddsUpdatedAt,
+		ImpliedProbabilityPct: impliedPct,
+		EstimatedEVPct:        evPct,
+		RankPosition:          rank,
+		EligibleMarketCount:   max(item.QualifyingCount, 1),
+		OddsMatchedCount:      1,
+		Reasons:               []string{"Recorded pre-kickoff recommendation snapshot."},
+		Outcome:               entry.Outcome,
+	}
+}
+
+func resolveSnapshotMarketEntry(
+	item RecommendedFixtureInput,
+	snap RecommendationDecisionSnapshot,
+) QualifyingMarketEntry {
+	for _, m := range item.Markets {
+		if m.ForecastID == snap.ForecastID &&
+			m.ModelID == snap.ModelID &&
+			m.ModelVersion == snap.ModelVersion &&
+			strings.EqualFold(m.MarketID, snap.MarketID) &&
+			strings.EqualFold(m.SelectionKey, snap.SelectionKey) {
+			return m
+		}
+	}
+	for _, m := range item.Markets {
+		if strings.EqualFold(m.MarketID, snap.MarketID) &&
+			strings.EqualFold(m.SelectionKey, snap.SelectionKey) {
+			return m
+		}
+	}
+	synthetic := QualifyingMarketEntry{
+		MarketID:        snap.MarketID,
+		MarketName:      snap.MarketID,
+		Category:        snap.FeatureKey,
+		SelectionKey:    snap.SelectionKey,
+		SelectionLabel:  snap.SelectionKey,
+		Probability:     snap.RawProbability,
+		ProbabilityPct:  math.Round(snap.RawProbability*10000.0) / 100.0,
+		ThresholdPct:    snap.ThresholdPct,
+		ThresholdSource: "GLOBAL_DEFAULT",
+		ModelID:         snap.ModelID,
+		ModelVersion:    snap.ModelVersion,
+		ForecastID:      snap.ForecastID,
+		PredictedAt:     snap.DecisionAt.UTC(),
+	}
+	resolved, _ := ResolveHighProbabilitySettlements(
+		[]QualifyingMarketEntry{synthetic},
+		item.PersistedSettlements,
+		fixtureSettlementContext{
+			Status:           item.Fixture.Status,
+			HomeScore:        item.Fixture.HomeScore,
+			AwayScore:        item.Fixture.AwayScore,
+			ResultScoreBasis: item.Fixture.ResultScoreBasis,
+			Disputed:         item.Disputed,
+			HomeTeamName:     item.Fixture.Home.Name,
+			AwayTeamName:     item.Fixture.Away.Name,
+		},
+	)
+	return resolved[0]
+}
+
+func snapshotRank(s RecommendationDecisionSnapshot) int {
+	if s.RankingPosition != nil && *s.RankingPosition > 0 {
+		return *s.RankingPosition
+	}
+	return 999
 }
 
 func sortFeaturePoolCandidates(items []featurePoolCandidate) {

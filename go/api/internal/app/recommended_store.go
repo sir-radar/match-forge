@@ -19,6 +19,8 @@ type RecommendedFixtureInput struct {
 	GlobalDefaultThresholdPct float64
 	PolicyVersion             int64
 	Markets                   []QualifyingMarketEntry
+	Disputed                  bool
+	PersistedSettlements      map[persistedSettlementKey]string
 }
 
 // RecommendedDayInput is the store-assembled day payload consumed by the Recommended selection engine.
@@ -31,6 +33,7 @@ type RecommendedDayInput struct {
 	PolicyVersion             int64
 	TotalFixtures             int
 	Fixtures                  []RecommendedFixtureInput
+	SelectedSnapshots         []RecommendationDecisionSnapshot
 }
 
 type recommendedFixtureRow struct {
@@ -133,10 +136,12 @@ func (store *PostgresProductStore) RecommendedDayData(
 		persistedErr       error
 		aliasesByTeam      map[string][]string
 		aliasesErr         error
+		selectedSnapshots  []RecommendationDecisionSnapshot
+		snapshotsErr       error
 	)
 
 	var wgB sync.WaitGroup
-	wgB.Add(4)
+	wgB.Add(5)
 	go func() {
 		defer wgB.Done()
 		forecastsByFixture, forecastsErr = store.loadEligibleFixtureForecasts(phaseBCtx, store.pool, fixtureIDs)
@@ -165,6 +170,13 @@ func (store *PostgresProductStore) RecommendedDayData(
 			cancelPhaseB()
 		}
 	}()
+	go func() {
+		defer wgB.Done()
+		selectedSnapshots, snapshotsErr = store.loadSelectedDecisionSnapshots(phaseBCtx, fixtureIDs)
+		if snapshotsErr != nil {
+			cancelPhaseB()
+		}
+	}()
 	wgB.Wait()
 
 	if forecastsErr != nil {
@@ -178,6 +190,9 @@ func (store *PostgresProductStore) RecommendedDayData(
 	}
 	if aliasesErr != nil {
 		return RecommendedDayInput{}, aliasesErr
+	}
+	if snapshotsErr != nil {
+		return RecommendedDayInput{}, snapshotsErr
 	}
 
 	for _, row := range rows {
@@ -195,22 +210,10 @@ func (store *PostgresProductStore) RecommendedDayData(
 		if distinctCount == 0 || len(entries) == 0 {
 			continue
 		}
-		if persisted := persistedByFixture[fix.ID]; len(persisted) > 0 {
-			var used bool
-			entries, _, used = applyPersistedHighProbabilitySettlements(entries, persisted)
-			if !used {
-				entries, _ = SettleHighProbabilityMarkets(entries, fixtureSettlementContext{
-					Status:           fix.Status,
-					HomeScore:        fix.HomeScore,
-					AwayScore:        fix.AwayScore,
-					ResultScoreBasis: fix.ResultScoreBasis,
-					Disputed:         disputedByID[fix.ID],
-					HomeTeamName:     fix.Home.Name,
-					AwayTeamName:     fix.Away.Name,
-				})
-			}
-		} else {
-			entries, _ = SettleHighProbabilityMarkets(entries, fixtureSettlementContext{
+		entries, _ = ResolveHighProbabilitySettlements(
+			entries,
+			persistedByFixture[fix.ID],
+			fixtureSettlementContext{
 				Status:           fix.Status,
 				HomeScore:        fix.HomeScore,
 				AwayScore:        fix.AwayScore,
@@ -218,8 +221,8 @@ func (store *PostgresProductStore) RecommendedDayData(
 				Disputed:         disputedByID[fix.ID],
 				HomeTeamName:     fix.Home.Name,
 				AwayTeamName:     fix.Away.Name,
-			})
-		}
+			},
+		)
 
 		homeAliases := append([]string{fix.Home.Name}, aliasesByTeam[fix.Home.ID]...)
 		awayAliases := append([]string{fix.Away.Name}, aliasesByTeam[fix.Away.ID]...)
@@ -232,8 +235,11 @@ func (store *PostgresProductStore) RecommendedDayData(
 			GlobalDefaultThresholdPct: policy.GlobalDefaultPct,
 			PolicyVersion:             policy.PolicyVersion,
 			Markets:                   entries,
+			Disputed:                  disputedByID[fix.ID],
+			PersistedSettlements:      persistedByFixture[fix.ID],
 		})
 	}
+	out.SelectedSnapshots = selectedSnapshots
 
 	return out, nil
 }
