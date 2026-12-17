@@ -207,6 +207,15 @@ UNRELEASED_SQL_CORRECTIONS: dict[int, tuple[str, str]] = {
         "6aaff7bc998bab1afa23db8be5f2c7fd344b156d",
         "6ecffc329f5b429a94eaa1286940c8203c9ed412",
     ),
+    # PR #1504 (417c65b7) could not deploy because football.odds_provider_request_usage
+    # and the four recommendation_odds_quotes columns already exist in the operating
+    # database (created out-of-band as the bootstrap role) while the operating Goose
+    # ledger head is 20261217114849. Adding IF NOT EXISTS lets Goose apply and record
+    # 20261217131504 cleanly once ownership is repaired, leaving the schema unchanged.
+    20261217131504: (
+        "ce4f6a16a527f56630e1242a2d5f00958a996a9f",
+        "055c09c80f652e66f519514246888c2cd48bcbe3",
+    ),
 }
 
 
