@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "remediate-identity-and-standings",
+      "handler": "remediate-identity-standings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Seed curated contextual aliases, redirect Trinidad TT Premier League to Pro League, map Shabab Al Ghar, repair Bolivia playoff round_name and East Bengal ISL conflation, apply eligible governed merges, and re-sync affected standings.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}
