@@ -73,12 +73,14 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 	dayInput.Date = rawDate
 	dayInput.Timezone = location.String()
 
+	decisionAt := time.Now().UTC()
 	payload := BuildRecommendedDay(
 		dayInput,
 		snapshot,
 		providerErr,
-		time.Now().UTC(),
+		decisionAt,
 		application.config.OddsRelayMaxStaleness,
 	)
+	application.enqueueDecisionSnapshots(BuildRecommendedDecisionSnapshots(dayInput, payload, decisionAt))
 	application.respondProduct(response, payload, nil)
 }

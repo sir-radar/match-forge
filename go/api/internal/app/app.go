@@ -38,6 +38,8 @@ type App struct {
 	scoreRefreshDay    string
 	scoreRefreshTZ     string
 	externalDismissals externalDismissalStore
+	snapshotWriterMu   sync.Mutex
+	snapshotWriter     *DecisionSnapshotWriter
 }
 
 // New constructs the operational API without starting network listeners.
@@ -370,6 +372,7 @@ func (application *App) closeShutdown() {
 
 func (application *App) closeResources() {
 	application.closeShutdown()
+	application.flushSnapshotWriter()
 	if application.storagePool != nil {
 		application.storagePool.Close()
 	}
