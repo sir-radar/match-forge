@@ -92,16 +92,12 @@ def test_validate_standing_table_rejects_partial_and_inconsistent_tables() -> No
     assert validate_standing_table("", "", [_row(t1, 1), _row(t1, 2)], season_label="2026") is None
     # Inconsistent W+D+L != played rejected
     assert (
-        validate_standing_table(
-            "", "", [_row(t1, 1, played=11), _row(t2, 2)], season_label="2026"
-        )
+        validate_standing_table("", "", [_row(t1, 1, played=11), _row(t2, 2)], season_label="2026")
         is None
     )
     # Inconsistent goal difference rejected
     assert (
-        validate_standing_table(
-            "", "", [_row(t1, 1, gd=99), _row(t2, 2)], season_label="2026"
-        )
+        validate_standing_table("", "", [_row(t1, 1, gd=99), _row(t2, 2)], season_label="2026")
         is None
     )
     # Boolean masquerading as int rejected
@@ -560,7 +556,11 @@ def test_reconstruct_historical_standings_snapshot_gate_in_db() -> None:
             )
         assert (
             reconstruct_historical_standings_snapshot(
-                conn, comp_id, season_id, "2026", cutoff + timedelta(days=1),
+                conn,
+                comp_id,
+                season_id,
+                "2026",
+                cutoff + timedelta(days=1),
                 allow_standard_points_rules=True,
             )
             is None
@@ -733,9 +733,7 @@ def test_backfill_reads_manifest_path_and_resolves_fdo_teams_in_db(tmp_path: Pat
         assert latest_rows == [(team_a, 1, "football_data_org"), (team_b, 2, "football_data_org")]
 
         # Derived calculation must never overwrite real provider standings.
-        assert (
-            calculate_standings(conn, comp_id, season_id, acquired_at + timedelta(days=1)) == 0
-        )
+        assert calculate_standings(conn, comp_id, season_id, acquired_at + timedelta(days=1)) == 0
         still_fdo = conn.execute(
             "SELECT DISTINCT source_provider_code "
             "FROM football.product_standings WHERE competition_id = %s",
@@ -1008,9 +1006,7 @@ def test_soccerway_standings_integrity_resilience_and_coverage() -> None:
                         r2 = SoccerwayStandingRow(
                             2, "t2", names_by_team[tb], 5, 2, 1, 2, 5, 6, -1, 7
                         )
-                        return [
-                            SoccerwayStandingTable("Main", "", (r1, r2), fetched_at=now)
-                        ]
+                        return [SoccerwayStandingTable("Main", "", (r1, r2), fetched_at=now)]
                 return []
 
         client = cast(Any, ResilienceStubClient())
@@ -1280,3 +1276,304 @@ def test_multi_stage_and_league_phase_groups_persist_without_upsert_conflict() -
         assert ps_rows == (2,)
         rep = standings_coverage_report(conn)
         assert rep["with_observed_snapshot"] == 1
+        assert "team_coverage" in rep
+        assert "unresolved_team_identity_with_snapshot" in rep["fixture_coverage"]
+
+
+def test_alias_aware_standings_resolution_scopes_and_categories() -> None:
+    from datetime import timedelta
+
+    from football.identity.names import team_category
+    from football.identity.resolver import IdentityResolver
+    from football.product.fixture_attribution import fixture_attribution
+    from football.product.standings_snapshots import (
+        CompetitionTeamIndex,
+        load_competition_team_index,
+    )
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        now = datetime.now(UTC)
+        sw_id = admit_provider(conn, "soccerway")
+        sw_snap = uuid4()
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (
+                   %s, %s, %s, 'rev-1', %s, 'raw/sw-alias.json', repeat('c', 64), 'validated'
+               )""",
+            (sw_snap, sw_id, f"sw-alias-{uuid4()}", now),
+        )
+        comp_a, comp_b = uuid4(), uuid4()
+        season_a = uuid4()
+        t_roma, t_east_bengal, t_east_bengal_ii, t_other_country, t_ambig_1, t_ambig_2 = (
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            uuid4(),
+            uuid4(),
+        )
+        for cid, name, country in (
+            (comp_a, "Indian Super League", "India"),
+            (comp_b, "Serie A", "Italy"),
+        ):
+            conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (cid,))
+            conn.execute(
+                """INSERT INTO football.product_competitions (
+                       competition_id, name, country, continent, division, competition_type,
+                       season_label, fixtures_available, results_available, standings_available,
+                       h2h_available, forecast_available, xg_available, team_stats_available,
+                       availability_status, source_roles, updated_at
+                   ) VALUES (
+                       %s, %s, %s, 'Asia', 1, 'LEAGUE', '2026',
+                       true, true, true, false, false, false, false,
+                       'NOT_ENOUGH_HISTORY', '{}'::jsonb, %s
+                   )""",
+                (cid, name, country, now),
+            )
+        conn.execute(
+            "INSERT INTO football.seasons (id, competition_id) VALUES (%s, %s)",
+            (season_a, comp_a),
+        )
+        for tid, name, country in (
+            (t_east_bengal, "East Bengal", "India"),
+            (t_east_bengal_ii, "East Bengal II", "India"),
+            (t_roma, "AS Roma", "Italy"),
+            (t_other_country, "Deportivo La Coruña", "Spain"),
+            (t_ambig_1, "Alianza Lima", "India"),
+            (t_ambig_2, "Alianza Atletico", "India"),
+        ):
+            conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (tid,))
+            conn.execute(
+                """INSERT INTO football.product_teams (team_id, name, country, updated_at)
+                   VALUES (%s, %s, %s, %s)""",
+                (tid, name, country, now),
+            )
+        # Verified fixture in comp_a for East Bengal and East Bengal II + ambiguous pair
+        for idx, (home, away) in enumerate(
+            ((t_east_bengal, t_ambig_1), (t_east_bengal_ii, t_ambig_2))
+        ):
+            fid = uuid4()
+            conn.execute(
+                "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s, %s, %s)",
+                (fid, comp_a, season_a),
+            )
+            with fixture_attribution(conn, sw_snap):
+                conn.execute(
+                    """INSERT INTO football.product_fixtures (
+                           fixture_id, competition_id, home_team_id, away_team_id,
+                           kickoff_at, status, identity_status, forecast_availability, updated_at
+                       ) VALUES (
+                           %s, %s, %s, %s, %s, 'SCHEDULED', 'VERIFIED', 'NOT_ENOUGH_HISTORY', %s
+                       )""",
+                    (fid, comp_a, home, away, now + timedelta(days=idx + 1), now),
+                )
+
+        # Insert scoped canonical_team_aliases
+        conn.execute(
+            """INSERT INTO football.canonical_team_aliases (
+                   team_id, alias_name, normalized_name, alias_kind,
+                   provider_code, country, competition_id,
+                   confidence, provenance, recorded_by, active, valid_to
+               ) VALUES
+               (%s, 'Emami East Bengal', 'emami east bengal', 'SPONSOR_NAME',
+                'soccerway', 'India', %s, 'CONFIRMED', 'test', 'test', true, NULL),
+               (%s, 'East Bengal Reserves', 'east bengal reserves', 'ABBREVIATION',
+                NULL, 'India', %s, 'CONFIRMED', 'test', 'test', true, NULL),
+               (%s, 'Retired Bengal', 'retired bengal', 'HISTORICAL_NAME',
+                NULL, 'India', %s, 'CONFIRMED', 'test', 'test', true, %s),
+               (%s, 'Inactive Bengal', 'inactive bengal', 'HISTORICAL_NAME',
+                NULL, 'India', %s, 'CONFIRMED', 'test', 'test', false, NULL),
+               (%s, 'Alianza', 'alianza', 'ABBREVIATION',
+                NULL, 'India', %s, 'CONFIRMED', 'test', 'test', true, NULL),
+               (%s, 'Alianza', 'alianza', 'ABBREVIATION',
+                NULL, 'India', %s, 'CONFIRMED', 'test', 'test', true, NULL),
+               (%s, 'Roma', 'roma', 'ABBREVIATION',
+                NULL, 'Italy', NULL, 'CONFIRMED', 'test', 'test', true, NULL),
+               (%s, 'Deportivo La Coruna', 'deportivo la coruna', 'TRANSLITERATION',
+                NULL, 'Spain', NULL, 'CONFIRMED', 'test', 'test', true, NULL)
+            """,
+            (
+                t_east_bengal,
+                comp_a,
+                t_east_bengal_ii,
+                comp_a,
+                t_east_bengal,
+                comp_a,
+                (now - timedelta(days=5)).date(),
+                t_east_bengal,
+                comp_a,
+                t_ambig_1,
+                comp_a,
+                t_ambig_2,
+                comp_a,
+                t_roma,
+                t_other_country,
+            ),
+        )
+        conn.commit()
+
+        resolver = IdentityResolver(conn)
+        # Competition + provider scoping
+        aliases_sw = resolver.canonical_team_aliases(
+            (t_east_bengal,), country="India", competition_id=comp_a, provider_code="soccerway"
+        )
+        assert "emami east bengal" in aliases_sw[t_east_bengal]
+        assert "retired bengal" not in aliases_sw[t_east_bengal]
+        assert "inactive bengal" not in aliases_sw[t_east_bengal]
+
+        # Wrong provider and wrong competition must not see provider/competition-scoped alias
+        aliases_other_prov = resolver.canonical_team_aliases(
+            (t_east_bengal,), country="India", competition_id=comp_a, provider_code="api_football"
+        )
+        assert "emami east bengal" not in aliases_other_prov[t_east_bengal]
+        aliases_wrong_comp = resolver.canonical_team_aliases(
+            (t_east_bengal,), country="India", competition_id=comp_b, provider_code="soccerway"
+        )
+        assert "emami east bengal" not in aliases_wrong_comp[t_east_bengal]
+
+        # Country-scoped aliases respect country
+        roma_it = resolver.canonical_team_aliases((t_roma,), country="Italy")
+        roma_es = resolver.canonical_team_aliases((t_roma,), country="Spain")
+        assert "roma" in roma_it[t_roma]
+        assert "roma" not in roma_es[t_roma]
+
+        # CompetitionTeamIndex resolves verified alias, rejects ambiguous alias & cross-category
+        idx = load_competition_team_index(conn, comp_a, provider_code="soccerway")
+        assert idx.resolve(None, ("Emami East Bengal",)) == t_east_bengal
+        assert idx.resolve(None, ("Alianza",)) is None  # ambiguous across t_ambig_1 and t_ambig_2
+
+        # Senior vs reserve/women category guard
+        cat_idx = CompetitionTeamIndex(
+            participant_ids=frozenset({t_east_bengal, t_east_bengal_ii}),
+            active_ids=frozenset({t_east_bengal, t_east_bengal_ii}),
+            active_by_name={"east bengal": {t_east_bengal}, "east bengal ii": {t_east_bengal_ii}},
+            all_by_name={"east bengal": {t_east_bengal}, "east bengal ii": {t_east_bengal_ii}},
+            active_by_stripped={
+                "east bengal": {t_east_bengal},
+                "east bengal ii": {t_east_bengal_ii},
+            },
+            all_by_stripped={
+                "east bengal": {t_east_bengal},
+                "east bengal ii": {t_east_bengal_ii},
+            },
+            team_categories={
+                t_east_bengal: team_category("East Bengal"),
+                t_east_bengal_ii: team_category("East Bengal II"),
+            },
+        )
+        assert cat_idx.resolve(None, ("East Bengal",)) == t_east_bengal
+        assert cat_idx.resolve(None, ("East Bengal II",)) == t_east_bengal_ii
+        assert cat_idx.resolve(None, ("East Bengal W",)) is None
+
+
+def test_partial_group_failure_surfaces_error_while_retaining_valid_group() -> None:
+    from football.product.soccerway_standings import sync_soccerway_standings
+    from football.providers.soccerway import SoccerwayStandingRow, SoccerwayStandingTable
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        now = datetime.now(UTC)
+        sw_id = admit_provider(conn, "soccerway")
+        sw_snap = uuid4()
+        conn.execute(
+            """INSERT INTO football.source_snapshots (
+                   id, provider_id, source_identity, source_revision,
+                   acquired_at, manifest_path, manifest_sha256, status
+               ) VALUES (
+                   %s, %s, %s, 'rev-1', %s, 'raw/sw-libya.json', repeat('b', 64), 'validated'
+               )""",
+            (sw_snap, sw_id, f"sw-libya-{uuid4()}", now),
+        )
+        comp_id, t1, t2, t3 = uuid4(), uuid4(), uuid4(), uuid4()
+        conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (comp_id,))
+        conn.execute(
+            """INSERT INTO football.product_competitions (
+                   competition_id, name, country, continent, division, competition_type,
+                   season_label, fixtures_available, results_available, standings_available,
+                   h2h_available, forecast_available, xg_available, team_stats_available,
+                   availability_status, source_roles, updated_at
+               ) VALUES (
+                   %s, 'Libya Test League', 'Libya', 'Africa', 1, 'LEAGUE', '2026',
+                   true, true, true, false, false, false, false,
+                   'NOT_ENOUGH_HISTORY', '{}'::jsonb, %s
+               )""",
+            (comp_id, now),
+        )
+        ext_comp_id = f"sw-libya-{uuid4()}"
+        conn.execute(
+            """INSERT INTO football.competition_provider_mappings (
+                   competition_id, provider_id, provider_competition_id,
+                   mapping_method, mapping_confidence,
+                   source_snapshot_id, first_seen_at, last_seen_at
+               ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+            (comp_id, sw_id, ext_comp_id, sw_snap, now, now),
+        )
+        conn.execute(
+            """INSERT INTO football.product_provider_refresh_state (
+                   provider_code, resource_name, last_attempt_at, next_attempt_at
+               ) VALUES ('soccerway', %s, %s, %s)""",
+            (f"competition-route:{ext_comp_id}:libya/premier-league", now, now),
+        )
+        pids = [f"p-{i}-{uuid4()}" for i in range(3)]
+        for tid, pid, name in (
+            (t1, pids[0], "Libya A"),
+            (t2, pids[1], "Libya B"),
+            (t3, pids[2], "Libya C"),
+        ):
+            conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (tid,))
+            conn.execute(
+                """INSERT INTO football.product_teams (team_id, name, country, updated_at)
+                   VALUES (%s, %s, 'Libya', %s)""",
+                (tid, name, now),
+            )
+            conn.execute(
+                """INSERT INTO football.team_provider_mappings (
+                       team_id, provider_id, provider_team_id,
+                       mapping_method, mapping_confidence,
+                       source_snapshot_id, first_seen_at, last_seen_at
+                   ) VALUES (%s, %s, %s, 'explicit_crosswalk', 1.0, %s, %s, %s)""",
+                (tid, sw_id, pid, sw_snap, now, now),
+            )
+        conn.commit()
+
+        class PartialGroupClient:
+            def standings(self, _route: str) -> list[SoccerwayStandingTable]:
+                g1_ok = SoccerwayStandingRow(1, pids[2], "Libya C", 5, 3, 1, 1, 8, 4, 4, 10)
+                g1_missing = SoccerwayStandingRow(
+                    2, "unmapped-ghar", "Shabab Al Ghar", 5, 1, 1, 3, 4, 8, -4, 4
+                )
+                g2_a = SoccerwayStandingRow(1, pids[0], "Libya A", 5, 4, 1, 0, 10, 2, 8, 13)
+                g2_b = SoccerwayStandingRow(2, pids[1], "Libya B", 5, 2, 1, 2, 6, 6, 0, 7)
+                return [
+                    SoccerwayStandingTable("Main", "Group 1", (g1_ok, g1_missing), fetched_at=now),
+                    SoccerwayStandingTable("Main", "Group 2", (g2_a, g2_b), fetched_at=now),
+                ]
+
+        summary = sync_soccerway_standings(
+            conn, cast(Any, PartialGroupClient()), competition=str(comp_id), limit=5, force=True
+        )
+        assert summary["tables_persisted"] == 1
+        assert summary["tables_skipped"] == 1
+        assert summary["unmapped_team"] == 1
+        state = conn.execute(
+            """SELECT last_error FROM football.product_provider_refresh_state
+               WHERE provider_code = 'soccerway' AND resource_name = %s""",
+            (f"standings-sync:{comp_id}",),
+        ).fetchone()
+        assert state is not None and state[0] is not None
+        assert state[0].startswith("UNMAPPED_TEAM:")
+
+        # Repeated sync is idempotent and does not duplicate Group 2 snapshot.
+        sync_soccerway_standings(
+            conn, cast(Any, PartialGroupClient()), competition=str(comp_id), limit=5, force=True
+        )
+        snap_count = conn.execute(
+            "SELECT COUNT(*) FROM football.product_standings_snapshots WHERE competition_id = %s",
+            (comp_id,),
+        ).fetchone()
+        assert snap_count == (1,)
