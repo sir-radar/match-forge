@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "remediate-identity-and-standings-v2",
+      "handler": "remediate-identity-standings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Execute identity, competition redirect, and standings remediation after fixing Shabab Al Ghar source_snapshot_id in PR #1495.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}
