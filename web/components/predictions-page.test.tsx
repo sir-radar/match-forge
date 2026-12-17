@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
+import { AppShell } from "@/components/app-shell";
 import { PredictionsPage } from "@/components/predictions-page";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/predictions" }));
 
 const source = {
   code: "tactical-quant",
@@ -998,6 +1001,33 @@ describe("PredictionsPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Removal failed");
     expect(screen.getByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeInTheDocument();
+  });
+
+  it("supports Back to top in AppShell while preserving filters and focusing main", async () => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+    vi.stubGlobal("scrollTo", vi.fn());
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
+
+    const { unmount } = render(
+      <AppShell>
+        <PredictionsPage initialDate="2026-09-28" />
+      </AppShell>,
+    );
+
+    expect(await screen.findByRole("cell", { name: /Arsenal vs Chelsea/ })).toBeInTheDocument();
+    const searchInput = screen.getByLabelText("Search predictions") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "Arsenal" } });
+    expect(searchInput.value).toBe("Arsenal");
+    expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 350 });
+    act(() => window.dispatchEvent(new Event("scroll")));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to top" }));
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(document.activeElement).toBe(document.querySelector("main"));
+    expect(searchInput.value).toBe("Arsenal");
+    unmount();
   });
 });
 

@@ -37,10 +37,83 @@ describe("AppShell back-to-top control", () => {
     expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
     landing.unmount();
 
-    navigation.pathname = "/performance";
-    render(<AppShell><p>Performance content</p></AppShell>);
+    for (const route of ["/performance", "/admin/data-sync"]) {
+      navigation.pathname = route;
+      const other = render(<AppShell><p>Other content</p></AppShell>);
+      act(() => window.dispatchEvent(new Event("scroll")));
+      expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+      other.unmount();
+    }
+  });
+
+  it("shows Back to top on External Predictions routes after 300px, scrolls to top, and cleans up a single listener", () => {
+    const routes = [
+      "/predictions",
+      "/predictions/btfstats",
+      "/predictions/eaglepredict",
+      "/predictions/predictz",
+      "/predictions/soccervital",
+      "/predictions/statarea",
+    ];
+
+    for (const route of routes) {
+      navigation.pathname = route;
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+      const addSpy = vi.spyOn(window, "addEventListener");
+      const removeSpy = vi.spyOn(window, "removeEventListener");
+
+      const { unmount } = render(
+        <AppShell>
+          <main id="main" tabIndex={-1}>Predictions content</main>
+        </AppShell>,
+      );
+
+      expect(addSpy.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 299 });
+      act(() => window.dispatchEvent(new Event("scroll")));
+      expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
+      act(() => window.dispatchEvent(new Event("scroll")));
+      fireEvent.click(screen.getByRole("button", { name: "Back to top" }));
+
+      expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+      expect(document.activeElement).toBe(document.querySelector("main"));
+
+      unmount();
+      expect(removeSpy.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(1);
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+
+  it("shows Back to top on Recommended Bets after 300px, scrolls to top, and cleans up a single listener", () => {
+    navigation.pathname = "/recommended";
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+
+    const { unmount } = render(<AppShell><p>Recommended content</p></AppShell>);
+
+    expect(addSpy.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 299 });
     act(() => window.dispatchEvent(new Event("scroll")));
     expect(screen.queryByRole("button", { name: "Back to top" })).not.toBeInTheDocument();
+
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
+    act(() => window.dispatchEvent(new Event("scroll")));
+    fireEvent.click(screen.getByRole("button", { name: "Back to top" }));
+
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(document.activeElement).toBe(document.querySelector("main"));
+
+    unmount();
+    expect(removeSpy.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(1);
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
   });
 
   it("removes its scroll listener on unmount", () => {
