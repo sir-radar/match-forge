@@ -888,6 +888,48 @@ describe("PredictionsPage", () => {
     expect(optionValues).toContain("ODD_EVEN_GOALS");
     expect(optionValues).toContain("GOALS_BTTS");
   });
+
+  it("loads settlement status when sync-runs includes HIGH_PROBABILITY_SETTLEMENT and SOCCERWAY_STANDINGS", async () => {
+    const makeRun = (run_id: string, sync_type: string) => ({
+      run_id,
+      sync_type,
+      status: "SUCCEEDED",
+      requested_at: "2026-12-17T06:00:00Z",
+      started_at: "2026-12-17T06:00:01Z",
+      finished_at: "2026-12-17T06:00:10Z",
+      requested_date: null,
+      error_message: null,
+      log_path: null,
+      parameters: {},
+      summary: {},
+    });
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/admin/api/sync-runs")) {
+        return Response.json({
+          runs: [
+            makeRun("00000000-0000-0000-0000-000000000201", "HIGH_PROBABILITY_SETTLEMENT"),
+            makeRun("00000000-0000-0000-0000-000000000202", "SOCCERWAY_STANDINGS"),
+          ],
+          coverage: null,
+          provider_configuration: { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" },
+        });
+      }
+      if (url.includes("/admin/api/external-settlement/preview")) {
+        return Response.json({ total: 4, eligible: 2, settled: 1, voided: 0, pending: 3, blocked: {} });
+      }
+      if (url.includes("external-prediction-sources")) return Response.json({ sources: [source] });
+      return Response.json(predictionPage([prediction], url));
+    });
+
+    render(<PredictionsPage initialDate="2026-12-17" />);
+    const disclosure = screen.getByText("Settle predictions").closest("details")!;
+    disclosure.open = true;
+    fireEvent(disclosure, new Event("toggle"));
+    const panel = within(await screen.findByRole("region", { name: "External prediction settlement" }));
+    expect(await panel.findByRole("button", { name: "Settle Predictions" })).toBeEnabled();
+    expect(screen.queryByText(/invalid sync_type/i)).toBeNull();
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

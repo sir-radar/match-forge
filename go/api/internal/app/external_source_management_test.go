@@ -290,3 +290,28 @@ func TestPredictZHTMLImportValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulePredictZImportSettlement(t *testing.T) {
+	runner := &syncRunnerStub{}
+	application := newAdminTestApp(runner)
+	request := localAdminTestRequest(http.MethodPost, "/v1/admin/external-sources/predictz/import-html", nil)
+
+	application.schedulePredictZImportSettlement(request, []byte(`{"prediction_date":"2026-12-17"}`))
+	if len(runner.started) != 1 {
+		t.Fatalf("expected 1 started sync, got %d", len(runner.started))
+	}
+	started := runner.started[0]
+	if started.Type != SyncExternalSettlement || started.ExternalSource != "predictz" || started.FromDate != "2026-12-17" || started.Date != "2026-12-17" {
+		t.Fatalf("unexpected sync request: %+v", started)
+	}
+
+	runner.started = nil
+	application.schedulePredictZImportSettlement(request, []byte(`{"status":"IMPORTED"}`))
+	application.schedulePredictZImportSettlement(request, []byte(`not-json`))
+	if len(runner.started) != 0 {
+		t.Fatalf("expected no sync for missing/invalid prediction_date, got %d", len(runner.started))
+	}
+
+	runner.startErr = errSyncAlreadyRunning
+	application.schedulePredictZImportSettlement(request, []byte(`{"prediction_date":"2026-12-17"}`))
+}

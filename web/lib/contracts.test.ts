@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseContext, parseFixtureGroups, parseLiveMatch, parsePerformance, parsePerformanceList, parsePredictions, parsePredictionPage, parseSyncRun } from "@/lib/contracts";
+import { parseContext, parseFixtureGroups, parseLiveMatch, parsePerformance, parsePerformanceList, parsePredictions, parsePredictionPage, parseSyncRun, type SyncType } from "@/lib/contracts";
+import { syncTypeLabel } from "@/lib/sync-labels";
 
 const competition = { id: "c", name: "League", country: "Country", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: false, xg: false, team_stats: false }, availability_status: "FIXTURES_ONLY", sources: {} };
 const fixture = { id: "f", kickoff_at: "2026-01-01T12:00:00Z", status: "SCHEDULED", home: { id: "h", name: "Home", crest_url: null }, away: { id: "a", name: "Away", crest_url: null }, home_score: null, away_score: null, venue: null, round: null, forecast_availability: "UNAVAILABLE", forecast: null };
@@ -125,10 +126,20 @@ describe("API contract boundary", () => {
     const enumText = /\n {4}SyncType: \{[^\n]*enum: \[([^\]]+)\]/.exec(spec)?.[1];
     const types = (enumText ?? "").split(",").map((type) => type.trim());
     expect(types).toContain("PROVIDER_INTEGRITY");
+
+    const goSync = readFileSync(join(__dirname, "../../go/api/internal/app/admin_sync.go"), "utf8");
+    const goTypes = Array.from(goSync.matchAll(/^\s*Sync[A-Za-z0-9_]+\s+SyncType\s*=\s*"([A-Z0-9_]+)"/gm), (m) => m[1]);
+    expect(goTypes.length).toBeGreaterThanOrEqual(32);
+
     const payload = {
       run_id: "any", status: "QUEUED", requested_at: "2026-12-05T10:00:00Z", started_at: null, finished_at: null,
       requested_date: null, parameters: {}, summary: {}, error_message: null, log_path: null,
     };
+    for (const sync_type of goTypes) {
+      expect(types).toContain(sync_type);
+      expect(parseSyncRun({ ...payload, sync_type }).sync_type).toBe(sync_type);
+      expect(syncTypeLabel(sync_type as SyncType).trim().length).toBeGreaterThan(0);
+    }
     for (const sync_type of types) expect(parseSyncRun({ ...payload, sync_type }).sync_type).toBe(sync_type);
   });
   it("checks Soccerway enrichment counts without invalidating the whole run", () => {
