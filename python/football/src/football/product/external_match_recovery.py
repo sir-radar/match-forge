@@ -372,18 +372,24 @@ def _rematch(
 ) -> None:
     """Let the matcher decide again, auto-associate unique recommendations, and record status."""
     _idle(connection)
-    try:
-        reconcile_pending_prediction(
-            connection, prediction_id, datetime.now(UTC), catalogue_cache=cache
-        )
-    except Error as error:
-        if pair_failures.fatal(connection, error):
-            raise
-        if connection.info.transaction_status == TransactionStatus.INERROR:
-            connection.rollback()
-        LOGGER.warning("Rematch failed for %s (%s)", prediction_id, error.sqlstate)
-        summary["failed"] += 1
-        outcome = _Outcome("WAITING", "REMATCH_FAILED", {"sqlstate": error.sqlstate})
+    for attempt in range(3):
+        try:
+            reconcile_pending_prediction(
+                connection, prediction_id, datetime.now(UTC), catalogue_cache=cache
+            )
+            break
+        except Error as error:
+            if pair_failures.fatal(connection, error):
+                raise
+            if connection.info.transaction_status == TransactionStatus.INERROR:
+                connection.rollback()
+            if error.sqlstate == "55P03" and attempt < 2:
+                time.sleep(0.1)
+                continue
+            LOGGER.warning("Rematch failed for %s (%s)", prediction_id, error.sqlstate)
+            summary["failed"] += 1
+            outcome = _Outcome("WAITING", "REMATCH_FAILED", {"sqlstate": error.sqlstate})
+            break
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         effective = cursor.execute(
             """SELECT e.effective_match_status,identity.conflicting,

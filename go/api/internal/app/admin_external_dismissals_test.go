@@ -61,8 +61,13 @@ func (stub *stubExternalDismissalStore) listDismissed(
 	_ context.Context,
 	day time.Time,
 	source string,
+	excludeSources []string,
 ) ([]dismissedExternalPrediction, error) {
 	dayText := day.Format("2006-01-02")
+	excluded := make(map[string]struct{}, len(excludeSources))
+	for _, code := range excludeSources {
+		excluded[code] = struct{}{}
+	}
 	items := make([]dismissedExternalPrediction, 0)
 	for predictionID, byDay := range stub.actions {
 		if byDay[dayText] != "DISMISS" {
@@ -70,6 +75,9 @@ func (stub *stubExternalDismissalStore) listDismissed(
 		}
 		item := stub.known[predictionID]
 		if source != "" && item.SourceCode != source {
+			continue
+		}
+		if _, skip := excluded[item.SourceCode]; skip {
 			continue
 		}
 		items = append(items, item)
@@ -152,6 +160,20 @@ func TestAdminExternalDismissalLifecycleAndValidation(t *testing.T) {
 	}
 	if len(listed.Items) != 1 || listed.Items[0].PredictionID != predID {
 		t.Fatalf("unexpected dismissed list: %+v", listed)
+	}
+
+	// 4b. exclude_sources filters out matching providers
+	req = localAdminTestRequest(http.MethodGet, "/v1/admin/external-predictions/dismissed?date=2026-12-17&exclude_sources=statarea,predictz", nil)
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list dismissed with exclude_sources failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode excluded list: %v", err)
+	}
+	if len(listed.Items) != 0 {
+		t.Fatalf("expected empty list when source excluded, got %+v", listed)
 	}
 
 	// 5. Restore -> already_applied=false; restore again -> already_applied=true

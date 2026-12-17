@@ -151,7 +151,14 @@ export function PredictionsPage({
     setDismissedError(null);
     try {
       const params = new URLSearchParams({ date: targetDay });
-      if (sourceFilter) params.set("source", sourceFilter);
+      if (sourceFilter) {
+        params.set("source", sourceFilter);
+      } else if (!lockedSource) {
+        params.set(
+          "exclude_sources",
+          DEDICATED_PREDICTION_SOURCES.map((item) => item.code).join(","),
+        );
+      }
       const response = await fetch(`/admin/api/external-predictions/dismissed?${params.toString()}`);
       if (!response.ok) {
         setDismissedError("Removed entries unavailable");
@@ -165,7 +172,7 @@ export function PredictionsPage({
     } finally {
       setDismissedLoading(false);
     }
-  }, []);
+  }, [lockedSource]);
 
   const refresh = useCallback(() => {
     refreshPredictions();
@@ -540,9 +547,15 @@ function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string)
       const dateLabel = data.prediction_date ?? "selected date";
       const count = data.parsed ?? 0;
       const comps = data.competitions?.length ?? 0;
+      const inserted = data.inserted ?? 0;
+      const existing = data.existing ?? 0;
+      const detail =
+        data.inserted !== undefined || data.existing !== undefined
+          ? ` (${inserted} new, ${existing} existing)`
+          : "";
       setStatus({
         kind: "ok",
-        text: `Imported ${count} predictions (${comps} leagues) for ${dateLabel}`,
+        text: `Imported ${count} predictions (${comps} leagues) for ${dateLabel}${detail}`,
       });
       if (data.prediction_date) onImported(data.prediction_date);
     } catch {
@@ -569,7 +582,7 @@ function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string)
         onClick={() => inputRef.current?.click()}
         className={`rounded-sm border border-mf-primary/60 bg-mf-primary/15 px-3 py-1 text-mf-11 font-semibold text-mf-primary transition-colors hover:bg-mf-primary/25 disabled:opacity-50 ${mono}`}
       >
-        {busy ? "Importing…" : "Import HTML"}
+        {busy ? "Importing HTML…" : "Import HTML"}
       </button>
       {status && (
         <span className={`text-mf-11 ${mono} ${status.kind === "error" ? "text-mf-error" : "text-mf-primary"}`}>

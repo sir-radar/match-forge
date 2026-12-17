@@ -4341,18 +4341,14 @@ def _run_external_html_import(args: argparse.Namespace) -> int:
     from collections import Counter
 
     import football.product.external_prediction_sources as external_sources
-    from football.product.external_prediction_providers import (
-        detect_predictz_page_date,
-        parse_predictz,
-    )
+    from football.product.external_prediction_providers import parse_predictz_html
     from football.product.external_predictions import retain_predictions
 
     try:
         html = args.import_html_file.read_text(encoding="utf-8", errors="replace")
-        prediction_date = detect_predictz_page_date(html)
         rejected: Counter[str] = Counter()
-        rows = parse_predictz(
-            html, prediction_date, "https://www.predictz.com/predictions/", rejected
+        prediction_date, rows = parse_predictz_html(
+            html, "https://www.predictz.com/predictions/", rejected
         )
         with psycopg.connect(args.database_url) as connection:
             pub = retain_predictions(

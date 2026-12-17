@@ -38,6 +38,24 @@ func stagePredictZHTML(html string) (path, failure string) {
 	return tmp.Name(), ""
 }
 
+func predictZImportCommand(ctx context.Context, repoRoot, stagedPath string) *exec.Cmd {
+	venvPython := filepath.Join(repoRoot, ".venv", "bin", "python")
+	if info, err := os.Stat(venvPython); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		return exec.CommandContext(
+			ctx,
+			venvPython,
+			"-m", "football.product.cli",
+			"external-predictions", "--source", "predictz", "--import-html-file", stagedPath,
+		)
+	}
+	return exec.CommandContext(
+		ctx,
+		filepath.Join(repoRoot, ".tools/bin/uv"),
+		"run", "--locked", "python", "-m", "football.product.cli",
+		"external-predictions", "--source", "predictz", "--import-html-file", stagedPath,
+	)
+}
+
 func (application *App) importPredictZHTML(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
 	request.Body = http.MaxBytesReader(response, request.Body, predictZHTMLMaxBytes)
@@ -64,12 +82,7 @@ func (application *App) importPredictZHTML(response http.ResponseWriter, request
 
 	ctx, cancel := context.WithTimeout(request.Context(), 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(
-		ctx,
-		filepath.Join(runner.repoRoot, ".tools/bin/uv"),
-		"run", "--locked", "python", "-m", "football.product.cli",
-		"external-predictions", "--source", "predictz", "--import-html-file", staged,
-	)
+	command := predictZImportCommand(ctx, runner.repoRoot, staged)
 	command.Dir = runner.repoRoot
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {

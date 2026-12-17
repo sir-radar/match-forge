@@ -122,4 +122,60 @@ describe("admin api bridge route", () => {
     const applyHeaders = fetchMock.mock.calls[1][1]?.headers as Record<string, string>;
     expect(applyHeaders.Authorization).toBe("Bearer secret");
   });
+
+  it("admits external prediction day dismissal and restore routes", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const dismissed = await GET(
+      makeRequest("external-predictions/dismissed?date=2026-12-17", {
+        method: "GET",
+        headers: { origin: "http://127.0.0.1:3000" },
+      }),
+      params(["external-predictions", "dismissed"]),
+    );
+    expect(dismissed.status).toBe(200);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:8080/v1/admin/external-predictions/dismissed?date=2026-12-17");
+
+    const predId = "d9729086-b2cd-59fb-86a1-ac263c5e3672";
+    const dismissRes = await POST(
+      makeRequest(`external-predictions/${predId}/dismiss`, {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+        body: JSON.stringify({ date: "2026-12-17" }),
+      }),
+      params(["external-predictions", predId, "dismiss"]),
+    );
+    expect(dismissRes.status).toBe(200);
+    expect(fetchMock.mock.calls[1][0]).toBe(`http://127.0.0.1:8080/v1/admin/external-predictions/${predId}/dismiss`);
+
+    const restoreRes = await POST(
+      makeRequest(`external-predictions/${predId}/restore`, {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+        body: JSON.stringify({ date: "2026-12-17" }),
+      }),
+      params(["external-predictions", predId, "restore"]),
+    );
+    expect(restoreRes.status).toBe(200);
+    expect(fetchMock.mock.calls[2][0]).toBe(`http://127.0.0.1:8080/v1/admin/external-predictions/${predId}/restore`);
+  });
+
+  it("returns an import-specific timeout message for PredictZ HTML import", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => {
+      throw new DOMException("timed out", "TimeoutError");
+    }));
+
+    const res = await POST(
+      makeRequest("external-sources/predictz/import-html", {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+        body: JSON.stringify({ html: "<html></html>" }),
+      }),
+      params(["external-sources", "predictz", "import-html"]),
+    );
+    expect(res.status).toBe(504);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toContain("PredictZ HTML import timed out");
+  });
 });
