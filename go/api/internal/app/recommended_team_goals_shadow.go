@@ -354,11 +354,11 @@ func evaluateShadowStrategies(
 	hasU45 bool,
 ) map[string]string {
 	decisions := map[string]string{
-		"A_EXISTING_U45":               "ABSTAIN",
-		"B_STRICT_U35":                 "ABSTAIN",
-		"C_HOME_AWAY_U35_INDEPENDENT":  "ABSTAIN",
-		"D_ADAPTIVE_THRESHOLD":         "ABSTAIN",
-		"E_PROB_VALUE_BALANCE":         "ABSTAIN",
+		"A_EXISTING_U45":              "ABSTAIN",
+		"B_STRICT_U35":                "ABSTAIN",
+		"C_HOME_AWAY_U35_INDEPENDENT": "ABSTAIN",
+		"D_ADAPTIVE_THRESHOLD":        "ABSTAIN",
+		"E_PROB_VALUE_BALANCE":        "ABSTAIN",
 	}
 	if hasU45 && obs.Under45Eligible {
 		decisions["A_EXISTING_U45"] = "UNDER_4_5"
