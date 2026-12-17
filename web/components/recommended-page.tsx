@@ -86,15 +86,19 @@ export function RecommendedPage() {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  const fetchDay = useCallback((targetDate: string, forceRefresh = false, signal?: AbortSignal) => {
+    const query = new URLSearchParams({
+      date: targetDate,
+      timezone: DISPLAY_TIME_ZONE,
+      ...(forceRefresh ? { refresh: "true" } : {}),
+    });
+    return api.recommendedDay(query, signal);
+  }, []);
+
   const loadDay = useCallback(async (targetDate: string, forceRefresh = false, signal?: AbortSignal) => {
     if (!validDay(targetDate)) return;
     try {
-      const query = new URLSearchParams({
-        date: targetDate,
-        timezone: DISPLAY_TIME_ZONE,
-        ...(forceRefresh ? { refresh: "true" } : {}),
-      });
-      const result = await api.recommendedDay(query, signal);
+      const result = await fetchDay(targetDate, forceRefresh, signal);
       setData(result);
       setCompetitionFilter("ALL");
       setError(null);
@@ -102,17 +106,19 @@ export function RecommendedPage() {
       if ((err as { name?: string })?.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Failed to load recommended picks.");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, []);
+  }, [fetchDay]);
 
   const selectDate = useCallback((next: string) => {
-    if (!validDay(next)) return;
+    if (!validDay(next) || next === date) return;
     setLoading(true);
     setError(null);
     setDate(next);
-  }, []);
+  }, [date]);
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
@@ -123,12 +129,7 @@ export function RecommendedPage() {
   useEffect(() => {
     if (!validDay(date)) return;
     const controller = new AbortController();
-    const query = new URLSearchParams({
-      date,
-      timezone: DISPLAY_TIME_ZONE,
-    });
-    api
-      .recommendedDay(query, controller.signal)
+    fetchDay(date, false, controller.signal)
       .then((result) => {
         setData(result);
         setCompetitionFilter("ALL");
@@ -139,11 +140,13 @@ export function RecommendedPage() {
         setError(err instanceof Error ? err.message : "Failed to load recommended picks.");
       })
       .finally(() => {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       });
     return () => controller.abort();
-  }, [date]);
+  }, [date, fetchDay]);
 
   const competitions = useMemo(() => {
     if (!data) return [];
@@ -309,7 +312,12 @@ export function RecommendedPage() {
       )}
 
       {loading && !data && <ResourceLoading label="Evaluating qualifying markets and SportyBet NG odds" />}
-      {error && !data && <ResourceError message={error} retry={() => void loadDay(date)} />}
+      {loading && data && (
+        <p role="status" className="text-xs text-mf-muted">
+          Loading {date}…
+        </p>
+      )}
+      {error && <ResourceError message={error} retry={() => void loadDay(date)} />}
 
       {data && visibleFixtures.length === 0 && !loading && (
         <EmptyState

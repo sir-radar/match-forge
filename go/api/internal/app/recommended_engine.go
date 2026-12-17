@@ -132,6 +132,10 @@ func BuildRecommendedDay(
 
 	providerStatus := buildProviderStatus(snapshot, providerErr)
 	oddsAvailable := providerErr == nil
+	var eventIndex *oddsEventIndex
+	if oddsAvailable && len(snapshot.Events) > 0 {
+		eventIndex = newOddsEventIndex(snapshot.Events)
+	}
 
 	resp := RecommendedDayResponse{
 		Date:                      input.Date,
@@ -167,7 +171,7 @@ func BuildRecommendedDay(
 			continue
 		}
 
-		matchedEvent, ambiguous := matchOddsRelayEvent(item, snapshot.Events)
+		matchedEvent, ambiguous := matchOddsRelayEvent(item, eventIndex)
 		if ambiguous {
 			resp.ProbabilityOnlyFixtures = append(resp.ProbabilityOnlyFixtures, buildProbabilityOnlyFixture(
 				item,
@@ -289,44 +293,83 @@ func buildProbabilityOnlyFixture(item RecommendedFixtureInput, code, reason stri
 	}
 }
 
-func matchOddsRelayEvent(item RecommendedFixtureInput, events []oddsrelay.EventOdds) (*oddsrelay.EventOdds, bool) {
+type normalizedTeamPair struct {
+	home string
+	away string
+}
+
+type oddsEventIndex struct {
+	byExact    map[normalizedTeamPair][]*oddsrelay.EventOdds
+	byStripped map[normalizedTeamPair][]*oddsrelay.EventOdds
+}
+
+func newOddsEventIndex(events []oddsrelay.EventOdds) *oddsEventIndex {
+	idx := &oddsEventIndex{
+		byExact:    make(map[normalizedTeamPair][]*oddsrelay.EventOdds, len(events)),
+		byStripped: make(map[normalizedTeamPair][]*oddsrelay.EventOdds, len(events)),
+	}
+	for i := range events {
+		ev := &events[i]
+		if homeExact, awayExact := oddsrelay.NormalizeTeamName(ev.HomeTeam), oddsrelay.NormalizeTeamName(ev.AwayTeam); homeExact != "" && awayExact != "" {
+			pair := normalizedTeamPair{home: homeExact, away: awayExact}
+			idx.byExact[pair] = append(idx.byExact[pair], ev)
+		}
+		if homeStripped, awayStripped := oddsrelay.NormalizeTeamNameStripped(ev.HomeTeam), oddsrelay.NormalizeTeamNameStripped(ev.AwayTeam); homeStripped != "" && awayStripped != "" {
+			pair := normalizedTeamPair{home: homeStripped, away: awayStripped}
+			idx.byStripped[pair] = append(idx.byStripped[pair], ev)
+		}
+	}
+	return idx
+}
+
+func matchOddsRelayEvent(item RecommendedFixtureInput, index *oddsEventIndex) (*oddsrelay.EventOdds, bool) {
+	if index == nil {
+		return nil, false
+	}
 	homeExact, homeStripped := buildAliasSets(item.HomeAliases)
 	awayExact, awayStripped := buildAliasSets(item.AwayAliases)
 	dateOnly := isDateOnlyKickoffTime(item.Fixture.KickoffAt)
 
-	var exactMatches []*oddsrelay.EventOdds
-	var strippedMatches []*oddsrelay.EventOdds
-	for i := range events {
-		ev := &events[i]
-		if !kickoffCompatible(item.Fixture.KickoffAt, ev.CommenceTime, dateOnly) {
-			continue
-		}
-		evHomeExact := oddsrelay.NormalizeTeamName(ev.HomeTeam)
-		evAwayExact := oddsrelay.NormalizeTeamName(ev.AwayTeam)
-		if homeExact[evHomeExact] && awayExact[evAwayExact] {
-			exactMatches = append(exactMatches, ev)
-			continue
-		}
-		evHomeStripped := oddsrelay.NormalizeTeamNameStripped(ev.HomeTeam)
-		evAwayStripped := oddsrelay.NormalizeTeamNameStripped(ev.AwayTeam)
-		if homeStripped[evHomeStripped] && awayStripped[evAwayStripped] {
-			strippedMatches = append(strippedMatches, ev)
-		}
-	}
-
-	if len(exactMatches) == 1 {
+	if exactMatches := lookupCompatibleEvents(index.byExact, homeExact, awayExact, item.Fixture.KickoffAt, dateOnly); len(exactMatches) == 1 {
 		return exactMatches[0], false
-	}
-	if len(exactMatches) > 1 {
+	} else if len(exactMatches) > 1 {
 		return nil, true
 	}
-	if len(strippedMatches) == 1 {
+
+	if strippedMatches := lookupCompatibleEvents(index.byStripped, homeStripped, awayStripped, item.Fixture.KickoffAt, dateOnly); len(strippedMatches) == 1 {
 		return strippedMatches[0], false
-	}
-	if len(strippedMatches) > 1 {
+	} else if len(strippedMatches) > 1 {
 		return nil, true
 	}
 	return nil, false
+}
+
+func lookupCompatibleEvents(
+	buckets map[normalizedTeamPair][]*oddsrelay.EventOdds,
+	homeSet, awaySet map[string]bool,
+	kickoffAt time.Time,
+	dateOnly bool,
+) []*oddsrelay.EventOdds {
+	var matches []*oddsrelay.EventOdds
+	var seen map[*oddsrelay.EventOdds]struct{}
+	for h := range homeSet {
+		for a := range awaySet {
+			for _, ev := range buckets[normalizedTeamPair{home: h, away: a}] {
+				if !kickoffCompatible(kickoffAt, ev.CommenceTime, dateOnly) {
+					continue
+				}
+				if seen == nil {
+					seen = make(map[*oddsrelay.EventOdds]struct{}, 2)
+				}
+				if _, dup := seen[ev]; dup {
+					continue
+				}
+				seen[ev] = struct{}{}
+				matches = append(matches, ev)
+			}
+		}
+	}
+	return matches
 }
 
 func buildAliasSets(aliases []string) (map[string]bool, map[string]bool) {
