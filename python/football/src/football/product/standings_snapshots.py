@@ -570,7 +570,15 @@ def validate_standing_table(
             if ts is not None and (max_provider_updated_at is None or ts > max_provider_updated_at):
                 max_provider_updated_at = ts
 
-    if sorted(seen_positions) != list(range(1, len(rows) + 1)):
+    sorted_positions = sorted(seen_positions)
+    is_split_lower_stage = any(
+        marker in stage.upper() for marker in ("RELEGATION", "FINAL B", "PLAY-OUT", "PLAYOUT")
+    )
+    if is_split_lower_stage:
+        start_pos = sorted_positions[0]
+        if start_pos < 1 or sorted_positions != list(range(start_pos, start_pos + len(rows))):
+            return None
+    elif sorted_positions != list(range(1, len(rows) + 1)):
         return None
 
     ordered_rows = tuple(sorted(rows, key=lambda item: (item.position, str(item.team_id))))

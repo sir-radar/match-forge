@@ -88,6 +88,14 @@ def test_validate_standing_table_rejects_partial_and_inconsistent_tables() -> No
     assert validate_standing_table("", "", [_row(t1, 1), _row(t2, 2)], season_label=" ") is None
     # Non-contiguous ranks (missing rank 2 -> partial provider table) rejected
     assert validate_standing_table("", "", [_row(t1, 1), _row(t3, 3)], season_label="2026") is None
+    # Partial table starting at rank 7 rejected when stage is not a split lower-half group
+    assert validate_standing_table("", "", [_row(t1, 7), _row(t2, 8)], season_label="2026") is None
+    # Split lower-half stage (e.g. K League 1 Relegation Group ranks 7..8) accepted when contiguous
+    relegation = validate_standing_table(
+        "RELEGATION GROUP", "", [_row(t1, 7), _row(t2, 8)], season_label="2026"
+    )
+    assert relegation is not None
+    assert [r.position for r in relegation.rows] == [7, 8]
     # Duplicate team rejected
     assert validate_standing_table("", "", [_row(t1, 1), _row(t1, 2)], season_label="2026") is None
     # Inconsistent W+D+L != played rejected

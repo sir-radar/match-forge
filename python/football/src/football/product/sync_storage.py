@@ -557,7 +557,11 @@ class ProductStorageMixin(ProductIdentityMixin):
                     kickoff_at = EXCLUDED.kickoff_at,
                     status = EXCLUDED.status, home_score = EXCLUDED.home_score,
                     away_score = EXCLUDED.away_score, venue = EXCLUDED.venue,
-                    round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
+                    round_name = COALESCE(
+                        NULLIF(EXCLUDED.round_name, ''),
+                        football.product_fixtures.round_name
+                    ),
+                    updated_at = EXCLUDED.updated_at,
                     result_score_basis = EXCLUDED.result_score_basis
                 WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
                   AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
@@ -574,7 +578,11 @@ class ProductStorageMixin(ProductIdentityMixin):
                       OR football.product_fixtures.home_score IS DISTINCT FROM EXCLUDED.home_score
                       OR football.product_fixtures.away_score IS DISTINCT FROM EXCLUDED.away_score
                       OR football.product_fixtures.venue IS DISTINCT FROM EXCLUDED.venue
-                      OR football.product_fixtures.round_name IS DISTINCT FROM EXCLUDED.round_name
+                      OR (
+                          NULLIF(EXCLUDED.round_name, '') IS NOT NULL
+                          AND football.product_fixtures.round_name
+                          IS DISTINCT FROM EXCLUDED.round_name
+                      )
                       OR football.product_fixtures.result_score_basis
                       IS DISTINCT FROM EXCLUDED.result_score_basis
                   )
@@ -730,7 +738,11 @@ class ProductStorageMixin(ProductIdentityMixin):
                         kickoff_at = EXCLUDED.kickoff_at,
                         status = EXCLUDED.status, home_score = EXCLUDED.home_score,
                         away_score = EXCLUDED.away_score, venue = EXCLUDED.venue,
-                        round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
+                        round_name = COALESCE(
+                            NULLIF(EXCLUDED.round_name, ''),
+                            football.product_fixtures.round_name
+                        ),
+                        updated_at = EXCLUDED.updated_at,
                         result_score_basis = EXCLUDED.result_score_basis
                     WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
                       AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
