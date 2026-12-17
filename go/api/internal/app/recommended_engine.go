@@ -740,14 +740,26 @@ func buildSelectionReasons(
 		))
 	}
 	if c.alignment.ComparableOutcomeCount > 0 {
-		reasons = append(reasons, fmt.Sprintf(
-			"Cross-market alignment %.0f%% (%d compatible across %d independent %s, %d direct conflicts).",
-			c.alignment.FinalAlignmentScore*100.0,
-			c.alignment.CompatibleCount,
-			c.alignment.SupportingFamilyCount,
-			pluralFamily(c.alignment.SupportingFamilyCount),
-			c.alignment.DirectContradictionCount,
-		))
+		if c.alignment.IndependentSourceCount > 1 {
+			reasons = append(reasons, fmt.Sprintf(
+				"Cross-market alignment %.0f%% (%d compatible across %d market %s, %d independent models, %d direct conflicts).",
+				c.alignment.FinalAlignmentScore*100.0,
+				c.alignment.CompatibleCount,
+				c.alignment.SupportingFamilyCount,
+				pluralFamily(c.alignment.SupportingFamilyCount),
+				c.alignment.IndependentSourceCount,
+				c.alignment.DirectContradictionCount,
+			))
+		} else {
+			reasons = append(reasons, fmt.Sprintf(
+				"Single-model cross-market compatibility %.0f%% (%d compatible across %d market %s, %d direct conflicts).",
+				c.alignment.FinalAlignmentScore*100.0,
+				c.alignment.CompatibleCount,
+				c.alignment.SupportingFamilyCount,
+				pluralFamily(c.alignment.SupportingFamilyCount),
+				c.alignment.DirectContradictionCount,
+			))
+		}
 	}
 	if correlationPreferred {
 		reasons = append(reasons, "Preferred over a closely priced correlated market to avoid duplicating the same match angle.")

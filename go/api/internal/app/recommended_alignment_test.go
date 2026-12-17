@@ -138,16 +138,31 @@ func TestAlignmentThreeDimensionsAndScenarioABCE(t *testing.T) {
 		t.Fatalf("expected 0 independent consensus when all peers are TOTAL_GOALS variations, got %+v", u15SameFam)
 	}
 
+	// Same-model multi-family entries: compatible across market families, but single underlying model
+	// must NOT inflate IndependentConsensusScore.
+	sameModelMultiFamily := []QualifyingMarketEntry{
+		{MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER", Probability: 0.88, ModelID: "MVP_FORECAST", ModelVersion: "poisson-v2"},
+		{MarketID: "TOTAL_GOALS_3_5", SelectionKey: "UNDER", Probability: 0.93, ModelID: "MVP_FORECAST", ModelVersion: "poisson-v2"},
+		{MarketID: "BTTS", SelectionKey: "NO", Probability: 0.84, ModelID: "MVP_FORECAST", ModelVersion: "poisson-v2"},
+		{MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_1_5", Probability: 0.87, ModelID: "MVP_FORECAST", ModelVersion: "poisson-v2"},
+	}
+	sameModelScores := EvaluateFixtureAlignment(sameModelMultiFamily)
+	u25SameModel := sameModelScores[alignmentSelectionKey{"TOTAL_GOALS_2_5", "UNDER"}]
+	if u25SameModel.SupportingFamilyCount != 2 || u25SameModel.IndependentConsensusScore != 0 || !u25SameModel.SingleSourceDominated {
+		t.Fatalf("expected 0 independent consensus for single-model multi-family outputs, got %+v", u25SameModel)
+	}
+
+	// Genuine multi-model multi-family entries: distinct prediction sources increase IndependentConsensusScore.
 	multiFamilyEntries := []QualifyingMarketEntry{
-		{MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER", Probability: 0.88},
-		{MarketID: "TOTAL_GOALS_3_5", SelectionKey: "UNDER", Probability: 0.93},
-		{MarketID: "BTTS", SelectionKey: "NO", Probability: 0.84},
-		{MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_1_5", Probability: 0.87},
+		{MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER", Probability: 0.88, ModelID: "MODEL_A", ModelVersion: "v1"},
+		{MarketID: "TOTAL_GOALS_3_5", SelectionKey: "UNDER", Probability: 0.93, ModelID: "MODEL_A", ModelVersion: "v1"},
+		{MarketID: "BTTS", SelectionKey: "NO", Probability: 0.84, ModelID: "MODEL_B", ModelVersion: "v1"},
+		{MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_1_5", Probability: 0.87, ModelID: "MODEL_C", ModelVersion: "v1"},
 	}
 	multiFamilyScores := EvaluateFixtureAlignment(multiFamilyEntries)
 	u25Multi := multiFamilyScores[alignmentSelectionKey{"TOTAL_GOALS_2_5", "UNDER"}]
-	if u25Multi.SupportingFamilyCount != 2 || u25Multi.IndependentConsensusScore <= 0.45 {
-		t.Fatalf("expected 2 independent supporting families and strong IndependentConsensusScore, got %+v", u25Multi)
+	if u25Multi.IndependentSourceCount != 3 || u25Multi.IndependentConsensusScore <= 0.45 || u25Multi.SingleSourceDominated {
+		t.Fatalf("expected 3 independent sources and strong IndependentConsensusScore, got %+v", u25Multi)
 	}
 
 	// Scenario B: Direct contradiction dimension check.
