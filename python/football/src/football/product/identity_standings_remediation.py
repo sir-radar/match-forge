@@ -254,7 +254,7 @@ def _ensure_libya_shabab_al_ghar(connection: Connection[Any]) -> str:
             ) VALUES (%s, %s, 'YVLMyjwg', %s, %s, %s, %s, 1.0, %s)
             ON CONFLICT DO NOTHING
             """,
-            (_SHABAB_AL_GHAR_ID, provider_id, now, now, now, _APPROVAL_REF, source_snapshot_id),
+            (_SHABAB_AL_GHAR_ID, provider_id, now, now, now, "manual", source_snapshot_id),
         )
     return "CREATED_AND_MAPPED"
 
@@ -346,14 +346,36 @@ def _apply_governed_merges(connection: Connection[Any]) -> list[dict[str, Any]]:
     return results
 
 
+def _failing_standings_competition_ids(connection: Connection[Any]) -> list[str]:
+    rows = connection.execute(
+        """
+        SELECT split_part(resource_name, ':', 2)
+        FROM football.product_provider_refresh_state
+        WHERE provider_code = 'soccerway'
+          AND resource_name LIKE 'standings-sync:%'
+          AND last_error IS NOT NULL
+          AND last_error <> ''
+          AND last_error NOT LIKE 'NO_STANDINGS_FEED%'
+        ORDER BY resource_name
+        """
+    ).fetchall()
+    return [str(row[0]) for row in rows if row and row[0]]
+
+
 def _sync_remediated_standings(connection: Connection[Any]) -> dict[str, Any]:
     try:
         client = SoccerwayClient(SoccerwaySource())
     except Exception as exc:  # noqa: BLE001
         return {"status": "SKIPPED_NO_CLIENT", "reason": str(exc)[:200]}
+    failing_ids = _failing_standings_competition_ids(connection)
+    target_ids = list(dict.fromkeys([*_STANDINGS_COMPETITION_IDS, *failing_ids]))
+    attempted = 0
     updated = 0
+    tables_persisted = 0
+    unmapped_team = 0
+    no_standings_feed = 0
     errors: list[dict[str, str]] = []
-    for comp_id in _STANDINGS_COMPETITION_IDS:
+    for comp_id in target_ids:
         try:
             summary = sync_soccerway_standings(
                 connection,
@@ -362,10 +384,27 @@ def _sync_remediated_standings(connection: Connection[Any]) -> dict[str, Any]:
                 limit=1,
                 force=True,
             )
+            attempted += int(summary.get("competitions_attempted", 0))
             updated += int(summary.get("competitions_updated", 0))
+            tables_persisted += int(summary.get("tables_persisted", 0))
+            unmapped_team += int(summary.get("unmapped_team", 0))
+            no_standings_feed += int(summary.get("no_standings_feed", 0))
+            for err in summary.get("errors") or []:
+                if len(errors) < 60:
+                    errors.append({"competition_id": comp_id, "error": str(err)[:200]})
         except Exception as exc:  # noqa: BLE001
-            errors.append({"competition_id": comp_id, "error": str(exc)[:200]})
-    return {"status": "COMPLETED", "competitions_updated": updated, "errors": errors}
+            if len(errors) < 60:
+                errors.append({"competition_id": comp_id, "error": str(exc)[:200]})
+    return {
+        "status": "COMPLETED",
+        "competitions_targeted": len(target_ids),
+        "competitions_attempted": attempted,
+        "competitions_updated": updated,
+        "tables_persisted": tables_persisted,
+        "unmapped_team": unmapped_team,
+        "no_standings_feed": no_standings_feed,
+        "errors": errors,
+    }
 
 
 def run_identity_standings_remediation(connection: Connection[Any]) -> dict[str, Any]:
