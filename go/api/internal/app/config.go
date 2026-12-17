@@ -117,8 +117,9 @@ type Config struct {
 	OddFeedsMaxRequestUnits    int
 	OddFeedsRateLimitPerMin    int
 	OddFeedsMonthlyBudgetUnits int
-	OddFeedsCollectionInterval time.Duration
-	OddFeedsBookmakerIDs       []int
+	OddFeedsCollectionInterval     time.Duration
+	OddFeedsBookmakerIDs           []int
+	RecommendedOddsRefreshInterval time.Duration
 }
 
 // requiredEnvs reads each variable in order and reports the first one missing.
@@ -225,8 +226,9 @@ func ConfigFromEnv(version string) (Config, error) {
 		OddFeedsMaxRequestUnits:    positiveIntFromEnv("ODDFEEDS_MAX_REQUEST_UNITS", 20),
 		OddFeedsRateLimitPerMin:    positiveIntFromEnv("ODDFEEDS_RATE_LIMIT_PER_MIN", 8),
 		OddFeedsMonthlyBudgetUnits: positiveIntFromEnv("ODDFEEDS_MONTHLY_BUDGET_UNITS", 900),
-		OddFeedsCollectionInterval: nonNegativeDurationFromEnv("ODDFEEDS_COLLECTION_INTERVAL", 0),
-		OddFeedsBookmakerIDs:       intListFromEnv("ODDFEEDS_BOOKMAKER_IDS"),
+		OddFeedsCollectionInterval:     nonNegativeDurationFromEnv("ODDFEEDS_COLLECTION_INTERVAL", 0),
+		OddFeedsBookmakerIDs:           intListFromEnv("ODDFEEDS_BOOKMAKER_IDS"),
+		RecommendedOddsRefreshInterval: nonNegativeDurationFromEnv("RECOMMENDED_ODDS_REFRESH_INTERVAL", 2*time.Minute),
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
 		return Config{}, err

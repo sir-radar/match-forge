@@ -1,0 +1,135 @@
+"""Verify immutable daily recommendation snapshots migration and triggers."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import psycopg
+import pytest
+from football.product.fixture_attribution import fixture_attribution
+from psycopg.errors import RaiseException, UniqueViolation
+
+from tests.integration.provider_control import admit_provider
+from tests.integration.test_migration_20261205024733 import NOW, _code, _snapshot, _world
+from tests.integration.test_product_identity_upgrade import _migrate
+from tests.integration.test_team_identity_correction import isolated_database
+
+PREVIOUS = "20261217131504"
+VERSION = "20261217200846"
+
+
+def test_immutable_daily_recommendation_snapshots_migration() -> None:
+    with isolated_database(PREVIOUS) as dsn:
+        with psycopg.connect(dsn) as conn:
+            conn.execute("SELECT football.authorize_worker_publication()")
+            code = _code()
+            admit_provider(conn, code)
+            snap = _snapshot(conn, code)
+            world = _world(conn)
+            fix_id = str(world["match"])
+            comp_id = str(world["competition"])
+            team_a = str(world["home"])
+            team_b = str(world["away"])
+
+            with fixture_attribution(conn, snapshot_id=snap):
+                conn.execute(
+                    """INSERT INTO football.product_fixtures (
+                           fixture_id, competition_id, home_team_id, away_team_id,
+                           kickoff_at, status, forecast_availability, identity_status, updated_at
+                       ) VALUES (%s, %s, %s, %s, %s, 'SCHEDULED',
+                                 'FORECAST_AVAILABLE', 'VERIFIED', %s)""",
+                    (fix_id, comp_id, team_a, team_b, NOW + timedelta(hours=2), NOW),
+                )
+            conn.commit()
+
+        _migrate(dsn, "up-to", VERSION)
+
+        now = datetime(2026, 12, 17, 10, 0, tzinfo=UTC)
+        with psycopg.connect(dsn) as conn:
+            snap_id = str(uuid4())
+            item_id = str(uuid4())
+            forecast_id = str(uuid4())
+            conn.execute(
+                """INSERT INTO football.daily_recommendation_snapshots (
+                       snapshot_id, recommendation_date, timezone, scope, generation_status,
+                       policy_version, generated_at, published_at
+                   ) VALUES (%s, '2026-12-17', 'Africa/Lagos', 'DEFAULT', 'PUBLISHED', 1, %s, %s)""",
+                (snap_id, now, now),
+            )
+            conn.execute(
+                """INSERT INTO football.daily_recommendation_items (
+                       item_id, snapshot_id, strategy_id, fixture_id, recommendation_date, timezone,
+                       competition_id, competition_name, competition_snapshot_json,
+                       home_team_id, home_team_name, away_team_id, away_team_name,
+                       original_kickoff_at, fixture_snapshot_json,
+                       market_id, market_name, market_category, selection_key, selection_label,
+                       rank_position, model_probability, probability_pct, threshold_pct, threshold_source,
+                       model_id, model_version, forecast_id, original_recommended_odds,
+                       generated_at, published_at
+                   ) VALUES (
+                       %s, %s, 'STANDARD', %s, '2026-12-17', 'Africa/Lagos',
+                       %s, 'Snapshot Test League', '{}'::jsonb,
+                       %s, 'Team A', %s, 'Team B',
+                       %s, '{}'::jsonb,
+                       'BTTS', 'Both Teams to Score', 'GOALS', 'YES', 'Yes',
+                       1, 0.85, 85.0, 80.0, 'GLOBAL_DEFAULT',
+                       'MVP_FORECAST', 'v1', %s, 1.85, %s, %s
+                   )""",
+                (item_id, snap_id, fix_id, comp_id, team_a, team_b, now + timedelta(hours=2), forecast_id, now, now),
+            )
+            conn.execute(
+                """INSERT INTO football.daily_recommendation_odds_state (
+                       item_id, fixture_id, market_id, selection_key, odds_lifecycle_state,
+                       original_recommended_odds, current_odds, current_odds_observed_at
+                   ) VALUES (%s, %s, 'BTTS', 'YES', 'DYNAMIC', 1.85, 1.85, %s)""",
+                (item_id, fix_id, now),
+            )
+            conn.commit()
+
+            with pytest.raises(UniqueViolation):
+                conn.execute(
+                    """INSERT INTO football.daily_recommendation_snapshots (
+                           recommendation_date, timezone, scope, generation_status
+                       ) VALUES ('2026-12-17', 'Africa/Lagos', 'DEFAULT', 'GENERATING')"""
+                )
+            conn.rollback()
+
+            with pytest.raises(RaiseException):
+                conn.execute(
+                    "UPDATE football.daily_recommendation_snapshots SET policy_version = 99 WHERE snapshot_id = %s",
+                    (snap_id,),
+                )
+            conn.rollback()
+
+            with pytest.raises(RaiseException):
+                conn.execute(
+                    "UPDATE football.daily_recommendation_items SET selection_key = 'NO' WHERE item_id = %s",
+                    (item_id,),
+                )
+            conn.rollback()
+
+            with pytest.raises(RaiseException):
+                conn.execute(
+                    """UPDATE football.daily_recommendation_odds_state
+                       SET current_odds = 2.10, current_odds_observed_at = %s
+                       WHERE item_id = %s""",
+                    (now - timedelta(minutes=10), item_id),
+                )
+            conn.rollback()
+
+            conn.execute(
+                """UPDATE football.daily_recommendation_odds_state
+                   SET odds_lifecycle_state = 'LOCKED', locked_odds = 1.90,
+                       odds_locked_at = %s, lock_reason = 'FIXTURE_STARTED'
+                   WHERE item_id = %s""",
+                (now + timedelta(hours=2), item_id),
+            )
+            conn.commit()
+
+            with pytest.raises(RaiseException):
+                conn.execute(
+                    "UPDATE football.daily_recommendation_odds_state SET locked_odds = 3.00 WHERE item_id = %s",
+                    (item_id,),
+                )
+            conn.rollback()
