@@ -300,11 +300,17 @@ def _idle(connection: Connection[Any]) -> None:
 
 
 def _stage[T](
-    connection: Connection[Any], tally: _Tally, name: str, work: Callable[[], T]
+    connection: Connection[Any],
+    tally: _Tally,
+    name: str,
+    work: Callable[[], T],
+    *,
+    keep_transaction: bool = False,
 ) -> T | None:
     """Run one stage; a failure outside any one pair (its scan) is recorded and the
     day's other stages still run. Each stage is idempotent, so a later run redoes it."""
-    _idle(connection)
+    if not keep_transaction:
+        _idle(connection)
     return pair_failures.contain(connection, tally.failures, name, (), work)[1]
 
 
@@ -712,7 +718,12 @@ def _anchored_groups(
 
 
 def _competition_prerequisites(
-    connection: Connection[Any], tally: _Tally, roots: set[UUID], apply: bool
+    connection: Connection[Any],
+    tally: _Tally,
+    roots: set[UUID],
+    apply: bool,
+    *,
+    keep_transaction: bool = False,
 ) -> int:
     """Join the competition copies that keep the remaining clusters apart, where the
     reviewed competition rules prove them one competition. Returns the redirects."""
@@ -723,51 +734,68 @@ def _competition_prerequisites(
         return 0
     redirects = competition_redirects.provisional_canonical_candidates(connection, roots)
     joined = {item.competition: item.root for item in redirects}
-    _idle(connection)
+    if not keep_transaction:
+        _idle(connection)
     if len({joined.get(root, root) for root in roots}) == len(roots):
         return 0
     return competition_redirects.record(connection, redirects) if apply else len(redirects)
 
 
-def resolve_fixtures(
-    connection: Connection[Any], fixture_ids: Sequence[UUID], *, apply: bool = True
+def _run_resolve_fixtures(
+    connection: Connection[Any],
+    fixture_ids: Sequence[UUID],
+    *,
+    apply: bool,
+    keep_transaction: bool,
 ) -> dict[str, Any]:
-    """Resolve Duplicates for the named fixtures only, by the matchday's own rules.
-
-    For a caller that found several fixtures for one match (an external prediction with
-    multiple candidates): only the clusters around those fixtures are assessed, never the
-    day. A competition copy that keeps a cluster apart is redirected first when the
-    competition rules prove it, then the clusters are assessed once more. Split team
-    identities stay with R08's backup-gated batches. Safe to repeat.
-    """
     tally = _Tally()
-    _idle(connection)
+    if not keep_transaction:
+        _idle(connection)
     anchors = _served_anchors(connection, fixture_ids)
     redirected = 0
     if len(anchors) > 1:
         ids = [row["fixture_id"] for row in anchors]
-        _stage(connection, tally, "orphans",
-               lambda: _resolve_matchday_orphans(connection, set(ids), tally, apply))  # fmt: skip
-        for record in _stage(
-            connection, tally, "same_day",
-            lambda: same_day.resolve_same_day(
-                connection, fixture_ids=ids, apply=apply, failures=tally.failures
-            ),
-        ) or []:  # fmt: skip
+        _stage(
+            connection,
+            tally,
+            "orphans",
+            lambda: _resolve_matchday_orphans(connection, set(ids), tally, apply),
+            keep_transaction=keep_transaction,
+        )
+        for record in (
+            _stage(
+                connection,
+                tally,
+                "same_day",
+                lambda: same_day.resolve_same_day(
+                    connection, fixture_ids=ids, apply=apply, failures=tally.failures
+                ),
+                keep_transaction=keep_transaction,
+            )
+            or []
+        ):
             _settled(tally, [], record, same_day.RESOLUTION_VERSION)
         anchors = _served_anchors(connection, fixture_ids) if apply else anchors
     if len(anchors) > 1:
-        _assess_groups(connection, tally, anchors, apply)
+        _assess_groups(connection, tally, anchors, apply, keep_transaction=keep_transaction)
         roots = {row["root"] for row in anchors}
         redirected = (
-            _stage(connection, tally, "competition",
-                   lambda: _competition_prerequisites(connection, tally, roots, apply)) or 0
-        )  # fmt: skip
+            _stage(
+                connection,
+                tally,
+                "competition",
+                lambda: _competition_prerequisites(
+                    connection, tally, roots, apply, keep_transaction=keep_transaction
+                ),
+                keep_transaction=keep_transaction,
+            )
+            or 0
+        )
         if redirected and apply:
             tally.remaining.clear()
             tally.dismissed.clear()
             anchors = _served_anchors(connection, fixture_ids)
-            _assess_groups(connection, tally, anchors, apply)
+            _assess_groups(connection, tally, anchors, apply, keep_transaction=keep_transaction)
     return {
         "policy_version": POLICY,
         "applied": apply,
@@ -780,11 +808,51 @@ def resolve_fixtures(
     }
 
 
+def resolve_fixtures(
+    connection: Connection[Any],
+    fixture_ids: Sequence[UUID],
+    *,
+    apply: bool = True,
+    authorize_worker_publication: bool = False,
+) -> dict[str, Any]:
+    """Resolve Duplicates for the named fixtures only, by the matchday's own rules.
+
+    For a caller that found several fixtures for one match (an external prediction with
+    multiple candidates): only the clusters around those fixtures are assessed, never the
+    day. A competition copy that keeps a cluster apart is redirected first when the
+    competition rules prove it, then the clusters are assessed once more. Split team
+    identities stay with R08's backup-gated batches. Safe to repeat.
+
+    When ``authorize_worker_publication`` is true, the cluster resolution runs inside one
+    transaction guarded by ``football.authorize_worker_publication()`` so the worker
+    publication lock stays held across every write for that cluster.
+    """
+    if authorize_worker_publication:
+        with connection.transaction():
+            connection.execute("SELECT football.authorize_worker_publication()")
+            return _run_resolve_fixtures(
+                connection, fixture_ids, apply=apply, keep_transaction=True
+            )
+    return _run_resolve_fixtures(connection, fixture_ids, apply=apply, keep_transaction=False)
+
+
 def _assess_groups(
-    connection: Connection[Any], tally: _Tally, anchors: Sequence[dict[str, Any]], apply: bool
+    connection: Connection[Any],
+    tally: _Tally,
+    anchors: Sequence[dict[str, Any]],
+    apply: bool,
+    *,
+    keep_transaction: bool = False,
 ) -> None:
     for group in (
-        _stage(connection, tally, "candidates", lambda: _anchored_groups(connection, anchors)) or []
+        _stage(
+            connection,
+            tally,
+            "candidates",
+            lambda: _anchored_groups(connection, anchors),
+            keep_transaction=keep_transaction,
+        )
+        or []
     ):
         if frozenset(map(str, group)) not in tally.failed_sets():
             _candidates(connection, tally, group, apply)

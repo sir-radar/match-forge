@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -10,10 +11,12 @@ import (
 type backlogRemediationHealth struct {
 	LastRunAt           string `json:"last_run_at,omitempty"`
 	LastSuccessAt       string `json:"last_success_at,omitempty"`
+	LastSkippedAt       string `json:"last_skipped_at,omitempty"`
 	LastStatus          string `json:"last_status"`
 	LastDurationMs      int64  `json:"last_duration_ms"`
 	RunsTotal           int64  `json:"runs_total"`
 	FailuresTotal       int64  `json:"failures_total"`
+	SkippedLockedTotal  int64  `json:"skipped_locked_total"`
 	RemediatedTotal     int64  `json:"remediated_total"`
 	RemainingUnresolved int64  `json:"remaining_unresolved"`
 	LastError           string `json:"last_error,omitempty"`
@@ -56,14 +59,30 @@ func (application *App) RunBacklogRemediationOnce(ctx context.Context) bool {
 	application.backlogHealth.LastDurationMs = durationMs
 	application.backlogHealth.RunsTotal++
 	if err != nil || result.StatusCode != 200 {
-		application.backlogHealth.FailuresTotal++
-		application.backlogHealth.LastStatus = "FAILED"
-		if err != nil {
+		switch {
+		case errors.Is(err, context.Canceled) && ctx.Err() != nil:
+			application.backlogHealth.LastStatus = "CANCELED"
 			application.backlogHealth.LastError = err.Error()
-		} else if result.Error != "" {
-			application.backlogHealth.LastError = result.Error
-		} else {
-			application.backlogHealth.LastError = "backlog remediation failed"
+			application.logger.Info("backlog remediation cancelled", "duration_ms", durationMs)
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(stepCtx.Err(), context.DeadlineExceeded):
+			application.backlogHealth.FailuresTotal++
+			application.backlogHealth.LastStatus = "TIMED_OUT"
+			application.backlogHealth.LastError = "backlog remediation timed out"
+			if err != nil {
+				application.backlogHealth.LastError = err.Error()
+			}
+			application.logger.Warn("backlog remediation timed out", "duration_ms", durationMs, "error", application.backlogHealth.LastError)
+		default:
+			application.backlogHealth.FailuresTotal++
+			application.backlogHealth.LastStatus = "FAILED"
+			if err != nil {
+				application.backlogHealth.LastError = err.Error()
+			} else if result.Error != "" {
+				application.backlogHealth.LastError = result.Error
+			} else {
+				application.backlogHealth.LastError = "backlog remediation failed"
+			}
+			application.logger.Error("backlog remediation failed", "status_code", result.StatusCode, "duration_ms", durationMs, "error", application.backlogHealth.LastError)
 		}
 		return false
 	}
@@ -76,16 +95,39 @@ func (application *App) RunBacklogRemediationOnce(ctx context.Context) bool {
 		application.backlogHealth.FailuresTotal++
 		application.backlogHealth.LastStatus = "FAILED"
 		application.backlogHealth.LastError = "invalid backlog remediation response"
+		application.logger.Error("backlog remediation returned invalid response", "duration_ms", durationMs)
 		return false
 	}
-	application.backlogHealth.LastStatus = payload.Status
-	application.backlogHealth.LastError = ""
-	application.backlogHealth.RemediatedTotal += payload.Remediated
-	application.backlogHealth.RemainingUnresolved = payload.RemainingUnresolved
-	if payload.Status == "COMPLETED" || payload.Status == "INTERRUPTED" || payload.Status == "SKIPPED_LOCKED" {
+	switch payload.Status {
+	case "COMPLETED":
+		application.backlogHealth.LastStatus = "COMPLETED"
+		application.backlogHealth.LastError = ""
+		application.backlogHealth.RemediatedTotal += payload.Remediated
+		application.backlogHealth.RemainingUnresolved = payload.RemainingUnresolved
 		application.backlogHealth.LastSuccessAt = time.Now().UTC().Format(time.RFC3339)
+		application.logger.Info("backlog remediation completed", "remediated", payload.Remediated, "remaining_unresolved", payload.RemainingUnresolved, "duration_ms", durationMs)
+		return true
+	case "INTERRUPTED":
+		application.backlogHealth.LastStatus = "INTERRUPTED"
+		application.backlogHealth.LastError = ""
+		application.backlogHealth.RemediatedTotal += payload.Remediated
+		application.backlogHealth.RemainingUnresolved = payload.RemainingUnresolved
+		application.logger.Info("backlog remediation interrupted", "remediated", payload.Remediated, "remaining_unresolved", payload.RemainingUnresolved, "duration_ms", durationMs)
+		return true
+	case "SKIPPED_LOCKED":
+		application.backlogHealth.LastStatus = "SKIPPED_LOCKED"
+		application.backlogHealth.LastError = ""
+		application.backlogHealth.SkippedLockedTotal++
+		application.backlogHealth.LastSkippedAt = time.Now().UTC().Format(time.RFC3339)
+		application.logger.Info("backlog remediation skipped due to lock", "duration_ms", durationMs)
+		return true
+	default:
+		application.backlogHealth.FailuresTotal++
+		application.backlogHealth.LastStatus = "FAILED"
+		application.backlogHealth.LastError = "unexpected backlog remediation status: " + payload.Status
+		application.logger.Error("backlog remediation returned unexpected status", "status", payload.Status, "duration_ms", durationMs)
+		return false
 	}
-	return true
 }
 
 func (application *App) startBacklogRemediation(ctx context.Context) func() {

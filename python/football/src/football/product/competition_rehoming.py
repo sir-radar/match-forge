@@ -128,6 +128,10 @@ def _ensure_retired_mappings_repointed(connection: Connection[Any], redirect: An
     """Ensure provider mappings closed during retirement are active on the canonical root."""
     with connection.transaction():
         connection.execute(
+            "SELECT football.acquire_transaction_lock("
+            "20, 'product-identity-admission', false, true)"
+        )
+        connection.execute(
             """
             INSERT INTO football.competition_provider_mappings (
                 competition_id, provider_id, provider_competition_id,
@@ -139,7 +143,7 @@ def _ensure_retired_mappings_repointed(connection: Connection[Any], redirect: An
             )
                 r.root_competition_id,
                 m.provider_id, m.provider_competition_id, m.provider_competition_scope,
-                COALESCE(m.valid_to, clock_timestamp()),
+                m.valid_to,
                 m.first_seen_at, m.last_seen_at,
                 m.mapping_method, m.mapping_confidence, m.source_snapshot_id
             FROM football.competition_identity_redirects r
@@ -149,13 +153,14 @@ def _ensure_retired_mappings_repointed(connection: Connection[Any], redirect: An
               ON ret.competition_id = r.competition_id
             WHERE r.redirect_id = %s
               AND m.valid_to IS NOT NULL
-              AND m.valid_to >= ret.retired_at - interval '1 minute'
+              AND m.valid_to = ret.retired_at
               AND NOT EXISTS (
                   SELECT 1 FROM football.competition_provider_mappings existing
                   WHERE existing.provider_id = m.provider_id
                     AND existing.provider_competition_id = m.provider_competition_id
                     AND existing.provider_competition_scope = m.provider_competition_scope
-                    AND existing.valid_to IS NULL
+                    AND tstzrange(existing.valid_from, existing.valid_to, '[)')
+                        && tstzrange(m.valid_to, NULL, '[)')
               )
             ORDER BY m.provider_id, m.provider_competition_id,
                      m.provider_competition_scope, m.valid_to DESC

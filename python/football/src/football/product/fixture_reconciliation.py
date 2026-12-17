@@ -353,9 +353,12 @@ _PRIORITY = {
 }
 
 
+_FINAL_STATUSES = frozenset({"FINISHED", "AWARDED"})
+
+
 def _crosswalk_representative(pair: tuple[Any, ...]) -> Any:
     """The target when it holds history, otherwise the most advanced, newest copy."""
-    source, target, _, _, source_status, source_at, target_status, target_at, history = pair
+    source, target, _, _, source_status, source_at, target_status, target_at, history = pair[:9]
     if history:
         return target
     candidates = (
@@ -364,22 +367,16 @@ def _crosswalk_representative(pair: tuple[Any, ...]) -> Any:
     )
     return min(
         candidates,
-        key=lambda item: (
-            *_crosswalk_rank(item[1], item[0]),
-            -_PRIORITY[item[1]],
-            -item[2].timestamp(),
+        key=lambda item: canonical_survivor_rank(
+            final=item[1] in _FINAL_STATUSES,
+            verified=True,
+            extra_tie_breakers=(
+                -_PRIORITY.get(item[1] or "", -1),
+                -(item[2].timestamp() if item[2] is not None else 0.0),
+            ),
+            fixture_id=item[0],
         ),
     )[0]
-
-
-def _crosswalk_rank(
-    status: str, fixture_id: Any
-) -> tuple[bool, bool, bool, bool, bool, bool, int, bool, str]:
-    return canonical_survivor_rank(
-        final=_PRIORITY[status] >= 2,
-        verified=True,
-        fixture_id=fixture_id,
-    )
 
 
 def _without_new_forecast_absorption(

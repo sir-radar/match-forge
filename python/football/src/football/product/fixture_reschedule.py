@@ -52,6 +52,7 @@ from psycopg.types.json import Jsonb
 from football.product import pair_failures
 from football.product.competition_structure import normalize_round
 from football.product.domain import sha256_json
+from football.product.fixture_lineage import served_fixture_sql
 from football.product.fixture_same_event import FINAL_STATUSES, round_number
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -71,15 +72,7 @@ SCAN_LIMIT = 5000
 
 # Served: no active decision sends the fixture elsewhere or quarantines it, and no
 # result quarantine is open.
-_SERVED = """NOT EXISTS (
-        SELECT 1 FROM football.fixture_identity_resolutions r
-        WHERE r.member_fixture_id={f}.fixture_id AND r.active
-          AND r.resolution_status<>'UNIQUE'
-          AND NOT (r.resolution_status='DUPLICATE_RESOLVED'
-                   AND r.representative_fixture_id={f}.fixture_id))
-    AND NOT EXISTS (
-        SELECT 1 FROM football.product_result_quarantines q
-        WHERE q.fixture_id={f}.fixture_id AND q.released_at IS NULL)"""
+_SERVED = served_fixture_sql("{f}", offset_zero=False)
 
 _CANDIDATES = f"""
 WITH stale AS MATERIALIZED (

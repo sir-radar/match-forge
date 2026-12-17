@@ -49,22 +49,40 @@ class ProductIdentityMixin(ProductSyncBase):
             )
         )
 
+    @staticmethod
+    def _competition_scope_matches(
+        cname: str, cgeo: str, target_slug: str, is_international: bool, target_key: Any
+    ) -> bool:
+        cnorm = normalize_canonical_competition("", cname, cgeo)
+        cgeo_val = (cnorm.geographic_scope or cgeo or "").strip()
+        cslug = country_slug(cgeo_val)
+        scope_ok = (
+            not cslug and cgeo_val.casefold() in {"international", "world"}
+            if is_international
+            else cslug == target_slug
+        )
+        return scope_ok and competition_name_key(cnorm.name) == target_key
+
     def _match_existing_canonical_competition(
         self, raw_name: str, raw_country: str | None
     ) -> UUID | None:
         norm = normalize_canonical_competition(PROVIDER_CODE, raw_name, raw_country)
         if not norm.name:
             return None
-        target_slug = country_slug(norm.geographic_scope or norm.country)
-        if not target_slug:
+        geo_value = (norm.geographic_scope or norm.country or "").strip()
+        target_slug = country_slug(geo_value)
+        is_international = not target_slug and geo_value.casefold() in {"international", "world"}
+        if not target_slug and not is_international:
             return None
         target_key = competition_name_key(norm.name)
-        if not target_key.words:
+        if not target_key.words or (
+            is_international and len(target_key.words) < 2 and target_key.confederation is None
+        ):
             return None
         has_aliases = self.connection.execute(
             "SELECT to_regclass('football.canonical_competition_aliases') IS NOT NULL"
         ).fetchone()
-        if has_aliases and has_aliases[0]:
+        if has_aliases and has_aliases[0] and target_slug:
             aliased = CompetitionAliases.load(self.connection).roots(
                 norm.name, target_slug, PROVIDER_CODE
             )
@@ -75,27 +93,33 @@ class ProductIdentityMixin(ProductSyncBase):
         has_retired = self.connection.execute(
             "SELECT to_regprocedure('football.product_competition_retired(uuid)') IS NOT NULL"
         ).fetchone()
-        if has_retired and has_retired[0]:
-            rows = self.connection.execute(
-                """
-                SELECT competition_id, name, COALESCE(geographic_scope, country, '')
-                FROM football.product_competitions
-                WHERE NOT football.product_competition_retired(competition_id)
-                """
-            ).fetchall()
-        else:
-            rows = self.connection.execute(
-                """
-                SELECT competition_id, name, COALESCE(geographic_scope, country, '')
-                FROM football.product_competitions
-                """
-            ).fetchall()
-        matched = [
+        sql = (
+            """
+            SELECT football.product_competition_root(c.competition_id),
+                   c.name, COALESCE(c.geographic_scope, c.country, '')
+            FROM football.product_competitions c
+            WHERE c.metadata_status = 'VERIFIED'
+              AND NOT football.product_competition_retired(c.competition_id)
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.competition_identity_redirects r
+                  WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id
+              )
+            """
+            if (has_retired and has_retired[0])
+            else """
+            SELECT competition_id, name, COALESCE(geographic_scope, country, '')
+            FROM football.product_competitions
+            WHERE metadata_status = 'VERIFIED'
+            """
+        )
+        matched = {
             cast(UUID, cid)
-            for cid, cname, cgeo in rows
-            if country_slug(cgeo) == target_slug and competition_name_key(cname) == target_key
-        ]
-        return matched[0] if len(matched) == 1 else None
+            for cid, cname, cgeo in self.connection.execute(sql).fetchall()
+            if self._competition_scope_matches(
+                cname, cgeo, target_slug, is_international, target_key
+            )
+        }
+        return next(iter(matched)) if len(matched) == 1 else None
 
     def _competition_id(
         self,

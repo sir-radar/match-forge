@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
 
 from football.identity.names import fold
 from football.product.competition_geography import normalize_geography
@@ -151,9 +150,26 @@ _EDITION_SPAN = r"(?P<start>(?:19|20)\d\d)(?:\s*(?P<sep>[/-]|–|—)\s*(?P<end>
 _EDITION_PARENS = re.compile(rf"\(\s*{_EDITION_SPAN}\s*\)")
 _EDITION_TRAILING = re.compile(rf"(?:^|\s+[-–—:/]?\s*){_EDITION_SPAN}\s*$")
 _EDITION_LEADING = re.compile(rf"^\s*{_EDITION_SPAN}\s*[-–—:/]?\s+(?=\S)")
-_EDITION_EMBEDDED = re.compile(rf"\s+[-–—:]?\s*{_EDITION_SPAN}\s+(?=[-–—:]\s*\S)")
+_EDITION_EMBEDDED = re.compile(rf"\s+[-–—:]?\s*{_EDITION_SPAN}\s+(?=(?:[-–—:]\s*)?\S)")
 _TRAILING_SEP = re.compile(r"[\s\-–—:/]+$")
 _LEADING_SEP = re.compile(r"^[\s\-–—:/]+")
+_BARE_GENERIC_COMPETITION_NAMES = frozenset(
+    {
+        "cup",
+        "league",
+        "liga",
+        "championship",
+        "tournament",
+        "trophy",
+        "shield",
+        "division",
+        "series",
+        "supercup",
+        "super cup",
+        "open",
+        "classic",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +188,9 @@ def _parse_edition_years(start_raw: str, end_raw: str | None) -> tuple[str, int,
         return str(start), start, start
     end = int(end_raw)
     if end < 100:
-        end += start // 100 * 100
+        end += (start // 100) * 100
+        if end < start:
+            end += 100
     if end < start or end - start > 2:
         return None
     label = str(start) if end == start else f"{start}/{end}"
@@ -182,16 +200,18 @@ def _parse_edition_years(start_raw: str, end_raw: str | None) -> tuple[str, int,
 def extract_competition_edition(name: str | None) -> CompetitionEdition:
     """Separate an edition/season year (e.g. '- 2027', '(2026/27)', '2027 ...') from base name.
 
-    Preserves club/tier numbers and category markers ('1860', 'U19', 'U21', '1. Lig').
+    Preserves club/tier numbers and category markers ('1860', 'U19', 'U21', '1. Lig') as
+    well as historical competition names where a bare year is the only distinctive token
+    (e.g. '1905 Cup').
     """
     cleaned = " ".join(unicodedata.normalize("NFKC", name or "").strip().split())
     if not cleaned:
         return CompetitionEdition(base_name="")
-    for pattern, mode in (
-        (_EDITION_PARENS, "parens"),
-        (_EDITION_TRAILING, "trailing"),
-        (_EDITION_LEADING, "leading"),
-        (_EDITION_EMBEDDED, "embedded"),
+    for pattern in (
+        _EDITION_PARENS,
+        _EDITION_TRAILING,
+        _EDITION_LEADING,
+        _EDITION_EMBEDDED,
     ):
         match = pattern.search(cleaned)
         if not match:
@@ -200,12 +220,13 @@ def extract_competition_edition(name: str | None) -> CompetitionEdition:
         if parsed is None:
             continue
         label, start, end = parsed
-        if mode == "embedded":
-            candidate = f"{cleaned[: match.start()]} {cleaned[match.end() :]}"
-        else:
-            candidate = f"{cleaned[: match.start()]} {cleaned[match.end() :]}"
+        candidate = f"{cleaned[: match.start()]} {cleaned[match.end() :]}"
         candidate = _LEADING_SEP.sub("", _TRAILING_SEP.sub("", " ".join(candidate.split()))).strip()
         if not candidate:
+            continue
+        if match.group("end") is None and (
+            candidate.casefold() in _BARE_GENERIC_COMPETITION_NAMES or len(candidate) < 2
+        ):
             continue
         return CompetitionEdition(
             base_name=candidate,
@@ -214,13 +235,6 @@ def extract_competition_edition(name: str | None) -> CompetitionEdition:
             end_year=end,
         )
     return CompetitionEdition(base_name=cleaned)
-
-
-def dynamic_edition_year(reference: date | datetime | None = None) -> int:
-    """Return the current calendar year dynamically from the system clock (never hardcoded)."""
-    if reference is None:
-        return datetime.now(UTC).year
-    return reference.year
 
 
 # A part of one competition some sources print after its name ("Serie A - Relegation

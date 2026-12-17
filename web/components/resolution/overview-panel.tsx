@@ -111,6 +111,20 @@ export async function OverviewPanel() {
             </dd>
           </div>)}
         </dl>
+        <div className="border-t border-mf-high pt-2">
+          <p className="mf-muted mb-1 text-xs font-medium">Recent recurrences</p>
+          {overview.recurrence.recent_recurrences.length ? <ul className="max-h-40 space-y-1 overflow-y-auto text-xs">
+            {[...overview.recurrence.recent_recurrences]
+              .sort((a, b) => b.detected_at.localeCompare(a.detected_at))
+              .slice(0, 20)
+              .map((event) => <li key={`${event.entity_type}:${event.canonical_entity_key}:${event.recreating_event_id}`} className="flex flex-wrap items-baseline justify-between gap-x-2">
+                <span className="truncate font-medium">
+                  {event.entity_type.replace("_", " ")} · {event.root_cause}{event.provider_code ? ` (${event.provider_code})` : ""}
+                </span>
+                <span className="mf-muted shrink-0 tabular-nums">{checkedAt(event.detected_at)}</span>
+              </li>)}
+          </ul> : <p className="mf-muted text-xs">No recurrences detected in this window.</p>}
+        </div>
       </section>}
       {overview.worker_health && <section aria-label="Autonomous remediation worker health" className="grid gap-2 bg-mf-container p-3">
         <div className="flex items-baseline justify-between gap-2">

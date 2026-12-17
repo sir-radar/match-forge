@@ -133,8 +133,10 @@ func (application *App) resolutionDomainFailure(response http.ResponseWriter, in
 func (application *App) resolutionBridgeFailure(response http.ResponseWriter, input resolutionRequest, err error) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
+		application.logger.Warn("resolution bridge timed out", "operation", input.Operation, "error", err)
 		application.resolutionError(response, http.StatusGatewayTimeout, "timeout", "The request took too long. Narrow the filters or retry.", true, "")
 	case errors.Is(err, context.Canceled):
+		application.logger.Warn("resolution bridge cancelled", "operation", input.Operation, "error", err)
 		application.resolutionError(response, http.StatusServiceUnavailable, "cancelled", "The request was cancelled", true, "")
 	default:
 		reference := resolutionReference()

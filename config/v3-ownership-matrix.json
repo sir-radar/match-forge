@@ -1303,6 +1303,11 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "resolution_backlog_remediation_state": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
     "resolution_stage_settings": {
       "domain": "identity",
       "kind": "identity_decision",
