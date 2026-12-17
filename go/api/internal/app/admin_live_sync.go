@@ -227,6 +227,7 @@ func (application *App) liveSyncProviders(response http.ResponseWriter, request 
 			"btfscores_enabled":                    application.config.BTFScoresEnabled,
 			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
 			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
+			"soccerway_standings_enabled":          application.config.SoccerwayStandingsInterval > 0,
 			"soccerway_backfill_interval":          "0s",
 			"operational_sync_interval":            application.config.OperationalSyncInterval.String(),
 		},

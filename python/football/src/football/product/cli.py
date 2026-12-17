@@ -704,6 +704,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="Apply contextual matching and settlement to a bounded batch of open predictions",
     )
     backfill.add_argument("--limit", type=int, required=True)
+    standings_backfill = commands.add_parser(
+        "backfill-standings-snapshots",
+        help="Replay archived standings payloads into historical snapshots and latest standings",
+    )
+    standings_backfill.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    standings_backfill.add_argument("--limit", type=int)
+    standings_backfill.add_argument("--no-update-latest", action="store_true")
+    standings_sync = commands.add_parser(
+        "sync-standings",
+        help="Refresh provider standings snapshots and latest standings for active competitions",
+    )
+    standings_sync.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    standings_sync.add_argument("--competition")
+    standings_sync.add_argument("--season", type=int)
+    standings_sync.add_argument("--limit", type=int, default=50)
+    standings_sync.add_argument("--force", action="store_true")
+    sw_standings = commands.add_parser(
+        "soccerway-standings",
+        help="Refresh standings snapshots and latest standings from Soccerway",
+    )
+    sw_standings.add_argument("--competition")
+    sw_standings.add_argument("--limit", type=int, default=40)
+    sw_standings.add_argument("--all", action="store_true")
+    sw_standings.add_argument("--delay-ms", type=int, default=150)
+    sw_standings.add_argument("--force", action="store_true")
+    sw_standings.add_argument("--report", action="store_true")
     review = commands.add_parser("provider-mapping-review")
     review.add_argument("--provider", choices=("fotmob", "pitchapi"))
     review.add_argument("--limit", type=int, default=100)
@@ -924,6 +958,9 @@ def main(argv: list[str] | None = None) -> int:
         "fotmob-backlog-remediate",
         "fotmob-coach-backfill",
         "materialize-enrichment",
+        "backfill-standings-snapshots",
+        "sync-standings",
+        "soccerway-standings",
     }:
         return {
             "team-duplicate-census": run_census,
@@ -944,6 +981,9 @@ def main(argv: list[str] | None = None) -> int:
             "fotmob-backlog-remediate": _run_fotmob_remediation_command,
             "fotmob-coach-backfill": _run_fotmob_remediation_command,
             "materialize-enrichment": _run_materialize_enrichment,
+            "backfill-standings-snapshots": _run_standings_snapshot_backfill,
+            "sync-standings": _run_sync_standings,
+            "soccerway-standings": _run_soccerway_standings,
         }[args.command](args)
     if args.command == "development-provider-preview":
         return _run_development_provider_preview(args)
@@ -2241,6 +2281,175 @@ def _repair_coverage_gaps(
         "external_discovery": external_discovery,
         "fotmob_remediation": fotmob_remediation,
     }
+
+
+def _run_soccerway_standings(args: argparse.Namespace) -> int:
+    from football.product.soccerway_standings import (
+        standings_coverage_report,
+        sync_soccerway_standings,
+    )
+
+    with psycopg.connect(args.database_url, autocommit=True) as connection:
+        if args.report:
+            summary = standings_coverage_report(connection)
+        else:
+            client = SoccerwayClient(SoccerwaySource())
+            summary = sync_soccerway_standings(
+                connection,
+                client,
+                competition=args.competition,
+                limit=None if args.all else args.limit,
+                force=args.force,
+                delay_seconds=max(0, args.delay_ms) / 1000.0,
+            )
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _run_standings_snapshot_backfill(args: argparse.Namespace) -> int:
+    from football.product.standings_backfill import backfill_standings_from_source_snapshots
+
+    with psycopg.connect(args.database_url) as connection:
+        summary = backfill_standings_from_source_snapshots(
+            connection,
+            args.data_root,
+            limit=args.limit,
+            update_latest=not args.no_update_latest,
+        )
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _sync_one_competition_standings(
+    sync: ProductSync,
+    client: ApiFootballClient,
+    *,
+    api_key: str,
+    history_fallback: FootballDataOrgClient | None,
+    comp_id: UUID,
+    comp_name: str,
+    league_id: int,
+    season: int,
+    force: bool,
+    summary: dict[str, Any],
+) -> None:
+    from football.product.identity_crosswalks import FOOTBALL_DATA_COMPETITIONS
+
+    if not force and sync._has_fresh_standings_snapshot(league_id, season):
+        summary["skipped_fresh"] += 1
+        return
+    standings_response = None
+    if api_key:
+        try:
+            standings_response = client.standings(league_id, season)
+        except ApiFootballError as exc:
+            summary["errors"].append(f"{comp_name} (api_football): {exc}")
+    if standings_response is not None and standings_response.rows:
+        snap_id = sync._record_response(f"standings-{league_id}-{season}", standings_response)
+        stored = sync._store_standings(
+            standings_response.rows, snap_id, standings_response.fetched_at
+        )
+        if stored > 0:
+            summary["competitions_updated"] += 1
+            summary["rows_stored"] += stored
+        return
+    if history_fallback is not None and league_id in FOOTBALL_DATA_COMPETITIONS:
+        try:
+            fb = sync._fallback_standings(league_id, season)
+        except FootballDataOrgError as exc:
+            summary["errors"].append(f"{comp_name} (football_data_org): {exc}")
+            fb = None
+        if fb is not None and fb.rows:
+            snap_id = sync._record_fallback_response(f"standings-{league_id}-{season}", fb)
+            stored = sync._store_fallback_standings(
+                fb.rows, comp_id, snap_id, fb.fetched_at, season_label=str(season)
+            )
+            if stored > 0:
+                summary["competitions_updated"] += 1
+                summary["rows_stored"] += stored
+
+
+def _run_sync_standings(args: argparse.Namespace) -> int:
+    api_key = os.environ.get("API_FOOTBALL_API_KEY", "").strip()
+    fallback_token = os.environ.get("FOOTBALL_DATA_DOT_ORG_API_TOKEN", "").strip()
+    if not api_key and not fallback_token:
+        raise SystemExit(
+            "API_FOOTBALL_API_KEY or FOOTBALL_DATA_DOT_ORG_API_TOKEN is required for sync-standings"
+        )
+    history_fallback = FootballDataOrgClient(fallback_token) if fallback_token else None
+    client = (
+        ApiFootballClient(api_key, request_budget=PostgresApiFootballBudget(args.database_url))
+        if api_key
+        else ApiFootballClient("unused-when-fallback-only")
+    )
+
+    with psycopg.connect(args.database_url) as connection:
+        sync = _product_sync()(
+            connection,
+            client,
+            args.data_root,
+            MODEL_ARTIFACT_PATH,
+            history_fallback,
+        )
+        filters = [
+            "f.kickoff_at >= clock_timestamp() - interval '7 days'",
+            "f.kickoff_at <= clock_timestamp() + interval '14 days'",
+            "c.competition_type IN ('LEAGUE', 'CUP')",
+        ]
+        params: list[Any] = []
+        if args.competition:
+            filters.append("(c.name ILIKE %s OR c.competition_id::text = %s)")
+            params.extend([f"%{args.competition}%", args.competition])
+        rows = connection.execute(
+            f"""
+            SELECT DISTINCT
+                c.competition_id,
+                c.name,
+                c.season_label,
+                cpm.provider_competition_id
+            FROM football.product_competitions c
+            JOIN football.product_fixtures f ON f.competition_id = c.competition_id
+            JOIN football.competition_provider_mappings cpm
+              ON football.product_competition_root(cpm.competition_id) = c.competition_id
+            JOIN football.providers p ON p.id = cpm.provider_id
+            WHERE p.code = 'api_football'
+              AND cpm.valid_to IS NULL
+              AND {' AND '.join(filters)}
+            ORDER BY c.name
+            LIMIT %s
+            """,
+            [*params, args.limit],
+        ).fetchall()
+
+        summary: dict[str, Any] = {
+            "competitions_scanned": len(rows),
+            "competitions_updated": 0,
+            "rows_stored": 0,
+            "skipped_fresh": 0,
+            "errors": [],
+        }
+        for comp_id, comp_name, season_label, raw_league_id in rows:
+            if not str(raw_league_id).isdecimal():
+                continue
+            season = args.season or (
+                int(str(season_label)[:4])
+                if len(str(season_label)) >= 4 and str(season_label)[:4].isdecimal()
+                else datetime.now(UTC).year
+            )
+            _sync_one_competition_standings(
+                sync,
+                client,
+                api_key=api_key,
+                history_fallback=history_fallback,
+                comp_id=comp_id,
+                comp_name=comp_name,
+                league_id=int(raw_league_id),
+                season=season,
+                force=args.force,
+                summary=summary,
+            )
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
 
 
 def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:

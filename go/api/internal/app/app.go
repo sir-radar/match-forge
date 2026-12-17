@@ -226,6 +226,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-live", application.startSync(SyncSoccerwayLive))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-backfill", application.startSync(SyncSoccerwayBackfill))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-fixtures", application.startSync(SyncSoccerwayFixtures))
+	mux.HandleFunc("POST /v1/admin/sync/soccerway-standings", application.startSync(SyncSoccerwayStandings))
 	mux.HandleFunc("POST /v1/admin/sync/soccervital", application.startSync(SyncSoccerVital))
 	mux.HandleFunc("POST /v1/admin/sync/soccervital-live", application.startSync(SyncSoccerVitalLive))
 	mux.HandleFunc("POST /v1/admin/sync/btfscores", application.startSync(SyncBTFScores))
@@ -308,6 +309,9 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	application.startSoccerwaySchedule(ctx)
 	if application.config.SoccerwayFixturesInterval > 0 {
 		go application.runSoccerwayFixtureSchedule(ctx)
+	}
+	if application.config.SoccerwayStandingsInterval > 0 {
+		go application.runSoccerwayStandingsSchedule(ctx)
 	}
 	if application.config.SoccerVitalEnabled && application.config.SoccerVitalSyncInterval > 0 {
 		go application.runSoccerVitalSyncSchedule(ctx)

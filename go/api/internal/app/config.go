@@ -80,6 +80,9 @@ type Config struct {
 	// minutes; MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL). Zero turns it off, as does
 	// disabling Soccerway; Full Sync then acquires no Soccerway fixtures.
 	SoccerwayFixturesInterval time.Duration
+	// SoccerwayStandingsInterval schedules SOCCERWAY_STANDINGS (default fifteen
+	// minutes; MATCHFORGE_SOCCERWAY_STANDINGS_SECONDS). Zero turns it off.
+	SoccerwayStandingsInterval time.Duration
 	// SoccerVitalEnabled reflects MATCHFORGE_SOCCERVITAL_ENABLED (default true).
 	SoccerVitalEnabled bool
 	// SoccerVitalLiveEnabled schedules SOCCERVITAL_LIVE (opt-in via MATCHFORGE_SOCCERVITAL_LIVE_ENABLED=true).
@@ -140,6 +143,10 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	soccerwayStandings, err := soccerwayStandingsIntervalFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	soccerVitalEnabled, soccerVitalLive, soccerVitalInterval, soccerVitalLimit, err := soccerVitalConfigFromEnv()
 	if err != nil {
 		return Config{}, err
@@ -182,6 +189,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		SoccerwayLiveEnabled:       soccerwayLive,
 		SoccerwayBackfillInterval:  soccerwayBackfill,
 		SoccerwayFixturesInterval:  soccerwayFixtures,
+		SoccerwayStandingsInterval: soccerwayStandings,
 		SoccerVitalEnabled:         soccerVitalEnabled,
 		SoccerVitalLiveEnabled:     soccerVitalLive,
 		SoccerVitalSyncInterval:    soccerVitalInterval,
@@ -318,6 +326,22 @@ func soccerwayFixturesIntervalFromEnv() (time.Duration, error) {
 		return 0, nil
 	}
 	return durationFromEnv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", soccerwayFixturesInterval)
+}
+
+func soccerwayStandingsIntervalFromEnv() (time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) == "false" ||
+		strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_STANDINGS_SECONDS")) == "0" {
+		return 0, nil
+	}
+	raw := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_STANDINGS_SECONDS"))
+	if raw == "" {
+		return soccerwayFixturesInterval, nil
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 0 {
+		return 0, fmt.Errorf("invalid MATCHFORGE_SOCCERWAY_STANDINGS_SECONDS %q", raw)
+	}
+	return time.Duration(seconds) * time.Second, nil
 }
 
 const defaultSoccerVitalSyncInterval = 0

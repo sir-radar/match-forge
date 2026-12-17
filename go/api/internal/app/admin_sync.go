@@ -113,7 +113,8 @@ const (
 	// fixtures on its own SOCCERWAY_FIXTURES lane (#910), so historical backfill and
 	// identity reconciliation can neither delay nor duplicate it. Full Sync joins a
 	// running one, and the schedule waits while Full Sync reads Soccerway itself.
-	SyncSoccerwayFixtures SyncType = "SOCCERWAY_FIXTURES"
+	SyncSoccerwayFixtures  SyncType = "SOCCERWAY_FIXTURES"
+	SyncSoccerwayStandings SyncType = "SOCCERWAY_STANDINGS"
 	// SyncProviderIntegrity runs one read-only provider integrity assessment on its
 	// own PROVIDER_INTEGRITY lane; it writes only assessment rows.
 	SyncProviderIntegrity SyncType = "PROVIDER_INTEGRITY"
@@ -1090,7 +1091,7 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
 	switch request.Type {
 	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill,
-		SyncSoccerwayFixtures, SyncSoccerVital, SyncBTFScores, SyncBTFScoresLive:
+		SyncSoccerwayFixtures, SyncSoccerwayStandings, SyncSoccerVital, SyncBTFScores, SyncBTFScoresLive:
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
 		}
@@ -2347,6 +2348,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncSoccerwayLive:            "soccerway-live",
 		SyncSoccerwayBackfill:        "soccerway-backfill",
 		SyncSoccerwayFixtures:        "soccerway-fixtures",
+		SyncSoccerwayStandings:       "soccerway-standings",
 		SyncProviderCoverageAudit:    "coverage-audit",
 		SyncCoverageGapRepair:        "repair-coverage-gaps",
 		SyncRetryRecoverableMappings: "retry-recoverable-mappings",
@@ -2389,6 +2391,10 @@ func appendSoccerwayFixturesArgs(args []string, request SyncRequest) []string {
 	return args
 }
 
+func appendSoccerwayStandingsArgs(args []string, _ SyncRequest) []string {
+	return append(args, "--limit", "40")
+}
+
 func appendPendingOnlyArgs(args []string, request SyncRequest) []string {
 	if request.PendingOnly {
 		return append(args, "--pending-only")
@@ -2414,6 +2420,7 @@ var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
 	SyncOfficialSources:          appendOfficialSourceArgs,
 	SyncSoccerwayBackfill:        appendSoccerwayBackfillArgs,
 	SyncSoccerwayFixtures:        appendSoccerwayFixturesArgs,
+	SyncSoccerwayStandings:       appendSoccerwayStandingsArgs,
 	SyncSoccerVital:              appendSoccerVitalArgs,
 	SyncSoccerVitalLive:          appendSoccerVitalArgs,
 	SyncHistoryBackfill:          appendHistorySyncArgs,
@@ -2604,6 +2611,7 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 			"soccerway_automatic_backfill_enabled": false,
 			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
 			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
+			"soccerway_standings_enabled":          application.config.SoccerwayStandingsInterval > 0,
 			"btfscores_enabled":                    application.config.BTFScoresEnabled,
 		},
 		"full_sync_schedule": application.fullSyncScheduleView(time.Now()),

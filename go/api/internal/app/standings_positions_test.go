@@ -33,6 +33,19 @@ func TestClassifyFixtureStandingScope(t *testing.T) {
 			wantScope:    standingScopeLeague,
 		},
 		{
+			name:         "unknown competition type without knockout round",
+			comp:         Competition{Name: "GFA League", Type: "UNKNOWN"},
+			round:        nil,
+			wantEligible: true,
+			wantScope:    standingScopeLeague,
+		},
+		{
+			name:         "unknown competition type knockout round hidden",
+			comp:         Competition{Name: "Super Cup", Type: "UNKNOWN"},
+			round:        strPtr("Final"),
+			wantEligible: false,
+		},
+		{
 			name:         "league relegation playoff is excluded",
 			comp:         Competition{Name: "Bundesliga", Type: "LEAGUE"},
 			round:        strPtr("Relegation Play-offs"),
@@ -489,9 +502,25 @@ func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
 		day.Add(-time.Hour), map[string]int{cupHome: 2, cupAway: 4})
 	cupFix := seedFixture(cupComp, cupHome, cupAway, cupSeason, day, "FINISHED", "Group Stage - 3")
 
+	// 6. Prior-season snapshot in product_standings_snapshots must not block current-season fallback in product_standings.
+	crossComp, crossHome, crossAway, crossSeason := seedServingFixtureIdentities(t, pool, "Cross Season Fallback League")
+	mustExec(t, pool, `UPDATE football.product_competitions SET competition_type = 'LEAGUE', season_label = '2026' WHERE competition_id = $1`, crossComp)
+	insertSnapshot(crossComp, "2024", "", "", "api_football", "PROVIDER_OBSERVED", "COMPLETE",
+		day.Add(-3*time.Hour), map[string]int{crossHome: 10, crossAway: 11})
+	mustExec(t, pool, `
+		INSERT INTO football.product_standings (
+			competition_id, team_id, position, played, won, drawn, lost,
+			goals_for, goals_against, goal_difference, points,
+			source_provider_code, updated_at, stage, group_name, season_label
+		) VALUES
+			($1, $2, 3, 10, 6, 2, 2, 18, 9, 9, 20, 'football_data_org', $4, '', '', '2026'),
+			($1, $3, 7, 10, 4, 3, 3, 14, 12, 2, 15, 'football_data_org', $4, '', '', '2026')
+	`, crossComp, crossHome, crossAway, now.Add(-time.Hour))
+	crossFix := seedFixture(crossComp, crossHome, crossAway, crossSeason, now.Add(24*time.Hour), "SCHEDULED", "Round 11")
+
 	groups, err := store.Fixtures(ctx, FixtureFilters{
 		Start: day.Add(-2 * time.Hour),
-		End:   now.Add(time.Hour),
+		End:   now.Add(48 * time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("Fixtures failed: %v", err)
@@ -501,6 +530,11 @@ func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
 		for _, f := range g.Fixtures {
 			byID[f.ID] = f
 		}
+	}
+
+	if got := byID[crossFix]; got.Home.Standing == nil || got.Home.Standing.Position != 3 ||
+		got.Away.Standing == nil || got.Away.Standing.Position != 7 {
+		t.Fatalf("crossFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
 	}
 
 	if got := byID[earlyFix]; got.Home.Standing == nil || got.Home.Standing.Position != 4 ||
@@ -529,5 +563,47 @@ func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
 	if got := byID[cupFix]; got.Home.Standing == nil || got.Home.Standing.Position != 2 ||
 		got.Home.Standing.Group != "Group B" || got.Home.Standing.Label != "2nd in Group B standings at kickoff" {
 		t.Fatalf("cupFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
+	}
+}
+
+func TestResolveLeaguePhaseAndSplitGroupSnapshots(t *testing.T) {
+	now := time.Now().UTC()
+	fix := Fixture{
+		ID:        "fix-1",
+		Status:    "SCHEDULED",
+		KickoffAt: now.Add(2 * time.Hour),
+		Home:      Team{ID: "h1", Name: "East A"},
+		Away:      Team{ID: "a1", Name: "East B"},
+	}
+	eastSnap := newStandingSnapshot("s1", "c1", "2026", "LEAGUE_PHASE", "east", now.Add(-time.Hour))
+	eastSnap.addEntry("h1", 2)
+	eastSnap.addEntry("a1", 5)
+	westSnap := newStandingSnapshot("s2", "c1", "2026", "LEAGUE_PHASE", "west", now.Add(-time.Hour))
+	westSnap.addEntry("other1", 1)
+	westSnap.addEntry("other2", 2)
+	snaps := []*standingSnapshot{eastSnap, westSnap}
+
+	if !hasEligibleSnapshot(snaps, standingScopeLeaguePhase, "", "2026", fix, now) {
+		t.Fatalf("expected LEAGUE_PHASE with east/west groups to be eligible")
+	}
+	_, homePos, awayPos := resolveFromSnapshots(snaps, standingScopeLeaguePhase, "", "2026", fix, now)
+	if homePos != 2 || awayPos != 5 {
+		t.Fatalf("got (%d, %d), want (2, 5)", homePos, awayPos)
+	}
+
+	// Split league (e.g. FAW Championship Cymru North / Cymru South)
+	northSnap := newStandingSnapshot("s3", "c2", "2026", "GROUP", "cymru north", now.Add(-time.Hour))
+	northSnap.addEntry("h1", 1)
+	northSnap.addEntry("a1", 4)
+	southSnap := newStandingSnapshot("s4", "c2", "2026", "GROUP", "cymru south", now.Add(-time.Hour))
+	southSnap.addEntry("other1", 1)
+	southSnap.addEntry("other2", 2)
+	splitSnaps := []*standingSnapshot{northSnap, southSnap}
+	if !hasEligibleSnapshot(splitSnaps, standingScopeLeague, "", "2026", fix, now) {
+		t.Fatalf("expected split-group LEAGUE snapshots to be eligible")
+	}
+	_, sh, sa := resolveFromSnapshots(splitSnaps, standingScopeLeague, "", "2026", fix, now)
+	if sh != 1 || sa != 4 {
+		t.Fatalf("got (%d, %d), want (1, 4)", sh, sa)
 	}
 }

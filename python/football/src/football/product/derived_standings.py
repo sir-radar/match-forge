@@ -80,6 +80,18 @@ def calculate_standings(
             str(item[0]),
         ),
     )
+    existing_provider = connection.execute(
+        """
+        SELECT 1
+        FROM football.product_standings
+        WHERE competition_id = %s
+          AND source_provider_code <> %s
+        LIMIT 1
+        """,
+        (competition_id, DERIVED),
+    ).fetchone()
+    if existing_provider is not None:
+        return 0
     connection.execute(
         "DELETE FROM football.product_standings WHERE competition_id = %s", (competition_id,)
     )

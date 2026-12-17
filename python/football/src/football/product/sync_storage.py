@@ -46,6 +46,7 @@ from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY, exact_provider_
 from football.product.standings_snapshots import (
     StandingRowInput,
     ValidatedStandingTable,
+    load_competition_team_index,
     parse_provider_timestamp,
     persist_standings_snapshot,
     validate_standing_table,
@@ -1338,6 +1339,7 @@ class ProductStorageMixin(ProductIdentityMixin):
             if isinstance((raw_group := row.get("_standing_group")), str) and raw_group.strip()
         }
         multi_group = len(distinct_groups) > 1
+        team_index = load_competition_team_index(self.connection, competition_id)
         grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
         for row in rows:
             values = (
@@ -1361,7 +1363,12 @@ class ProductStorageMixin(ProductIdentityMixin):
             if multi_group and not group_name:
                 continue
             team = _mapping(row, "team")
-            team_id = self._fallback_team_id(team, snapshot_id, observed_at)
+            mapped_team_id = self._fallback_team_id(team, snapshot_id, observed_at)
+            team_id = team_index.resolve(
+                mapped_team_id, (team.get("name"), team.get("shortName"))
+            )
+            if team_id is None:
+                continue
             grouped.setdefault((stage, group_name), []).append(
                 StandingRowInput(
                     team_id=team_id,
@@ -1438,6 +1445,61 @@ class ProductStorageMixin(ProductIdentityMixin):
                     (observed_at, PROVIDER_CODE, str(league_id)),
                 )
 
+    def _parse_api_football_standings_rows(
+        self,
+        competition_id: UUID,
+        country: str,
+        groups: list[list[Mapping[str, Any]]],
+        snapshot_id: UUID,
+        observed_at: datetime,
+    ) -> dict[tuple[str, str], list[StandingRowInput]]:
+        multi_group = len(groups) > 1
+        team_index = load_competition_team_index(self.connection, competition_id)
+        grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
+        for group_rows in groups:
+            for row in group_rows:
+                stage, group_name = _normalize_standing_scope(
+                    None, row.get("group"), multi_group=multi_group
+                )
+                if multi_group and not group_name:
+                    continue
+                all_results = _mapping(row, "all")
+                goals = _mapping(all_results, "goals")
+                values = (
+                    row.get("rank"),
+                    all_results.get("played"),
+                    all_results.get("win"),
+                    all_results.get("draw"),
+                    all_results.get("lose"),
+                    goals.get("for"),
+                    goals.get("against"),
+                    row.get("goalsDiff"),
+                    row.get("points"),
+                )
+                if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
+                    continue
+                team = _mapping(row, "team")
+                mapped_team_id = self._team_id(team, country, snapshot_id, observed_at)
+                team_id = team_index.resolve(mapped_team_id, (team.get("name"),))
+                if team_id is None:
+                    continue
+                grouped.setdefault((stage, group_name), []).append(
+                    StandingRowInput(
+                        team_id=team_id,
+                        position=cast(int, values[0]),
+                        played=cast(int, values[1]),
+                        won=cast(int, values[2]),
+                        drawn=cast(int, values[3]),
+                        lost=cast(int, values[4]),
+                        goals_for=cast(int, values[5]),
+                        goals_against=cast(int, values[6]),
+                        goal_difference=cast(int, values[7]),
+                        points=cast(int, values[8]),
+                        provider_updated_at=parse_provider_timestamp(row.get("update")),
+                    )
+                )
+        return grouped
+
     def _store_standings(
         self, rows: Sequence[Mapping[str, Any]], snapshot_id: UUID, observed_at: datetime
     ) -> int:
@@ -1450,56 +1512,13 @@ class ProductStorageMixin(ProductIdentityMixin):
             groups = cast(list[list[Mapping[str, Any]]], league.get("standings", []))
             if not groups:
                 continue
-            multi_group = len(groups) > 1
-            grouped: dict[tuple[str, str], list[StandingRowInput]] = {}
-            for group_rows in groups:
-                for row in group_rows:
-                    stage, group_name = _normalize_standing_scope(
-                        None, row.get("group"), multi_group=multi_group
-                    )
-                    if multi_group and not group_name:
-                        continue
-                    all_results = _mapping(row, "all")
-                    goals = _mapping(all_results, "goals")
-                    values = (
-                        row.get("rank"),
-                        all_results.get("played"),
-                        all_results.get("win"),
-                        all_results.get("draw"),
-                        all_results.get("lose"),
-                        goals.get("for"),
-                        goals.get("against"),
-                        row.get("goalsDiff"),
-                        row.get("points"),
-                    )
-                    if any(
-                        isinstance(value, bool) or not isinstance(value, int) for value in values
-                    ):
-                        continue
-                    team = _mapping(row, "team")
-                    team_id = self._team_id(
-                        team,
-                        str(league.get("country") or ""),
-                        snapshot_id,
-                        observed_at,
-                    )
-                    if team_id is None:
-                        continue
-                    grouped.setdefault((stage, group_name), []).append(
-                        StandingRowInput(
-                            team_id=team_id,
-                            position=cast(int, values[0]),
-                            played=cast(int, values[1]),
-                            won=cast(int, values[2]),
-                            drawn=cast(int, values[3]),
-                            lost=cast(int, values[4]),
-                            goals_for=cast(int, values[5]),
-                            goals_against=cast(int, values[6]),
-                            goal_difference=cast(int, values[7]),
-                            points=cast(int, values[8]),
-                            provider_updated_at=parse_provider_timestamp(row.get("update")),
-                        )
-                    )
+            grouped = self._parse_api_football_standings_rows(
+                competition_id,
+                str(league.get("country") or ""),
+                groups,
+                snapshot_id,
+                observed_at,
+            )
             validated = [
                 table
                 for (stage, group_name), table_rows in grouped.items()
@@ -1549,9 +1568,16 @@ class ProductStorageMixin(ProductIdentityMixin):
     ) -> int:
         self._reset_standings(competition_id)
         count = 0
+        seen_teams: set[UUID] = set()
+        seen_positions: set[tuple[str, str, int]] = set()
         with self.connection.cursor() as cursor:
             for table in tables:
                 for row in table.rows:
+                    pos_key = (table.stage, table.group_name, row.position)
+                    if row.team_id in seen_teams or pos_key in seen_positions:
+                        continue
+                    seen_teams.add(row.team_id)
+                    seen_positions.add(pos_key)
                     cursor.execute(
                         """
                         INSERT INTO football.product_standings (
@@ -1618,23 +1644,36 @@ def _normalize_standing_text(value: object) -> str:
 
 
 def _normalize_standing_scope(
-    raw_stage: object, raw_group: object, *, multi_group: bool
+    raw_stage: object,
+    raw_group: object,
+    *,
+    multi_group: bool,
+    multi_stage: bool = False,
 ) -> tuple[str, str]:
     stage_text = _normalize_standing_text(raw_stage)
     group_text = _normalize_standing_text(raw_group)
 
     if "league phase" in stage_text or "league stage" in stage_text:
-        return "LEAGUE_PHASE", ""
+        return "LEAGUE_PHASE", group_text
     if "league phase" in group_text or "league stage" in group_text:
         return "LEAGUE_PHASE", ""
 
+    distinct_stage = (
+        stage_text.upper()
+        if multi_stage and stage_text and stage_text not in {"main", "regular season"}
+        else ""
+    )
+
     match = _STANDING_GROUP_RE.search(group_text)
     if match is not None and match.group(1) not in {"stage", "phase"}:
-        return "GROUP", f"group {match.group(1)}"
+        return distinct_stage or "GROUP", f"group {match.group(1)}"
 
     if multi_group:
         if group_text:
-            return "GROUP", group_text
+            return distinct_stage or "GROUP", group_text
         return "", ""
+
+    if distinct_stage:
+        return distinct_stage, ""
 
     return "", ""

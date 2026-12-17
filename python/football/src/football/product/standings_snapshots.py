@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -10,9 +11,336 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.identity.names import normalize_team_name
 from football.product.domain import sha256_json
 
 _DEDUP_WINDOW_SECONDS = 6 * 3600
+_CLUB_AFFIXES = frozenset({
+    "1",
+    "04",
+    "05",
+    "65",
+    "1907",
+    "1909",
+    "1913",
+    "ac",
+    "acf",
+    "as",
+    "bk",
+    "ca",
+    "cd",
+    "cfc",
+    "club",
+    "cr",
+    "cs",
+    "de",
+    "e",
+    "ec",
+    "fk",
+    "fsv",
+    "gnk",
+    "hjk",
+    "if",
+    "ik",
+    "lisboa",
+    "nk",
+    "rb",
+    "rc",
+    "rcd",
+    "sbv",
+    "sd",
+    "se",
+    "sk",
+    "sl",
+    "sport",
+    "ss",
+    "ssc",
+    "sv",
+    "tsg",
+    "ud",
+    "us",
+    "vfb",
+    "vfl",
+})
+_YEAR_TOKEN_RE = re.compile(r"^\d{4}$")
+
+
+def _strip_club_affixes(normalized: str) -> str:
+    tokens = [
+        tok
+        for tok in normalized.split()
+        if tok not in _CLUB_AFFIXES and not _YEAR_TOKEN_RE.match(tok)
+    ]
+    return " ".join(tokens) if tokens else normalized
+
+
+_NON_NATION_COUNTRIES = frozenset({
+    "",
+    "unknown",
+    "world",
+    "europe",
+    "asia",
+    "africa",
+    "south america",
+    "north & central america",
+    "north/central america",
+    "oceania",
+    "international",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class CompetitionTeamIndex:
+    """Competition-scoped canonical team lookup for resolving standings rows."""
+
+    participant_ids: frozenset[UUID]
+    active_ids: frozenset[UUID]
+    active_by_name: dict[str, set[UUID]]
+    all_by_name: dict[str, set[UUID]]
+    active_by_stripped: dict[str, set[UUID]]
+    all_by_stripped: dict[str, set[UUID]]
+    verified_ids: frozenset[UUID] = frozenset()
+    verified_by_name: dict[str, set[UUID]] | None = None
+    verified_by_stripped: dict[str, set[UUID]] | None = None
+    country_by_name: dict[str, set[UUID]] | None = None
+    verified_fixture_counts: dict[UUID, int] | None = None
+
+    @staticmethod
+    def _unique_match(
+        lookups: Sequence[tuple[dict[str, set[UUID]], list[str]]],
+        *,
+        exclude_ids: frozenset[UUID] = frozenset(),
+        counts: dict[UUID, int] | None = None,
+    ) -> UUID | None:
+        for index, keys in lookups:
+            matched: set[UUID] = set()
+            for key in keys:
+                matched |= index.get(key, set())
+            if exclude_ids:
+                matched = matched - exclude_ids
+            if len(matched) == 1:
+                return next(iter(matched))
+            if len(matched) > 1 and counts:
+                ranked = sorted(matched, key=lambda uid: counts.get(uid, 0), reverse=True)
+                top = counts.get(ranked[0], 0)
+                second = counts.get(ranked[1], 0)
+                if top >= 3 and top >= 3 * second:
+                    return ranked[0]
+        return None
+
+    def _match_verified(
+        self,
+        normalized: list[str],
+        stripped: list[str],
+        exclude_ids: frozenset[UUID],
+    ) -> UUID | None:
+        if not normalized or self.verified_by_name is None:
+            return None
+        lookups: list[tuple[dict[str, set[UUID]], list[str]]] = [
+            (self.verified_by_name, normalized)
+        ]
+        if self.verified_by_stripped is not None:
+            lookups.append((self.verified_by_stripped, stripped))
+        return self._unique_match(
+            lookups, exclude_ids=exclude_ids, counts=self.verified_fixture_counts
+        )
+
+    def _match_fallback(
+        self,
+        normalized: list[str],
+        stripped: list[str],
+        exclude_ids: frozenset[UUID],
+    ) -> UUID | None:
+        if not normalized:
+            return None
+        lookups: list[tuple[dict[str, set[UUID]], list[str]]] = [
+            (self.all_by_name, normalized),
+            (self.all_by_stripped, stripped),
+        ]
+        if self.country_by_name is not None:
+            lookups.append((self.country_by_name, normalized))
+        return self._unique_match(lookups, exclude_ids=exclude_ids)
+
+    def resolve(
+        self,
+        mapped_team_id: UUID | None,
+        candidate_names: Iterable[object],
+        *,
+        exclude_ids: frozenset[UUID] = frozenset(),
+    ) -> UUID | None:
+        if mapped_team_id is not None and mapped_team_id in self.verified_ids:
+            return mapped_team_id
+
+        normalized = [
+            norm
+            for raw in candidate_names
+            if isinstance(raw, str) and raw.strip() and (norm := normalize_team_name(raw))
+        ]
+        stripped = [_strip_club_affixes(norm) for norm in normalized]
+
+        verified_match = self._match_verified(normalized, stripped, exclude_ids)
+        if verified_match is not None:
+            return verified_match
+
+        if mapped_team_id is not None and mapped_team_id in self.participant_ids:
+            return mapped_team_id
+
+        if mapped_team_id is not None and mapped_team_id in self.active_ids:
+            return mapped_team_id
+
+        if normalized:
+            active_match = self._unique_match(
+                ((self.active_by_name, normalized), (self.active_by_stripped, stripped)),
+                exclude_ids=exclude_ids,
+            )
+            if active_match is not None:
+                return active_match
+
+        if mapped_team_id is not None:
+            return mapped_team_id
+
+        return self._match_fallback(normalized, stripped, exclude_ids)
+
+
+def _index_team_names(
+    names: set[str],
+    team_uuid: UUID,
+    by_name: dict[str, set[UUID]],
+    by_stripped: dict[str, set[UUID]] | None = None,
+) -> None:
+    for norm in names:
+        if not norm:
+            continue
+        by_name.setdefault(norm, set()).add(team_uuid)
+        if by_stripped is not None:
+            by_stripped.setdefault(_strip_club_affixes(norm), set()).add(team_uuid)
+
+
+def _normalized_names(pt_name: object, alias_norm: object) -> set[str]:
+    names: set[str] = set()
+    if isinstance(pt_name, str) and pt_name.strip():
+        names.add(normalize_team_name(pt_name))
+    if isinstance(alias_norm, str) and alias_norm.strip():
+        names.add(alias_norm.strip())
+        names.add(normalize_team_name(alias_norm))
+    return names
+
+
+def _load_country_team_names(
+    connection: Connection[Any], competition_id: UUID
+) -> dict[str, set[UUID]]:
+    country_by_name: dict[str, set[UUID]] = {}
+    comp_cursor = connection.execute(
+        "SELECT country FROM football.product_competitions WHERE competition_id = %s",
+        (competition_id,),
+    )
+    comp_row = comp_cursor.fetchone() if hasattr(comp_cursor, "fetchone") else None
+    comp_country = str(comp_row[0]).strip() if comp_row and comp_row[0] else ""
+    if comp_country.lower() in _NON_NATION_COUNTRIES:
+        return country_by_name
+    c_cursor = connection.execute(
+        """
+        SELECT DISTINCT
+            football.product_team_merge_at(pt.team_id, statement_timestamp()) AS cid,
+            pt.name,
+            peta.normalized_name
+        FROM football.product_teams pt
+        LEFT JOIN football.product_effective_team_aliases peta
+          ON football.product_team_merge_at(peta.team_id, statement_timestamp()) = pt.team_id
+        WHERE lower(pt.country) = lower(%s)
+        """,
+        (comp_country,),
+    )
+    c_rows = c_cursor.fetchall() if hasattr(c_cursor, "fetchall") else []
+    for cid, pt_name, alias_norm in c_rows:
+        _index_team_names(_normalized_names(pt_name, alias_norm), cast(UUID, cid), country_by_name)
+    return country_by_name
+
+
+def load_competition_team_index(
+    connection: Connection[Any], competition_id: UUID
+) -> CompetitionTeamIndex:
+    """Load canonical teams participating in a competition's fixtures."""
+    cursor = connection.execute(
+        """
+        WITH comp_teams AS (
+            SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS cid,
+                   bool_or(
+                       kickoff_at >= clock_timestamp() - interval '30 days'
+                       AND kickoff_at <= clock_timestamp() + interval '60 days'
+                   ) AS is_active,
+                   bool_or(identity_status = 'VERIFIED') AS is_verified,
+                   COUNT(*) FILTER (
+                       WHERE identity_status = 'VERIFIED'
+                         AND kickoff_at >= clock_timestamp() - interval '30 days'
+                         AND kickoff_at <= clock_timestamp() + interval '60 days'
+                   ) AS verified_count
+            FROM (
+                SELECT home_team_id AS team_id, kickoff_at, identity_status
+                FROM football.product_fixtures
+                WHERE competition_id = %s
+                UNION ALL
+                SELECT away_team_id AS team_id, kickoff_at, identity_status
+                FROM football.product_fixtures
+                WHERE competition_id = %s
+            ) participants
+            GROUP BY 1
+        )
+        SELECT DISTINCT
+            ct.cid,
+            pt.name,
+            peta.normalized_name,
+            ct.is_active,
+            ct.is_verified,
+            ct.verified_count
+        FROM comp_teams ct
+        JOIN football.product_teams pt ON pt.team_id = ct.cid
+        LEFT JOIN football.product_effective_team_aliases peta
+          ON football.product_team_merge_at(peta.team_id, statement_timestamp()) = ct.cid
+        """,
+        (competition_id, competition_id),
+    )
+    rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
+
+    participant_ids: set[UUID] = set()
+    active_ids: set[UUID] = set()
+    verified_ids: set[UUID] = set()
+    active_by_name: dict[str, set[UUID]] = {}
+    all_by_name: dict[str, set[UUID]] = {}
+    active_by_stripped: dict[str, set[UUID]] = {}
+    all_by_stripped: dict[str, set[UUID]] = {}
+    verified_by_name: dict[str, set[UUID]] = {}
+    verified_by_stripped: dict[str, set[UUID]] = {}
+    verified_fixture_counts: dict[UUID, int] = {}
+
+    for cid, pt_name, alias_norm, is_active, is_verified, verified_count in rows:
+        team_uuid = cast(UUID, cid)
+        participant_ids.add(team_uuid)
+        if is_active:
+            active_ids.add(team_uuid)
+        if is_verified:
+            verified_ids.add(team_uuid)
+            verified_fixture_counts[team_uuid] = int(verified_count or 0)
+        names = _normalized_names(pt_name, alias_norm)
+        _index_team_names(names, team_uuid, all_by_name, all_by_stripped)
+        if is_active:
+            _index_team_names(names, team_uuid, active_by_name, active_by_stripped)
+        if is_verified:
+            _index_team_names(names, team_uuid, verified_by_name, verified_by_stripped)
+
+    return CompetitionTeamIndex(
+        participant_ids=frozenset(participant_ids),
+        active_ids=frozenset(active_ids),
+        active_by_name=active_by_name,
+        all_by_name=all_by_name,
+        active_by_stripped=active_by_stripped,
+        all_by_stripped=all_by_stripped,
+        verified_ids=frozenset(verified_ids),
+        verified_by_name=verified_by_name,
+        verified_by_stripped=verified_by_stripped,
+        country_by_name=_load_country_team_names(connection, competition_id),
+        verified_fixture_counts=verified_fixture_counts,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +411,7 @@ def _valid_row(row: StandingRowInput) -> bool:
         return False
     if row.position <= 0 or row.played < 0 or row.won < 0 or row.drawn < 0 or row.lost < 0:
         return False
-    if row.goals_for < 0 or row.goals_against < 0 or row.points < 0:
+    if row.goals_for < 0 or row.goals_against < 0:
         return False
     if row.won + row.drawn + row.lost != row.played:
         return False
