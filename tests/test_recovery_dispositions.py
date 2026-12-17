@@ -62,6 +62,10 @@ def _evidence(**changes: object) -> bytes:
             {"classification": "MANIFEST_NEVER_WRITTEN_PATH_DIGEST", "table": "dataset_versions"},
             "no approved disposition",
         ),
+        (
+            {"classification": "UNRECOVERABLE_RAW_FILE", "table": "dataset_versions"},
+            "no approved disposition",
+        ),
     ),
 )
 def test_evidence_without_an_approved_disposition_fails_closed(

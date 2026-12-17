@@ -295,19 +295,23 @@ class JobControl(LocalJob):
         now = time.monotonic()
         with self._mutex:
             values = self._values
-            if total:
-                # An estimate can be too small; hold it just short of done.
+            effective_total = total
+            if total and estimated and done > total:
+                # Actual size exceeded the estimate; expand total and clear 99% cap.
+                effective_total = done
+                values["stage_progress"] = None
+            elif total:
                 limit = 0.99 if estimated else 1.0
                 fraction = min(done / total, limit)
                 values["stage_progress"] = max(values["stage_progress"] or 0.0, fraction)
-            values["processed"], values["total"] = done, total
+            values["processed"], values["total"] = done, effective_total
             if uploaded is not None:
                 values["uploaded"] = self._upload_base + uploaded
             self._rate.add(now, done if uploaded is None else uploaded)
             self._pace.add(now, done)
             values["rate"] = self._rate.per_second()
             pace = self._pace.per_second()
-            left = (total or 0) - done
+            left = (effective_total or 0) - done
             values["remaining"] = int(left / pace) if pace and left > 0 else None
             self._changed = True
 

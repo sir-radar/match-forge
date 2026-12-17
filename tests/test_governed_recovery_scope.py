@@ -188,7 +188,9 @@ def test_governed_restore_rejects_any_drift(
     records = {("model_artifacts", "retired"): _record(A)}
     state: dict[str, Any] = {"inventory": restored, "readers": readers, "files": "COMPLETE"}
     monkeypatch.setattr(backup_recovery, "inventory", lambda *_: state["inventory"])
-    monkeypatch.setattr(backup_recovery, "capture_files", lambda *_: {"status": state["files"]})
+    monkeypatch.setattr(
+        backup_recovery, "verify_files_in_place", lambda *_: {"status": state["files"]}
+    )
     monkeypatch.setattr(backup_recovery, "artifact_reader_results", lambda *_: state["readers"])
     monkeypatch.setattr(backup_recovery, "disposition_records", lambda _: records)
 

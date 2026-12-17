@@ -240,3 +240,26 @@ def test_staged_files_are_never_removed_through_a_link(tmp_path: Path) -> None:
 def test_object_store_settings_never_show_the_credentials_path() -> None:
     store = ObjectStore("https://s3.example.com", "b", "", "", "/private/keys")
     assert "/private/keys" not in str(BackupConfig(Path(), "", "r", "", "", store).describe())
+
+
+def test_estimated_progress_expands_total_and_clears_99_cap_when_dump_exceeds_estimate() -> None:
+    import threading
+
+    from scripts.backup_job import JobControl
+
+    control = object.__new__(JobControl)
+    control._mutex = threading.RLock()
+    control._values = JobControl._blank("CAPTURING", "Dumping database snapshot", None)
+    control._upload_base = 0
+    control._rate, control._pace = RateMeter(), RateMeter()
+    control._changed = False
+
+    control.measure(900, 1000, estimated=True)
+    assert control._values["stage_progress"] == pytest.approx(0.9)
+    assert control._values["total"] == 1000
+
+    control.measure(1500, 1000, estimated=True)
+    assert control._values["processed"] == 1500
+    assert control._values["total"] == 1500
+    assert control._values["stage_progress"] is None
+    assert control._values["remaining"] is None
