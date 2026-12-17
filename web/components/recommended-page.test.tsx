@@ -335,7 +335,7 @@ describe("RecommendedPage", () => {
     const resp = baseResponse();
     resp.fixtures[0].selections[0].alignment = {
       market_compatibility_score: 0.85,
-      independent_consensus_score: 0.62,
+      independent_consensus_score: 0,
       contradiction_strength_score: 0,
       final_alignment_score: 0.76,
       compatible_count: 4,
@@ -345,15 +345,37 @@ describe("RecommendedPage", () => {
       supporting_family_count: 2,
       contradicting_family_count: 0,
       comparable_outcome_count: 4,
+      independent_source_count: 1,
+      single_source_dominated: true,
+      eligible: true,
+    };
+    resp.fixtures[0].selections[1].alignment = {
+      market_compatibility_score: 0.85,
+      independent_consensus_score: 0.62,
+      contradiction_strength_score: 0,
+      final_alignment_score: 0.81,
+      compatible_count: 4,
+      reinforcing_count: 2,
+      narrow_conflict_count: 0,
+      direct_contradiction_count: 0,
+      supporting_family_count: 2,
+      contradicting_family_count: 0,
+      comparable_outcome_count: 4,
+      independent_source_count: 2,
+      single_source_dominated: false,
       eligible: true,
     };
     vi.spyOn(api, "recommendedDay").mockResolvedValue(resp);
 
     render(<RecommendedPage />);
 
-    await waitFor(() => expect(screen.getByTestId("recommended-alignment-summary")).toBeInTheDocument());
-    expect(screen.getByTestId("recommended-alignment-summary")).toHaveTextContent(
-      "Alignment 76% · 2 independent families · 0 conflicts",
+    await waitFor(() => expect(screen.getAllByTestId("recommended-alignment-summary")).toHaveLength(2));
+    const summaries = screen.getAllByTestId("recommended-alignment-summary");
+    expect(summaries[0]).toHaveTextContent(
+      "Alignment 76% · 2 families · Single model · 0 conflicts",
+    );
+    expect(summaries[1]).toHaveTextContent(
+      "Alignment 81% · 2 families · 2 independent models · 0 conflicts",
     );
   });
 
