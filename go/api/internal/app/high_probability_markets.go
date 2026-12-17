@@ -129,20 +129,20 @@ type MarketThresholdItem struct {
 
 // MarketThresholdAuditEvent mirrors one immutable row of football.market_threshold_audit_events.
 type MarketThresholdAuditEvent struct {
-	EventID               string    `json:"event_id"`
-	Scope                 string    `json:"scope"`
-	MarketID              *string   `json:"market_id,omitempty"`
-	MarketName            *string   `json:"market_name,omitempty"`
-	Action                string    `json:"action"`
-	PreviousThresholdPct  *float64  `json:"previous_threshold_pct"`
-	NewThresholdPct       *float64  `json:"new_threshold_pct"`
-	PreviousEffectivePct  float64   `json:"previous_effective_pct"`
-	NewEffectivePct       float64   `json:"new_effective_pct"`
-	ActorID               string    `json:"actor_id"`
-	ChangeReason          *string   `json:"change_reason,omitempty"`
-	RestoredFromEventID   *string   `json:"restored_from_event_id,omitempty"`
-	AffectedMarketsCount  int       `json:"affected_markets_count"`
-	CreatedAt             time.Time `json:"created_at"`
+	EventID              string    `json:"event_id"`
+	Scope                string    `json:"scope"`
+	MarketID             *string   `json:"market_id,omitempty"`
+	MarketName           *string   `json:"market_name,omitempty"`
+	Action               string    `json:"action"`
+	PreviousThresholdPct *float64  `json:"previous_threshold_pct"`
+	NewThresholdPct      *float64  `json:"new_threshold_pct"`
+	PreviousEffectivePct float64   `json:"previous_effective_pct"`
+	NewEffectivePct      float64   `json:"new_effective_pct"`
+	ActorID              string    `json:"actor_id"`
+	ChangeReason         *string   `json:"change_reason,omitempty"`
+	RestoredFromEventID  *string   `json:"restored_from_event_id,omitempty"`
+	AffectedMarketsCount int       `json:"affected_markets_count"`
+	CreatedAt            time.Time `json:"created_at"`
 }
 
 // MarketThresholdsView is the full Admin Market Threshold Management payload.
@@ -990,6 +990,89 @@ func applyPersistedHighProbabilitySettlements(
 		VoidCount:     voidCount,
 		PendingCount:  pendingCount,
 	}, true
+}
+
+// ResolveHighProbabilitySettlements resolves entry outcomes using persisted settlement
+// records first, falling back to SettleHighProbabilityMarkets for any entries without
+// a persisted outcome.
+func ResolveHighProbabilitySettlements(
+	entries []QualifyingMarketEntry,
+	persisted map[persistedSettlementKey]string,
+	ctx fixtureSettlementContext,
+) ([]QualifyingMarketEntry, *FixtureHighProbabilityOutcomeSummary) {
+	if len(entries) == 0 {
+		return entries, nil
+	}
+	if len(persisted) == 0 {
+		return SettleHighProbabilityMarkets(entries, ctx)
+	}
+
+	resolved := make([]QualifyingMarketEntry, len(entries))
+	copy(resolved, entries)
+
+	resolved, persistedSummary, used := applyPersistedHighProbabilitySettlements(resolved, persisted)
+	if !used {
+		return SettleHighProbabilityMarkets(resolved, ctx)
+	}
+
+	unmatchedIdx := make([]int, 0)
+	unmatchedEntries := make([]QualifyingMarketEntry, 0)
+	for i := range resolved {
+		if resolved[i].Outcome == nil {
+			unmatchedIdx = append(unmatchedIdx, i)
+			unmatchedEntries = append(unmatchedEntries, resolved[i])
+		}
+	}
+	if len(unmatchedEntries) == 0 {
+		return resolved, persistedSummary
+	}
+
+	settledUnmatched, _ := SettleHighProbabilityMarkets(unmatchedEntries, ctx)
+	for j, idx := range unmatchedIdx {
+		resolved[idx].Outcome = settledUnmatched[j].Outcome
+	}
+	return resolved, summarizeEntryOutcomes(resolved)
+}
+
+func summarizeEntryOutcomes(entries []QualifyingMarketEntry) *FixtureHighProbabilityOutcomeSummary {
+	type marketSelectionKey struct {
+		marketID     string
+		selectionKey string
+	}
+	distinctOutcomes := make(map[marketSelectionKey]string, len(entries))
+	for _, entry := range entries {
+		if entry.Outcome == nil {
+			continue
+		}
+		msKey := marketSelectionKey{marketID: entry.MarketID, selectionKey: entry.SelectionKey}
+		if _, exists := distinctOutcomes[msKey]; !exists {
+			distinctOutcomes[msKey] = *entry.Outcome
+		}
+	}
+	wonCount, eligibleCount, voidCount, pendingCount := 0, 0, 0, 0
+	for _, outcome := range distinctOutcomes {
+		switch outcome {
+		case HighProbOutcomeWon:
+			wonCount++
+			eligibleCount++
+		case HighProbOutcomeLost:
+			eligibleCount++
+		case HighProbOutcomeVoid:
+			voidCount++
+		default:
+			pendingCount++
+		}
+	}
+	if eligibleCount == 0 && voidCount == 0 {
+		return nil
+	}
+	return &FixtureHighProbabilityOutcomeSummary{
+		Status:        HighProbStatusSettled,
+		WonCount:      wonCount,
+		EligibleCount: eligibleCount,
+		VoidCount:     voidCount,
+		PendingCount:  pendingCount,
+	}
 }
 
 func boolOutcome(win bool) string {

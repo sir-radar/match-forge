@@ -400,4 +400,82 @@ describe("RecommendedPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Next day" }));
     await waitFor(() => expect(screen.getByText("No feature picks available")).toBeInTheDocument());
   });
+
+  it("renders independent PASS, FAIL, Void, Pending indicators and final score on settled recommendations, and hides them on non-final fixtures", async () => {
+    const base = baseResponse();
+    const settled = baseResponse({
+      fixtures: [
+        {
+          ...base.fixtures[0],
+          fixture: {
+            ...base.fixtures[0].fixture,
+            id: "fix-finished",
+            status: "FINISHED",
+            home_score: 2,
+            away_score: 1,
+            result_score_basis: "REGULATION_90",
+          },
+          selections: [
+            { ...base.fixtures[0].selections[0], outcome: "WON" },
+            { ...base.fixtures[0].selections[1], outcome: "LOST" },
+          ],
+        },
+        {
+          ...base.fixtures[0],
+          fixture: {
+            ...base.fixtures[0].fixture,
+            id: "fix-postponed",
+            status: "POSTPONED",
+            home_score: null,
+            away_score: null,
+            result_score_basis: "UNKNOWN",
+          },
+          selections: [
+            { ...base.fixtures[0].selections[0], outcome: "WON" },
+          ],
+        },
+      ],
+      feature_picks: [
+        {
+          ...base.feature_picks[0],
+          fixture: {
+            ...base.fixtures[0].fixture,
+            id: "fix-finished",
+            status: "FINISHED",
+            home_score: 2,
+            away_score: 1,
+            result_score_basis: "REGULATION_90",
+          },
+          selection: { ...base.feature_picks[0].selection, outcome: "VOID" },
+        },
+      ],
+    });
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(settled);
+
+    render(<RecommendedPage />);
+
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-finished")).toBeInTheDocument());
+    expect(screen.getByText("FT 2–1")).toBeInTheDocument();
+
+    const finishedCard = screen.getByTestId("recommended-fixture-fix-finished");
+    const cards = finishedCard.querySelectorAll<HTMLElement>("[data-market-outcome]");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].dataset.marketOutcome).toBe("WON");
+    expect(cards[0].className).toContain("bg-emerald-950/35");
+    expect(cards[1].dataset.marketOutcome).toBe("LOST");
+    expect(cards[1].className).toContain("bg-rose-950/35");
+
+    const badges = screen.getAllByTestId("market-outcome-badge");
+    expect(badges.map((b) => b.textContent)).toEqual(["PASS", "FAIL"]);
+
+    // Non-final fixture (POSTPONED) must not display PASS/FAIL badges even if outcome is set
+    const postponedCard = screen.getByTestId("recommended-fixture-fix-postponed");
+    expect(postponedCard.querySelectorAll("[data-testid='market-outcome-badge']")).toHaveLength(0);
+    expect(postponedCard.querySelector("[data-market-outcome]")).toBeNull();
+
+    // One Pick per Feature tab renders consistent Void indicator and score
+    fireEvent.click(screen.getByTestId("tab-one-per-feature"));
+    expect(screen.getByTestId("market-outcome-badge")).toHaveTextContent("Void");
+    expect(screen.getByText("FT 2–1")).toBeInTheDocument();
+  });
 });
