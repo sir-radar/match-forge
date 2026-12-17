@@ -46,11 +46,12 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 		dayInput, dayInputErr = application.product.RecommendedDayData(request.Context(), filters)
 	}()
 
-	if application.oddsRelay != nil {
+	activeName, activeProvider := application.activeOddsProvider()
+	if activeProvider != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			snapshot, providerErr = application.oddsRelay.FetchSoccerDayOdds(
+			snapshot, providerErr = activeProvider.FetchSoccerDayOdds(
 				request.Context(),
 				filters.Start.UTC(),
 				filters.End.UTC(),
@@ -61,7 +62,7 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 		providerErr = &oddsrelay.ProviderError{
 			Status:  oddsrelay.StatusUnconfigured,
 			Code:    "provider_unconfigured",
-			Message: "OddsRelay provider is not configured",
+			Message: activeName + " provider is not configured",
 		}
 	}
 	wg.Wait()
@@ -86,4 +87,11 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 		dayInput, snapshot, providerErr, decisionAt, application.config.OddsRelayMaxStaleness,
 	))
 	application.respondProduct(response, payload, nil)
+}
+
+func (application *App) activeOddsProvider() (string, oddsrelay.Provider) {
+	if strings.EqualFold(strings.TrimSpace(application.config.OddsPrimaryProvider), "oddfeeds") {
+		return "oddfeeds", application.oddFeeds
+	}
+	return "oddsrelay", application.oddsRelay
 }
