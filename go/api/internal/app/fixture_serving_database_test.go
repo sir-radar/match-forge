@@ -637,14 +637,28 @@ func TestServingDatabaseFixtureForecastSupersessionAndInterpretation(t *testing.
 		)`, newForecastID, fixtureID, newCreated, oldForecastID)
 
 	workID := "33333333-3333-4333-8333-333333333333"
-	mustExec(t, pool, `
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO football.work_items(
 			work_id, work_type, semantic_key, input_hash, state, priority, available_at,
 			max_attempts, retry_base_seconds, retry_cap_seconds, retry_multiplier, dependencies_sealed
 		) VALUES (
 			$1::uuid, 'READ_MODEL_PROJECTION', $2, repeat('1', 64), 'PENDING', 1, now(),
-			3, 1.0, 10.0, 2.0, true
-		)`, workID, "test-interp-"+workID)
+			3, 1.0, 10.0, 2.0, false
+		)`, workID, "test-interp-"+workID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE football.work_items SET dependencies_sealed = true WHERE work_id = $1::uuid`, workID); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	insertReport := func(fp string, registeredAt time.Time, marketsJSON string) {
 		inputJSON := fmt.Sprintf(
