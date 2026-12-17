@@ -395,6 +395,47 @@ func hasEligibleSnapshot(
 	return false
 }
 
+func resolveUniqueGroupSnapshot(
+	snapshots []*standingSnapshot,
+	scope, compSeason string,
+	fixture Fixture,
+	now time.Time,
+) (matchedKey string, homePos, awayPos int, capturedAt, maxConflictTime time.Time, conflict bool) {
+	groupKeys := make(map[string]struct{})
+	for _, snap := range snapshots {
+		if snap.groupKey != "" {
+			groupKeys[snap.groupKey] = struct{}{}
+		}
+	}
+	for candidateKey := range groupKeys {
+		candLatest := latestEligibleSnapshots(snapshots, scope, candidateKey, compSeason, fixture, now)
+		if len(candLatest) == 0 {
+			continue
+		}
+		h := resolveTeamPositionFromSnapshots(candLatest, fixture.Home.ID)
+		a := resolveTeamPositionFromSnapshots(candLatest, fixture.Away.ID)
+		if h == 0 || a == 0 {
+			continue
+		}
+		candTime := candLatest[0].capturedAt
+		if maxConflictTime.IsZero() || candTime.After(maxConflictTime) {
+			maxConflictTime = candTime
+		}
+		if matchedKey != "" {
+			conflict = true
+			continue
+		}
+		matchedKey = candidateKey
+		homePos = h
+		awayPos = a
+		capturedAt = candTime
+	}
+	if conflict {
+		return "", 0, 0, time.Time{}, maxConflictTime, true
+	}
+	return matchedKey, homePos, awayPos, capturedAt, maxConflictTime, false
+}
+
 func resolveFromSnapshots(
 	snapshots []*standingSnapshot,
 	scope, groupKey, compSeason string,
@@ -402,41 +443,39 @@ func resolveFromSnapshots(
 	now time.Time,
 ) (resolvedGroupKey string, homePos int, awayPos int) {
 	latest := latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)
-	if len(latest) > 0 {
-		return groupKey,
-			resolveTeamPositionFromSnapshots(latest, fixture.Home.ID),
-			resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+	if groupKey != "" {
+		if len(latest) > 0 {
+			return groupKey,
+				resolveTeamPositionFromSnapshots(latest, fixture.Home.ID),
+				resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+		}
+		return groupKey, 0, 0
 	}
-	if groupKey == "" {
-		groupKeys := make(map[string]struct{})
-		for _, snap := range snapshots {
-			if snap.groupKey != "" {
-				groupKeys[snap.groupKey] = struct{}{}
-			}
+
+	var ungroupedHome, ungroupedAway int
+	var ungroupedTime time.Time
+	if len(latest) > 0 {
+		ungroupedHome = resolveTeamPositionFromSnapshots(latest, fixture.Home.ID)
+		ungroupedAway = resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+		ungroupedTime = latest[0].capturedAt
+	}
+
+	matchedKey, matchedHome, matchedAway, matchedTime, maxConflictTime, conflict :=
+		resolveUniqueGroupSnapshot(snapshots, scope, compSeason, fixture, now)
+	if conflict {
+		if len(latest) > 0 && ungroupedHome > 0 && ungroupedAway > 0 && ungroupedTime.After(maxConflictTime) {
+			return "", ungroupedHome, ungroupedAway
 		}
-		matchedKey := ""
-		matchedHome := 0
-		matchedAway := 0
-		for candidateKey := range groupKeys {
-			candLatest := latestEligibleSnapshots(snapshots, scope, candidateKey, compSeason, fixture, now)
-			if len(candLatest) == 0 {
-				continue
-			}
-			h := resolveTeamPositionFromSnapshots(candLatest, fixture.Home.ID)
-			a := resolveTeamPositionFromSnapshots(candLatest, fixture.Away.ID)
-			if h == 0 || a == 0 {
-				continue
-			}
-			if matchedKey != "" {
-				return "", 0, 0
-			}
-			matchedKey = candidateKey
-			matchedHome = h
-			matchedAway = a
-		}
+		return "", 0, 0
+	}
+	if matchedKey != "" &&
+		(len(latest) == 0 || ungroupedHome == 0 || ungroupedAway == 0 || matchedTime.After(ungroupedTime)) {
 		return matchedKey, matchedHome, matchedAway
 	}
-	return groupKey, 0, 0
+	if len(latest) > 0 {
+		return "", ungroupedHome, ungroupedAway
+	}
+	return "", 0, 0
 }
 
 func (store *PostgresProductStore) attachFixtureStandings(
