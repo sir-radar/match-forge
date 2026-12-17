@@ -59,6 +59,7 @@ REQUALIFY_PROVISIONAL_FIXTURES_HANDLER = "requalify-provisional-fixtures@1"
 GOVERNED_DUPLICATE_DELETION_HANDLER = "governed-duplicate-deletion@1"
 REMEDIATE_RESOLUTION_BACKLOG_HANDLER = "remediate-resolution-backlog@1"
 REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER = "remediate-external-predictions-backlog@1"
+IDENTITY_STANDINGS_REMEDIATION_HANDLER = "remediate-identity-standings@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -503,6 +504,23 @@ HANDLERS = {
         "External Predictions backlog remediated in bounded batches (aliases, merges,"
         " duplicates, historical dates, rematch, and irreconcilable deletions) with report saved.",
         "Inspect the recorded remediation report and resume from the saved checkpoint.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    IDENTITY_STANDINGS_REMEDIATION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/identity_standings_remediation.py",
+            "python/football/src/football/product/team_identity_aliases.py",
+        ),
+        1,
+        "Curated aliases seeded, Trinidad competition redirected, Shabab Al Ghar mapped,"
+        " Bolivia playoff round_name repaired, East Bengal ISL conflation repaired,"
+        " eligible duplicate merges applied, and standings re-synced with report saved.",
+        "Inspect the recorded remediation report and database state, then retry from Admin.",
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",

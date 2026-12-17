@@ -628,6 +628,41 @@ CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
         "Adhyaksa FC renamed Isenmulang Kalteng FC in July 2026 (Indonesia Liga 1)",
         country="Indonesia",
     ),
+    ConfirmedAliasSeed(
+        "Deportivo FATIC",
+        "Fatic",
+        "ABBREVIATION",
+        "Club Deportivo FATIC abbreviated as Fatic in Bolivia Nacional B (Soccerway vwmAy0Zd)",
+        country="Bolivia",
+    ),
+    ConfirmedAliasSeed(
+        "Vasco DA Gama",
+        "Vasco",
+        "ABBREVIATION",
+        "CR Vasco da Gama abbreviated as Vasco in Brazil Serie A (Soccerway 2RABlYFn)",
+        country="Brazil",
+    ),
+    ConfirmedAliasSeed(
+        "Mohun Bagan SG",
+        "Mohun Bagan",
+        "ABBREVIATION",
+        "Mohun Bagan Super Giant listed as Mohun Bagan in Indian Super League",
+        country="India",
+    ),
+    ConfirmedAliasSeed(
+        "Mohun Bagan SG",
+        "ATK Mohun Bagan",
+        "CLUB_RENAME",
+        "ATK Mohun Bagan renamed to Mohun Bagan Super Giant in 2023",
+        country="India",
+    ),
+    ConfirmedAliasSeed(
+        "East Bengal",
+        "East Bengal FC",
+        "PROVIDER_LABEL",
+        "East Bengal FC is the full club name of senior East Bengal in Indian Super League",
+        country="India",
+    ),
 )
 
 

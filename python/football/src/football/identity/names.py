@@ -140,7 +140,16 @@ _YOUTH_TEAM = re.compile(r"\bu ?(1[0-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
 _RESERVE_TEAM = re.compile(r"\b(b|c|ii|iii|res|reserves?|jong)\b")
 
 
-_DOTTED_CLUB_ABBR = re.compile(r"\b[fasre]\s*\.\s*c\s*\.?")
+# Multi-letter dotted club abbreviations (e.g. F.C., F. C., C.F., C.S., D.C., A.C.D., F.B.C.)
+# are club-type markers, not reserve ("B"/"C") or women's ("W") squad suffixes.
+# Keep W.F.C. / F.C.W. out of stripping so women's clubs like "Arsenal W.F.C." retain "women".
+_DOTTED_CLUB_ABBR = re.compile(
+    r"(?<![a-z0-9])(?!w\s*\.\s*f\s*\.\s*c\b|f\s*\.\s*c\s*\.w\b)"
+    r"(?:[a-z]\s*\.)+(?:\s*[a-z]\.|[a-z])(?![a-z0-9.])"
+)
+_DOTTED_ABBR_COLLAPSE = re.compile(
+    r"(?<![a-z0-9])((?:[a-z]\s*\.)+(?:\s*[a-z]\.|[a-z]))(?![a-z0-9.])"
+)
 
 
 def team_category(name: str) -> frozenset[str]:
@@ -167,7 +176,8 @@ def normalize_team_name(value: str) -> str:
     match = _TRAILING_COUNTRY_TAG.search(ascii_value)
     if match is not None and match.group(1) not in _PROTECTED_TEAM_TAGS:
         ascii_value = ascii_value[: match.start()]
-    normalized = re.sub(r"\b(fc|cf|afc|sc|club)\b", " ", ascii_value)
+    collapsed = _DOTTED_ABBR_COLLAPSE.sub(lambda m: re.sub(r"[\s.]+", "", m.group(1)), ascii_value)
+    normalized = re.sub(r"\b(?:fc|cf|afc|sc|club|f\s+c|c\s+f|a\s+f\s+c|s\s+c)\b", " ", collapsed)
     normalized = normalized.replace("utd", "united")
     normalized = " ".join(re.sub(r"[^a-z0-9]+", " ", normalized).split())
     aliases = {
