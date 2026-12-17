@@ -50,12 +50,72 @@ from scripts.recovery_scope import (
     GOVERNED_SCOPE,
     inventory,
     load_plan,
-    require_inventory_database,
+    quick_preflight_check,
     selected_governed_inventory,
     selected_inventory,
     validate_gaps,
     validate_governed,
 )
+
+DUMP_COMPRESS_MODES = ("0", "lz4", "zstd:1", "zstd:3", "gzip:1")
+DEFAULT_DUMP_COMPRESS = "zstd:1"
+_COMPRESS_FACTORS: dict[str, tuple[float, float, float]] = {
+    "0": (0.85, 1.00, 1.20),
+    "lz4": (0.20, 0.28, 0.40),
+    "zstd:1": (0.10, 0.15, 0.25),
+    "zstd:3": (0.09, 0.14, 0.23),
+    "gzip:1": (0.12, 0.18, 0.28),
+}
+
+
+def dump_compression_mode() -> str:
+    mode = os.environ.get("MATCHFORGE_BACKUP_DUMP_COMPRESS", DEFAULT_DUMP_COMPRESS).strip()
+    if mode not in DUMP_COMPRESS_MODES:
+        raise ValueError(f"unsupported backup dump compression mode: {mode}")
+    return mode
+
+
+def estimate_database_dump_bytes(
+    connection: psycopg.Connection[Any], compress_mode: str
+) -> dict[str, int]:
+    """Estimate custom-format pg_dump size from relation, TOAST and bytea catalog stats."""
+    if compress_mode not in _COMPRESS_FACTORS:
+        raise ValueError(f"unsupported backup dump compression mode: {compress_mode}")
+    db_row = connection.execute("SELECT pg_database_size(current_database())").fetchone()
+    assert db_row is not None
+    physical_db_bytes = int(db_row[0])
+    rows = connection.execute(
+        """
+        SELECT
+            coalesce(pg_relation_size(c.oid), 0) AS heap_bytes,
+            coalesce(pg_total_relation_size(c.reltoastrelid), 0) AS toast_bytes,
+            EXISTS (
+                SELECT 1 FROM pg_attribute a
+                WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                  AND a.atttypid = 'bytea'::regtype
+            ) AS has_bytea
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'p')
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        """
+    ).fetchall()
+    logical_uncompressed = 0.0
+    for heap_bytes, toast_bytes, has_bytea in rows:
+        logical_uncompressed += float(heap_bytes) * 1.0
+        # PostgreSQL TOAST values are compressed on disk (~3.5x); bytea values expand 2x in hex.
+        toast_factor = 7.0 if has_bytea else 3.5
+        logical_uncompressed += float(toast_bytes) * toast_factor
+    if logical_uncompressed <= 0:
+        logical_uncompressed = float(physical_db_bytes)
+    low_f, mid_f, high_f = _COMPRESS_FACTORS[compress_mode]
+    return {
+        "database_bytes": physical_db_bytes,
+        "estimated_bytes": max(int(logical_uncompressed * mid_f), 1),
+        "low_bytes": max(int(logical_uncompressed * low_f), 1),
+        "high_bytes": max(int(logical_uncompressed * high_f), 1),
+    }
+
 
 # Capture status -> recorded recovery scope. FULL_RECOVERY ("CAPTURED") has none.
 CAPTURE_SCOPES: dict[str, str | None] = {
@@ -141,7 +201,7 @@ def recovery_estimate(
     *,
     use_reviewed_estimate: bool = False,
     governed: bool = False,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     with psycopg.connect(
         os.environ["DATABASE_URL"],
         options="-c default_transaction_read_only=on -c statement_timeout=30000",
@@ -149,12 +209,16 @@ def recovery_estimate(
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         row = connection.execute("SELECT pg_database_size(current_database())").fetchone()
         assert row is not None
+        source_root = repository_source_root(ROOT)
+        extra: dict[str, Any] = {}
         if recovery_plan is not None and use_reviewed_estimate:
-            require_inventory_database(connection, recovery_plan)
-            referenced_files = recovery_plan["available_files"]
-            referenced_bytes = recovery_plan["logical_bytes"]
+            checked = quick_preflight_check(connection, data_root, source_root, recovery_plan)
+            referenced_files = checked["available_files"]
+            referenced_bytes = checked["logical_bytes"]
+            extra["preflight_unavailable"] = len(checked["unavailable"])
+            extra["preflight_unavailable_sha256"] = checked["unavailable_sha256"]
+            extra["preflight_excluded_sha256"] = checked["excluded_sha256"]
         elif recovery_plan is None:
-            source_root = repository_source_root(ROOT)
             refs = registered_files(connection, data_root, repository_root=source_root)
             referenced_bytes = sum(
                 regular_file(data_root if ref.root == "data" else source_root, ref.path)
@@ -173,6 +237,7 @@ def recovery_estimate(
         "referenced_files": referenced_files,
         "referenced_bytes": referenced_bytes,
         "estimated_staging_bytes": int(row[0]) + referenced_bytes,
+        **extra,
     }
 
 
@@ -306,6 +371,13 @@ def capture_recovery(
             postgres_version=version,
             database_owner=database_owner[0],
         )
+        meter.detail("Validating recovery inventory and registered files")
+        source_root = repository_source_root(ROOT)
+        refs = _resolve_capture_refs(
+            connection, data_root, source_root, recovery_plan, governed, report
+        )
+        compress_mode = dump_compression_mode()
+        report["dump_compress"] = compress_mode
         t_globals = time.monotonic()
         with (output / "globals.sql").open("xb") as globals_file:
             subprocess.run(
@@ -318,13 +390,15 @@ def capture_recovery(
             )
         timings: dict[str, float] = {"capturing_globals": round(time.monotonic() - t_globals, 3)}
         dump_client = "matchforge-backup-dump-" + uuid4().hex
-        dump_path, copied, dump_digest = output / "database.dump", [0], []
+        dump_path, copied = output / "database.dump", [0]
+        dump_digest: list[str] = []
 
         def measure_capture() -> None:
             size = dump_path.stat().st_size if dump_path.exists() else 0
             meter.measure(size + sum(copied), expected_bytes, estimated=True)
 
         t_dump = time.monotonic()
+        meter.detail("Dumping database snapshot")
         with meter.sample(measure_capture):
             process = subprocess.Popen(
                 compose_command(
@@ -332,7 +406,7 @@ def capture_recovery(
                     "--dbname",
                     database,
                     "--format=custom",
-                    "--compress=0",
+                    f"--compress={compress_mode}",
                     "--snapshot",
                     snapshot,
                     forward_env=("PGAPPNAME", "PGOPTIONS"),
@@ -354,6 +428,7 @@ def capture_recovery(
             )
             writer.start()
             try:
+                meter.detail("Computing table integrity digests")
                 t_rel = time.monotonic()
                 report["relations"] = capture_relation_digests(connection)
                 timings["capturing_relations"] = round(time.monotonic() - t_rel, 3)
@@ -369,10 +444,7 @@ def capture_recovery(
                     cutoff.isoformat(): cutoff_hash(connection, cutoff)
                     for cutoff in sorted(cutoffs)
                 }
-                source_root = repository_source_root(ROOT)
-                refs = _resolve_capture_refs(
-                    connection, data_root, source_root, recovery_plan, governed, report
-                )
+                meter.detail(f"Capturing registered files ({len(refs)} files)")
                 t_files = time.monotonic()
                 report["files"] = capture_files(
                     refs,
@@ -388,6 +460,8 @@ def capture_recovery(
                 report["extensions"] = connection.execute(
                     "SELECT extname,extversion FROM pg_extension ORDER BY extname"
                 ).fetchall()
+                if process.poll() is None:
+                    meter.detail("Finishing database snapshot dump")
                 if process.wait(timeout=3600) != 0:
                     raise RuntimeError("database snapshot dump failed")
                 writer.join(timeout=60)

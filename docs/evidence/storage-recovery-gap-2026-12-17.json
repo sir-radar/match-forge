@@ -1,0 +1,44 @@
+{
+  "observed_at": "2026-12-17",
+  "phase": "Backup failure remediation",
+  "scope": "read-only; no registration, file or backup changed",
+  "gaps": 2,
+  "classification_counts": {
+    "UNRECOVERABLE_RAW_FILE": 2
+  },
+  "searches": {
+    "data_root": ".local/football-data/operational/soccerway/2026/12/10/dc27c492de31b893e770b1fccf49c55ac186964d46ba45b4a06c6de5cc47c596.txt: not found",
+    "worktrees_and_releases": "0 matches across .local/worktrees, .local/worktree-archive, ~/.local/share/matchforge, and legacy workspace",
+    "restic_repository": "restic find dc27c492de31b893e770b1fccf49c55ac186964d46ba45b4a06c6de5cc47c596.txt on /Volumes/NTC/MatchForgeBackup: 0 matches"
+  },
+  "provenance": {
+    "soccerway_operational": "Snapshot 8611c1cf-5c2f-5467-bf9e-afe18b01a479 and resource 7241e4cd-59c4-5926-9b91-d3b58f1964dc (match/vaQbgmlo, acquired 2026-12-10 07:13:56 UTC, 516422 bytes) have 0 dependent rows in product_provider_resource_observations and the raw file is absent from all local and backup storage."
+  },
+  "full_recovery": false,
+  "registrations_modified": 0,
+  "fabricated_values": 0,
+  "findings": [
+    {
+      "table": "source_snapshots",
+      "keys": {
+        "id": "8611c1cf-5c2f-5467-bf9e-afe18b01a479"
+      },
+      "path": "operational/soccerway/2026/12/10/dc27c492de31b893e770b1fccf49c55ac186964d46ba45b4a06c6de5cc47c596.txt",
+      "registered_sha256": "dc27c492de31b893e770b1fccf49c55ac186964d46ba45b4a06c6de5cc47c596",
+      "registered_size": 516422,
+      "classification": "UNRECOVERABLE_RAW_FILE",
+      "original_found": false
+    },
+    {
+      "table": "source_resources",
+      "keys": {
+        "id": "7241e4cd-59c4-5926-9b91-d3b58f1964dc"
+      },
+      "path": "match/vaQbgmlo",
+      "registered_sha256": "dc27c492de31b893e770b1fccf49c55ac186964d46ba45b4a06c6de5cc47c596",
+      "registered_size": 516422,
+      "classification": "UNRECOVERABLE_RAW_FILE",
+      "original_found": false
+    }
+  ]
+}
