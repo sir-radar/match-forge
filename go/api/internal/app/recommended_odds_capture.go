@@ -214,13 +214,28 @@ func BuildRecommendationOddsQuotes(
 		eventIndex = newOddsEventIndex(snapshot.Events)
 	}
 
+	providerName := strings.TrimSpace(snapshot.Provider)
+	if providerName == "" {
+		providerName = "oddsrelay"
+	}
+	defaultBookKey := strings.TrimSpace(snapshot.Bookmaker)
+	defaultBookName := oddsrelay.DefaultBookTitle
+	if providerName == "oddfeeds" {
+		if defaultBookKey == "" {
+			defaultBookKey = "multi"
+		}
+		defaultBookName = "OddFeeds"
+	} else if defaultBookKey == "" {
+		defaultBookKey = oddsrelay.DefaultBookmaker
+	}
+
 	quotes := make([]RecommendationOddsQuote, 0, len(input.Fixtures)*2)
 	for _, item := range input.Fixtures {
 		if !item.Fixture.KickoffAt.After(capturedUTC) {
 			continue
 		}
 		quotes = appendFixtureOddsQuotes(
-			quotes, input.Date, item, eventIndex, providerErr != nil, providerErrCode, capturedUTC, bucketUTC, maxStaleness,
+			quotes, input.Date, providerName, defaultBookKey, defaultBookName, item, eventIndex, providerErr != nil, providerErrCode, capturedUTC, bucketUTC, maxStaleness,
 		)
 	}
 	return quotes
@@ -240,7 +255,7 @@ func extractProviderErrorCode(err error) *string {
 
 func appendFixtureOddsQuotes(
 	dst []RecommendationOddsQuote,
-	matchdayDate string,
+	matchdayDate, providerName, defaultBookKey, defaultBookName string,
 	item RecommendedFixtureInput,
 	eventIndex *oddsEventIndex,
 	providerUnavailable bool,
@@ -248,38 +263,64 @@ func appendFixtureOddsQuotes(
 	capturedUTC, bucketUTC time.Time,
 	maxStaleness time.Duration,
 ) []RecommendationOddsQuote {
-	var priceIndex map[string]matchedOutcomePrice
+	var matchedEvents []*oddsrelay.EventOdds
 	var fixtureErrCode *string
 	if !providerUnavailable && eventIndex != nil {
-		matchedEvent, ambiguous := matchOddsRelayEvent(item, eventIndex)
+		var ambiguous bool
+		matchedEvents, ambiguous = matchProviderEvents(item, eventIndex)
 		switch {
 		case ambiguous:
 			code := "AMBIGUOUS_FIXTURE_MATCH"
 			fixtureErrCode = &code
-		case matchedEvent == nil:
+		case len(matchedEvents) == 0:
 			code := "FIXTURE_NOT_COVERED"
 			fixtureErrCode = &code
-		default:
-			priceIndex = indexEventMarketPrices(*matchedEvent, capturedUTC, maxStaleness)
 		}
 	}
 
 	seen := make(map[string]struct{}, len(item.Markets))
+	uniqueEntries := make([]QualifyingMarketEntry, 0, len(item.Markets))
 	for _, entry := range item.Markets {
 		key := strings.ToUpper(strings.TrimSpace(entry.MarketID)) + "|" + strings.ToUpper(strings.TrimSpace(entry.SelectionKey))
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
-		dst = append(dst, buildSingleOddsQuote(
-			item.Fixture.ID, matchdayDate, entry, priceIndex, providerUnavailable, providerErrCode, fixtureErrCode, capturedUTC, bucketUTC,
-		))
+		uniqueEntries = append(uniqueEntries, entry)
+	}
+
+	if providerUnavailable || fixtureErrCode != nil || len(matchedEvents) == 0 {
+		for _, entry := range uniqueEntries {
+			dst = append(dst, buildSingleOddsQuote(
+				item.Fixture.ID, matchdayDate, providerName, defaultBookKey, defaultBookName,
+				entry, nil, providerUnavailable, providerErrCode, fixtureErrCode, capturedUTC, bucketUTC,
+			))
+		}
+		return dst
+	}
+
+	for _, ev := range matchedEvents {
+		bkKey := strings.TrimSpace(ev.BookmakerKey)
+		if bkKey == "" {
+			bkKey = defaultBookKey
+		}
+		bkName := strings.TrimSpace(ev.BookmakerName)
+		if bkName == "" {
+			bkName = defaultBookName
+		}
+		priceIndex := indexEventMarketPrices(*ev, capturedUTC, maxStaleness)
+		for _, entry := range uniqueEntries {
+			dst = append(dst, buildSingleOddsQuote(
+				item.Fixture.ID, matchdayDate, providerName, bkKey, bkName,
+				entry, priceIndex, false, nil, nil, capturedUTC, bucketUTC,
+			))
+		}
 	}
 	return dst
 }
 
 func buildSingleOddsQuote(
-	fixtureID, matchdayDate string,
+	fixtureID, matchdayDate, providerName, bookmakerKey, bookmakerName string,
 	entry QualifyingMarketEntry,
 	priceIndex map[string]matchedOutcomePrice,
 	providerUnavailable bool,
@@ -289,9 +330,9 @@ func buildSingleOddsQuote(
 	q := RecommendationOddsQuote{
 		FixtureID:        fixtureID,
 		MatchdayDate:     matchdayDate,
-		Provider:         "oddsrelay",
-		BookmakerKey:     oddsrelay.DefaultBookmaker,
-		BookmakerName:    oddsrelay.DefaultBookTitle,
+		Provider:         providerName,
+		BookmakerKey:     bookmakerKey,
+		BookmakerName:    bookmakerName,
 		MarketID:         entry.MarketID,
 		SelectionKey:     entry.SelectionKey,
 		CapturedAt:       capturedUTC,
