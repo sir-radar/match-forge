@@ -17,6 +17,7 @@ from football.product.competition_geography import (
     normalize_geography,
 )
 from football.product.competition_identity import (
+    competition_name_key,
     competition_name_variants,
     competition_names_match,
     competition_scope,
@@ -1566,6 +1567,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             row.provider_competition_name or "",
             inferred_geo,
         )
+        if normalized_comp.edition and season_source != "PROVIDER":
+            season_label = normalized_comp.edition
         if mapped_competition is None:
             competition_id, metadata = self._maybe_retarget_verified_competition(
                 row, normalized_comp, competition_id, metadata
@@ -1782,6 +1785,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         metadata: Any,
     ) -> tuple[UUID, Any]:
         verified_id = self._resolve_verified_competition(row, normalized_comp)
+        if verified_id is None and getattr(normalized_comp, "edition", None):
+            verified_id = self._resolve_exact_edition_competition(normalized_comp)
         if verified_id is None or verified_id == competition_id:
             return competition_id, metadata
         with self.connection.cursor() as cursor:
@@ -1792,6 +1797,29 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (verified_id,),
             )
             return verified_id, cursor.fetchone()
+
+    def _resolve_exact_edition_competition(self, normalized: Any) -> UUID | None:
+        """Bind a year-bearing competition name (e.g. 'Reykjavik Cup - 2027') to a unique
+        existing non-retired canonical competition with identical country, markers, and key."""
+        if not normalized.name:
+            return None
+        target_slug = country_slug(normalized.geographic_scope or normalized.country)
+        if not target_slug:
+            return None
+        target_key = competition_name_key(normalized.name)
+        if not target_key.words:
+            return None
+        rows = self.connection.execute(
+            """SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, '')
+               FROM football.product_competitions c
+               WHERE NOT football.product_competition_retired(c.competition_id)"""
+        ).fetchall()
+        matched = [
+            cast(UUID, cid)
+            for cid, cname, cgeo in rows
+            if country_slug(cgeo) == target_slug and competition_name_key(cname) == target_key
+        ]
+        return matched[0] if len(matched) == 1 else None
 
     def _resolve_verified_competition(
         self, row: FixtureObservation, normalized: Any

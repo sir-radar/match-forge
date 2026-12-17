@@ -13,7 +13,12 @@ from football.identity.names import normalize_team_name
 from football.identity.resolver import IdentityResolver
 from football.product.api_football import inferred_division
 from football.product.competition_geography import db_geographic_scope
-from football.product.competition_identity import normalize_canonical_competition
+from football.product.competition_identity import (
+    competition_name_key,
+    country_slug,
+    normalize_canonical_competition,
+)
+from football.product.competition_identity_aliases import CompetitionAliases
 from football.product.domain import stable_id
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
@@ -22,6 +27,7 @@ from football.product.sync_support import (
     _integer,
     _mapping,
 )
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 
 class ProductIdentityMixin(ProductSyncBase):
@@ -43,7 +49,47 @@ class ProductIdentityMixin(ProductSyncBase):
             )
         )
 
-    def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
+    def _match_existing_canonical_competition(
+        self, raw_name: str, raw_country: str | None
+    ) -> UUID | None:
+        norm = normalize_canonical_competition(PROVIDER_CODE, raw_name, raw_country)
+        if not norm.name:
+            return None
+        target_slug = country_slug(norm.geographic_scope or norm.country)
+        if not target_slug:
+            return None
+        target_key = competition_name_key(norm.name)
+        if not target_key.words:
+            return None
+        aliased = CompetitionAliases.load(self.connection).roots(
+            norm.name, target_slug, PROVIDER_CODE
+        )
+        if len(aliased) == 1:
+            return next(iter(aliased))
+        if len(aliased) > 1:
+            return None
+        rows = self.connection.execute(
+            """
+            SELECT competition_id, name, COALESCE(geographic_scope, country, '')
+            FROM football.product_competitions
+            WHERE NOT football.product_competition_retired(competition_id)
+            """
+        ).fetchall()
+        matched = [
+            cast(UUID, cid)
+            for cid, cname, cgeo in rows
+            if country_slug(cgeo) == target_slug and competition_name_key(cname) == target_key
+        ]
+        return matched[0] if len(matched) == 1 else None
+
+    def _competition_id(
+        self,
+        provider_competition_id: str,
+        snapshot_id: UUID,
+        *,
+        raw_name: str | None = None,
+        raw_country: str | None = None,
+    ) -> UUID:
         cache: dict[str, UUID] | None = getattr(self, "_competition_id_cache", None)
         if cache is None:
             cache = {}
@@ -55,7 +101,14 @@ class ProductIdentityMixin(ProductSyncBase):
         if found is not None:
             cache[provider_competition_id] = found
             return found
+        acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+        found = self._mapped_competition_id(provider_competition_id)
+        if found is not None:
+            cache[provider_competition_id] = found
+            return found
         existing = self._existing_competition_id(provider_competition_id)
+        if existing is None and raw_name:
+            existing = self._match_existing_canonical_competition(raw_name, raw_country)
         competition_id = (
             existing
             if existing is not None
