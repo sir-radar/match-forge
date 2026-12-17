@@ -207,6 +207,20 @@ def _ensure_libya_shabab_al_ghar(connection: Connection[Any]) -> str:
         if provider_row is None:
             return "MISSING_PROVIDER"
         provider_id = provider_row[0]
+        snapshot_row = connection.execute(
+            """
+            SELECT source_snapshot_id
+            FROM football.product_provider_fixture_observations
+            WHERE provider_code = 'soccerway'
+              AND (provider_home_team_id = 'YVLMyjwg' OR provider_away_team_id = 'YVLMyjwg')
+              AND source_snapshot_id IS NOT NULL
+            ORDER BY observed_at DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if snapshot_row is None:
+            return "MISSING_SNAPSHOT"
+        source_snapshot_id = snapshot_row[0]
         connection.execute(
             "INSERT INTO football.teams (id, entity_kind) VALUES (%s, 'club')"
             " ON CONFLICT DO NOTHING",
@@ -236,11 +250,11 @@ def _ensure_libya_shabab_al_ghar(connection: Connection[Any]) -> str:
             """
             INSERT INTO football.team_provider_mappings (
                 team_id, provider_id, provider_team_id, valid_from, first_seen_at, last_seen_at,
-                mapping_method, mapping_confidence
-            ) VALUES (%s, %s, 'YVLMyjwg', %s, %s, %s, %s, 1.0)
+                mapping_method, mapping_confidence, source_snapshot_id
+            ) VALUES (%s, %s, 'YVLMyjwg', %s, %s, %s, %s, 1.0, %s)
             ON CONFLICT DO NOTHING
             """,
-            (_SHABAB_AL_GHAR_ID, provider_id, now, now, now, _APPROVAL_REF),
+            (_SHABAB_AL_GHAR_ID, provider_id, now, now, now, _APPROVAL_REF, source_snapshot_id),
         )
     return "CREATED_AND_MAPPED"
 
