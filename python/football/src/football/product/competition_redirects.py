@@ -1102,7 +1102,9 @@ SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, ''),
        EXISTS (SELECT 1 FROM football.competition_provider_mappings m
                JOIN football.providers p ON p.id = m.provider_id
                WHERE m.competition_id = c.competition_id AND m.valid_to IS NULL
-                 AND p.code = ANY(%(sync)s))
+                 AND p.code = ANY(%(sync)s)),
+       EXISTS (SELECT 1 FROM football.competition_identity_redirects r2
+               WHERE r2.reversed_at IS NULL AND r2.root_competition_id = c.competition_id)
 FROM football.product_competitions c
 WHERE NOT football.product_competition_retired(c.competition_id)
   AND NOT EXISTS (
@@ -1112,21 +1114,78 @@ WHERE NOT football.product_competition_retired(c.competition_id)
 """
 
 
+def _scope_key_for_edition(norm: Any, cgeo: str) -> tuple[str, str] | None:
+    geo_value = (norm.geographic_scope or cgeo).strip()
+    slug = country_slug(geo_value)
+    if slug:
+        return slug, slug
+    if geo_value.casefold() in {"international", "world"}:
+        return "international", ""
+    return None
+
+
+def _group_edition_redirects(
+    key: CompetitionNameKey, items: list[tuple[Any, ...]]
+) -> list[Redirect]:
+    if len(items) < 2 or not any(item[7] is not None for item in items):
+        return []
+    verified_items = [item for item in items if item[3] == "VERIFIED"]
+    if not verified_items or len([item for item in verified_items if item[7] is None]) > 1:
+        return []
+    ranked_roots = sorted(
+        verified_items,
+        key=lambda item: (item[7] is None, item[9], item[6], item[5], str(item[0])),
+        reverse=True,
+    )
+    root = ranked_roots[0]
+    root_id = root[0]
+    redirects: list[Redirect] = []
+    for copy in items:
+        if copy[0] == root_id or copy[9]:
+            continue
+        copy_id, cname, _, _, season_label, fixture_count, _, edition, slug, _ = copy
+        if edition is None:
+            continue
+        rule = PROVISIONAL_CANONICAL_RULE if fixture_count > 0 else FIXTURELESS_DUPLICATE_RULE
+        redirects.append(
+            Redirect(
+                copy_id,
+                root_id,
+                rule,
+                {
+                    "rule": rule,
+                    "subrule": YEAR_EDITION_SUBRULE,
+                    "copy_name": cname,
+                    "root_name": root[1],
+                    "edition": edition,
+                    "season_label": season_label or edition,
+                    "country_slug": slug,
+                    "markers": sorted(key.markers),
+                    "copy_fixtures": fixture_count,
+                    "root_fixtures": root[5],
+                },
+            )
+        )
+    return redirects
+
+
 def year_edition_candidates(connection: Connection[Any]) -> list[Redirect]:
     """Redirect year-bearing edition competitions (e.g. 'Reykjavik Cup - 2027') to their
-    unique canonical base competition in the same country, markers, and confederation."""
+    unique verified canonical base competition in the same country, markers, and confederation."""
     rows = connection.execute(_YEAR_EDITION_CANDIDATES, {"sync": list(SYNC_PROVIDERS)}).fetchall()
     groups: dict[tuple[str, CompetitionNameKey], list[tuple[Any, ...]]] = {}
-    for cid, cname, cgeo, status, season_label, fixture_count, has_sync in rows:
+    for cid, cname, cgeo, status, season_label, fixture_count, has_sync, is_active_root in rows:
         norm = normalize_canonical_competition("", cname, cgeo)
-        slug = country_slug(norm.geographic_scope or cgeo)
-        scope_key = slug or (norm.geographic_scope or cgeo).strip().casefold()
-        if not scope_key:
+        scoped = _scope_key_for_edition(norm, cgeo)
+        if scoped is None:
             continue
-        key = competition_name_key(cname)
+        scope_key, slug = scoped
+        key = competition_name_key(norm.name)
         if not key.words:
             continue
-        edition_info = extract_competition_edition(cname)
+        if scope_key == "international" and len(key.words) < 2 and key.confederation is None:
+            continue
+        edition = norm.edition or extract_competition_edition(norm.name).edition
         groups.setdefault((scope_key, key), []).append(
             (
                 cid,
@@ -1136,56 +1195,16 @@ def year_edition_candidates(connection: Connection[Any]) -> list[Redirect]:
                 season_label,
                 int(fixture_count),
                 bool(has_sync),
-                edition_info.edition,
+                edition,
                 slug,
+                bool(is_active_root),
             )
         )
-    redirects: list[Redirect] = []
-    for (_, key), items in groups.items():
-        if len(items) < 2 or not any(item[7] is not None for item in items):
-            continue
-        verified_base_roots = [item for item in items if item[7] is None and item[3] == "VERIFIED"]
-        # Abstain when multiple distinct VERIFIED base-named competitions share the key.
-        if len(verified_base_roots) > 1:
-            continue
-        ranked = sorted(
-            items,
-            key=lambda item: (
-                item[7] is None,
-                item[3] == "VERIFIED",
-                item[6],
-                item[5],
-                str(item[0]),
-            ),
-            reverse=True,
-        )
-        root = ranked[0]
-        root_id = root[0]
-        for copy in ranked[1:]:
-            copy_id, cname, _, _, season_label, fixture_count, _, edition, slug = copy
-            if edition is None:
-                continue
-            rule = PROVISIONAL_CANONICAL_RULE if fixture_count > 0 else FIXTURELESS_DUPLICATE_RULE
-            redirects.append(
-                Redirect(
-                    copy_id,
-                    root_id,
-                    rule,
-                    {
-                        "rule": rule,
-                        "subrule": YEAR_EDITION_SUBRULE,
-                        "copy_name": cname,
-                        "root_name": root[1],
-                        "edition": edition,
-                        "season_label": season_label or edition,
-                        "country_slug": slug,
-                        "markers": sorted(key.markers),
-                        "copy_fixtures": fixture_count,
-                        "root_fixtures": root[5],
-                    },
-                )
-            )
-    return redirects
+    return [
+        redirect
+        for (_, key), items in groups.items()
+        for redirect in _group_edition_redirects(key, items)
+    ]
 
 
 def plan(connection: Connection[Any]) -> list[Redirect]:

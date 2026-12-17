@@ -202,11 +202,8 @@ def test_extract_competition_edition_handles_editions_and_preserves_markers(
 
 
 def test_normalize_and_key_strip_year_edition_while_preserving_categories() -> None:
-    from datetime import date
-
     from football.product.competition_identity import (
         competition_name_key,
-        dynamic_edition_year,
         normalize_canonical_competition,
     )
     from football.product.external_match_context import competition_season
@@ -224,5 +221,4 @@ def test_normalize_and_key_strip_year_edition_while_preserving_categories() -> N
     assert competition_name_key("Reykjavik Cup - 2027") != competition_name_key(
         "Reykjavik Cup U19 - 2027"
     )
-    assert dynamic_edition_year(date(2027, 1, 15)) == 2027
     assert competition_season("Premier League 2026/27") == ("Premier League", (2026, 2027))

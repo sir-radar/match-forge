@@ -1800,26 +1800,42 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
 
     def _resolve_exact_edition_competition(self, normalized: Any) -> UUID | None:
         """Bind a year-bearing competition name (e.g. 'Reykjavik Cup - 2027') to a unique
-        existing non-retired canonical competition with identical country, markers, and key."""
+        existing VERIFIED non-retired canonical competition with identical scope and key."""
         if not normalized.name:
             return None
-        target_slug = country_slug(normalized.geographic_scope or normalized.country)
-        if not target_slug:
+        geo_value = (normalized.geographic_scope or normalized.country or "").strip()
+        target_slug = country_slug(geo_value)
+        is_international = not target_slug and geo_value.casefold() in {"international", "world"}
+        if not target_slug and not is_international:
             return None
         target_key = competition_name_key(normalized.name)
         if not target_key.words:
             return None
+        if is_international and len(target_key.words) < 2 and target_key.confederation is None:
+            return None
         rows = self.connection.execute(
-            """SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, '')
+            """SELECT football.product_competition_root(c.competition_id),
+                      c.name, COALESCE(c.geographic_scope, c.country, '')
                FROM football.product_competitions c
-               WHERE NOT football.product_competition_retired(c.competition_id)"""
+               WHERE c.metadata_status = 'VERIFIED'
+                 AND NOT football.product_competition_retired(c.competition_id)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.competition_identity_redirects r
+                     WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id
+                 )"""
         ).fetchall()
-        matched = [
-            cast(UUID, cid)
-            for cid, cname, cgeo in rows
-            if country_slug(cgeo) == target_slug and competition_name_key(cname) == target_key
-        ]
-        return matched[0] if len(matched) == 1 else None
+        matched: set[UUID] = set()
+        for cid, cname, cgeo in rows:
+            cnorm = normalize_canonical_competition("", cname, cgeo)
+            cgeo_val = (cnorm.geographic_scope or cgeo or "").strip()
+            cslug = country_slug(cgeo_val)
+            if is_international:
+                scope_ok = not cslug and cgeo_val.casefold() in {"international", "world"}
+            else:
+                scope_ok = cslug == target_slug
+            if scope_ok and competition_name_key(cnorm.name) == target_key:
+                matched.add(cast(UUID, cid))
+        return next(iter(matched)) if len(matched) == 1 else None
 
     def _resolve_verified_competition(
         self, row: FixtureObservation, normalized: Any
@@ -1836,7 +1852,11 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 """SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, '')
                    FROM football.product_competitions c
                    WHERE c.metadata_status = 'VERIFIED'
-                     AND NOT football.product_competition_retired(c.competition_id)"""
+                     AND NOT football.product_competition_retired(c.competition_id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM football.competition_identity_redirects r
+                         WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id
+                     )"""
             ).fetchall()
         candidates = self._verified_competitions
         local = [
