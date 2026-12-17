@@ -35,7 +35,9 @@ Use `make local-ci` with no arguments as the default change-aware PR verificatio
 
 MatchForge runs a shared development environment under Docker Compose project `mf-dev` (`mf-dev-postgres-1` on `127.0.0.1:15432` and `mf-dev-redis-1` on `127.0.0.1:16380`; see [Shared MF dev container](#shared-mf-dev-container)). All agents must reuse these existing `mf-dev` containers with per-worktree database and Redis namespace isolation (`make agent-start` / `make up`; check `make dev-services-status` before troubleshooting). `TEST_DATABASE_URL` is supplied inside the integration harness, so its absence from the interactive shell does not mean PostgreSQL is unavailable. Never create, start, or provision additional containers, Docker stacks, PostgreSQL instances, or Redis instances for individual tasks, branches, or worktrees.
 
-Every normal PR adds one uniquely named declaration at `infrastructure/release/operations/<id>.json`, including documentation-only PRs. A mother PR or sync carries one declaration for each merged change. Use the existing `NONE` classification when no post-deployment operation is needed. Validate each declaration with the existing schema and release checks; do not invent a generic `operation.json` or a no-op mechanism.
+Every new migrated `football` table must be registered in `config/v3-ownership-matrix.json` in the same PR and validated with `tests/test_v3_ownership_matrix.py` (see [Database ownership-matrix registration](#database-ownership-matrix-registration)).
+
+Every normal PR adds one uniquely named declaration at `infrastructure/release/operations/<id>.json`, including documentation-only PRs (see [Release-operation declarations](#release-operation-declarations)). A mother PR or sync carries one declaration for each merged change. Use the existing `NONE` classification when no post-deployment operation is needed. Validate each declaration with the existing schema and release checks; do not invent a generic `operation.json` or a no-op mechanism.
 
 ---
 
@@ -99,7 +101,7 @@ Prefer reusing, extending, improving, consolidating, or generalizing existing fu
 
 Do not introduce duplicate or competing functionality when an existing implementation can reasonably be extended or adapted to meet the requirement.
 
-This rule applies to every task, including bug fixes, new features, provider integrations, ingestion, identity resolution, fixture and competition management, recommendations, background workers, frontend components, API endpoints, database operations, monitoring, and testing.
+This rule applies to every task, including bug fixes, new features, provider integrations, ingestion, identity resolution, fixture and competition management, external predictions, recommendations, background workers, frontend components, API endpoints, database operations, monitoring, and testing.
 
 #### Required codebase investigation
 
@@ -432,6 +434,63 @@ Migration release safety is mandatory for every change that adds or changes a mi
 Never edit an applied migration, weaken `scripts/release_risk.py` or `scripts/release_sql.py`, or declare a lower effect to make the check pass. Details: [backend engineering, section 4](docs/backend-engineering.md#4-data-identity-and-persistence).
 
 For detailed boundaries and storage ownership, read `docs/architecture.md`.
+
+### Database ownership-matrix registration
+
+Whenever an agent creates a new `football` database table through a SQL migration, it MUST add the corresponding entry to `config/v3-ownership-matrix.json` in the same PR and changeset. A migration that creates a table without its ownership-matrix entry is incomplete and must not be considered ready for review, merge, or deployment. Never leave ownership registration for a later PR, deployment follow-up, or another agent, and never create a competing ownership registry, metrics JSON file, or manifest.
+
+#### Required ownership fields
+
+Every new migrated table must have an entry under `tables` in `config/v3-ownership-matrix.json` declaring at minimum `domain`, `kind`, and `writer`. Use existing values from `config/v3-ownership-matrix.json` (never invent new domains, kinds, or writers to make a check pass), and determine the authoritative writer from actual application writes, migrations, routines, triggers, and ownership contracts:
+
+- **Runtime-owned tables:** use the appropriate existing runtime writer (`matchforge_api` or `matchforge_worker`).
+- **Routine-owned tables:** use `writer: "routine"` (with `direct_writes: false` where required for definer-routine tables written only through owner-defined routines or triggers).
+- **Separately authorized owner-written tables:** use `matchforge_owner` only when the table genuinely belongs to a separately authorized owner action under existing governance rules.
+- **Legacy transitions:** use `legacy_writers` and `legacy_removal_phase` only where a documented transition requires them (`writer` must not appear in `legacy_writers`).
+
+#### Object ownership vs logical writer ownership
+
+Do not confuse PostgreSQL object ownership with logical writer ownership, and do not invent a new per-table PostgreSQL ownership model:
+
+- **PostgreSQL object ownership** is governed by the non-login `matchforge_owner` role (migrations run via `matchforge_migrate`; see `docs/adr/0006-v3-ownership-and-roles.md`).
+- **Ownership-matrix `writer`** identifies which authorized runtime or routine is allowed to write to the table.
+
+#### Required migration and ownership workflow
+
+For every task creating, renaming, removing, replacing, or materially changing the writer of a migrated table:
+
+1. Check whether the table already exists or whether an existing table can be extended.
+2. Create the migration using `make migration-new NAME=<name>`.
+3. Determine the table's `domain`, `kind`, and authoritative `writer`.
+4. Add or update its entry in `config/v3-ownership-matrix.json` in the same changeset (and update or remove stale entries on table renames, removals, replacements, or writer changes).
+5. Verify application writers and routines against the declared `writer` and any approved `legacy_writers`.
+6. Run `tests/test_v3_ownership_matrix.py`.
+7. Run `make migration-safety-check` and applicable focused verification checks.
+8. Review the complete diff to confirm the migration and ownership declaration travel together.
+
+#### Mandatory ownership invariant test
+
+Run `tests/test_v3_ownership_matrix.py` whenever you add, rename, remove, or materially change a migrated table or its writer. It verifies that every migrated table has a matrix entry, the declared and migration-discovered table sets match, entries use valid `domain` and `writer` declarations, detected Go, Python, and SQL runtime writers match declared writers or approved `legacy_writers`, routine-only tables obey `direct_writes: false`, and undeclared migration tables are caught. Never weaken or bypass this test; if the scanner misses a legitimate migration or write pattern, fix the detection gap rather than leaving registration incomplete.
+
+#### Preventing ownership-related deployment blocks
+
+Ownership-matrix completeness is part of the definition of done for every schema change. A successful migration does not prove ownership configuration is complete: `scripts/release_agent.py` checks database objects and permissions against `config/v3-ownership-matrix.json`, so an undeclared table can block deployment even after the migration has been applied. Do not claim release readiness while ownership-matrix checks fail or a newly migrated table remains undeclared.
+
+#### Required database ownership checklist
+
+For schema-changing task plans (and only for tasks that modify database tables), include this concise checklist:
+
+| Check | Required result |
+| --- | --- |
+| Migration | Correct migration exists and follows established rules. |
+| Matrix registration | Every new migrated table has an entry in `config/v3-ownership-matrix.json`. |
+| Domain | Valid and appropriate domain. |
+| Kind | Classification follows existing conventions. |
+| Writer | Matches actual authoritative write paths. |
+| Legacy writers | Justified and have an appropriate removal phase. |
+| Ownership invariants | `tests/test_v3_ownership_matrix.py` passes. |
+| Migration safety | Applicable migration and compatibility checks pass. |
+| Release readiness | No ownership declaration or grant-related blocker remains. |
 
 ---
 
@@ -890,6 +949,66 @@ Never claim a command ran unless it actually ran.
 For the complete branch, commit, push, PR, blocker, and handoff procedure, read `docs/git-delivery.md`.
 
 For PR structure, read `docs/pr-template.md`.
+
+### Release-operation declarations
+
+Every normal PR must add one uniquely named post-deployment operation declaration at `infrastructure/release/operations/<id>.json` in the same PR and changeset, even when the change requires no post-deployment work. Never open or submit a PR without it, and do not wait for CI, the release agent, or a deployment blocker to report that it is missing.
+
+This requirement applies to every PR type: application features, bug fixes, refactorings, database and migration PRs, provider integrations, frontend PRs, configuration changes, test-only PRs, documentation-only PRs, and infrastructure/operational PRs.
+
+#### Filename and `NONE` vs `REQUIRED` declarations
+
+- **Unique filename:** There is no fixed `operation.json` and no generic declaration generator. The filename stem must match `^[a-z][a-z0-9-]{0,79}$`. Inspect `infrastructure/release/operations/` before choosing a name, and never overwrite or reuse an existing filename.
+- **`NONE` declaration:** When investigation establishes that no historical backfill, reconciliation, recovery, data correction, or independent verification is required, use this exact JSON object (never invent alternative no-op formats or use `NONE` to skip evaluating operational impact):
+
+```json
+{
+  "version": 1,
+  "classification": "NONE",
+  "operations": []
+}
+```
+
+- **`REQUIRED` declaration:** When post-deployment work is needed, use top-level `classification: "REQUIRED"` with 1–20 valid entries in `operations` conforming to `infrastructure/release/post-deployment-manifest.schema.json`. Each operation must include `id`, `handler` (`handler-name@version`), `classification` (`AUTOMATIC`, `APPROVAL_REQUIRED`, or `MANUAL`), `purpose`, `environment: "operating"`, `database: "football"`, `migrations` (12–14 digit migration versions), `depends_on`, and optional `issues` (1–5 positive integers). Reference only handlers already registered and deployed in `scripts/release_operations.py` and documented. Never invent handler names or versions; if required work has no registered handler, report the missing capability rather than marking the rollout `NONE` or submitting an invalid `REQUIRED` declaration.
+
+#### Multi-PR, mother-PR, and sync-PR workflows
+
+- **Ordinary single-PR task:** add one unique declaration for that PR.
+- **Mother PR or sync PR:** carry one declaration for each merged child change in the final PR tree, preserving each child declaration and its relationship to the change it describes. Never replace multiple child declarations with one generic `NONE` declaration, and never omit a declaration because a child PR targeted an integration branch rather than `main`.
+
+#### Immutability after merge
+
+Once a declaration has been merged, never modify it, remove it, reuse its filename for another PR, silently change its operation or classification, or rewrite historical declarations to accommodate new handler logic. Exceptional corrections or exemptions may use `infrastructure/release/undeclared-merges.json` or `infrastructure/release/adopted-operations.json` only where the documented conditions apply and required owner approval is obtained.
+
+#### Mandatory declaration validation before opening a PR
+
+Validate the declaration against the exact full committed base and head SHAs (never guessed branch names or stale revisions):
+
+```bash
+python3 -m scripts.release_operations <base> <head>
+```
+
+Before opening a PR, verify that:
+
+1. At least one new declaration exists in the PR diff under `infrastructure/release/operations/`.
+2. The filename is unique and valid, and the JSON is valid and conforms to `infrastructure/release/post-deployment-manifest.schema.json`.
+3. Operation handlers and versions are registered, migration versions and dependencies are accurate, and classification matches the actual required follow-up work.
+4. `python3 -m scripts.release_operations <base> <head>` and `make local-ci` release checks pass on the exact committed PR head.
+
+A PR is not ready merely because application tests pass; its release declaration must also be valid.
+
+#### Required pre-PR release assessment
+
+Every task plan that may produce a PR must include a concise **Post-Deployment Operations Assessment** (for a simple change with no follow-up, a brief statement that `NONE` is appropriate suffices):
+
+| Assessment | Required information |
+| --- | --- |
+| Historical follow-up | Does the change require backfill, reconciliation, recovery, or independent verification? |
+| Classification | `NONE` or `REQUIRED`, with the reason. |
+| Handler | Exact registered handler and version, where required. |
+| Migrations | Exact relevant migration versions. |
+| Declaration | Unique path under `infrastructure/release/operations/`. |
+| Validation | Exact base/head release-operation validation result. |
 
 ---
 
