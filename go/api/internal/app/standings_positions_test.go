@@ -565,3 +565,45 @@ func TestServingDatabaseHistoricalStandingsSnapshots(t *testing.T) {
 		t.Fatalf("cupFix standings = home:%+v away:%+v", got.Home.Standing, got.Away.Standing)
 	}
 }
+
+func TestResolveLeaguePhaseAndSplitGroupSnapshots(t *testing.T) {
+	now := time.Now().UTC()
+	fix := Fixture{
+		ID:        "fix-1",
+		Status:    "SCHEDULED",
+		KickoffAt: now.Add(2 * time.Hour),
+		Home:      Team{ID: "h1", Name: "East A"},
+		Away:      Team{ID: "a1", Name: "East B"},
+	}
+	eastSnap := newStandingSnapshot("s1", "c1", "2026", "LEAGUE_PHASE", "east", now.Add(-time.Hour))
+	eastSnap.addEntry("h1", 2)
+	eastSnap.addEntry("a1", 5)
+	westSnap := newStandingSnapshot("s2", "c1", "2026", "LEAGUE_PHASE", "west", now.Add(-time.Hour))
+	westSnap.addEntry("other1", 1)
+	westSnap.addEntry("other2", 2)
+	snaps := []*standingSnapshot{eastSnap, westSnap}
+
+	if !hasEligibleSnapshot(snaps, standingScopeLeaguePhase, "", "2026", fix, now) {
+		t.Fatalf("expected LEAGUE_PHASE with east/west groups to be eligible")
+	}
+	_, homePos, awayPos := resolveFromSnapshots(snaps, standingScopeLeaguePhase, "", "2026", fix, now)
+	if homePos != 2 || awayPos != 5 {
+		t.Fatalf("got (%d, %d), want (2, 5)", homePos, awayPos)
+	}
+
+	// Split league (e.g. FAW Championship Cymru North / Cymru South)
+	northSnap := newStandingSnapshot("s3", "c2", "2026", "GROUP", "cymru north", now.Add(-time.Hour))
+	northSnap.addEntry("h1", 1)
+	northSnap.addEntry("a1", 4)
+	southSnap := newStandingSnapshot("s4", "c2", "2026", "GROUP", "cymru south", now.Add(-time.Hour))
+	southSnap.addEntry("other1", 1)
+	southSnap.addEntry("other2", 2)
+	splitSnaps := []*standingSnapshot{northSnap, southSnap}
+	if !hasEligibleSnapshot(splitSnaps, standingScopeLeague, "", "2026", fix, now) {
+		t.Fatalf("expected split-group LEAGUE snapshots to be eligible")
+	}
+	_, sh, sa := resolveFromSnapshots(splitSnaps, standingScopeLeague, "", "2026", fix, now)
+	if sh != 1 || sa != 4 {
+		t.Fatalf("got (%d, %d), want (1, 4)", sh, sa)
+	}
+}

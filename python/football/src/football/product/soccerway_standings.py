@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
@@ -33,14 +35,36 @@ _SWEEP_REFRESH_INTERVAL = timedelta(hours=24)
 _NO_FEED_RECHECK_INTERVAL = timedelta(days=7)
 _BASE_BACKOFF_MINUTES = 15
 _MAX_BACKOFF_HOURS = 6
+
 _NO_FEED_ERROR = "NO_STANDINGS_FEED"
-_INCOMPLETE_ERROR = "INCOMPLETE_OR_UNMAPPED_TABLE"
+_UNMAPPED_TEAM_ERROR = "UNMAPPED_TEAM"
+_DUPLICATE_DATA_ERROR = "DUPLICATE_DATA"
+_AMBIGUOUS_IDENTITY_ERROR = "AMBIGUOUS_IDENTITY"
+_INCOMPLETE_TABLE_ERROR = "INCOMPLETE_TABLE"
+_PARSE_ERROR = "PARSE_ERROR"
+_FETCH_ERROR = "FETCH_ERROR"
+_RATE_LIMITED_ERROR = "RATE_LIMITED"
+_PERSISTENCE_ERROR = "PERSISTENCE_ERROR"
+
+_SYNTHETIC_RANKING_RE = re.compile(
+    r"^ranking of (?:second|third|fourth|fifth|2nd|3rd|4th|5th)[- ]placed teams$",
+    re.IGNORECASE,
+)
 
 
 def _backoff_interval(failed_requests: int) -> timedelta:
     exponent = max(0, min(failed_requests - 1, 6))
     minutes = min(_MAX_BACKOFF_HOURS * 60, _BASE_BACKOFF_MINUTES * (2**exponent))
     return timedelta(minutes=minutes)
+
+
+def _is_synthetic_ranking_table(group_name: str) -> bool:
+    return bool(_SYNTHETIC_RANKING_RE.match(group_name.strip()))
+
+
+def _route_division_label(route: str) -> str:
+    slug = route.split("/", 1)[1] if "/" in route else route
+    return slug.replace("-", " ").strip()
 
 
 def _record_sync_checkpoint(
@@ -88,48 +112,130 @@ def _record_sync_checkpoint(
     )
 
 
+def _resolve_table_team_ids(
+    connection: Connection[Any],
+    team_index: CompetitionTeamIndex,
+    table: SoccerwayStandingTable,
+    observed_at: datetime,
+) -> tuple[list[UUID | None], list[str]]:
+    resolved_ids: list[UUID | None] = [None] * len(table.rows)
+    mapped_ids: list[UUID | None] = []
+    claimed_ids: set[UUID] = set()
+    for idx, row in enumerate(table.rows):
+        mapped_id = _lookup_team_id(
+            connection, SOCCERWAY_PROVIDER, row.provider_team_id, observed_at
+        )
+        mapped_ids.append(mapped_id)
+        if mapped_id is not None and mapped_id in team_index.verified_ids:
+            resolved_ids[idx] = mapped_id
+            claimed_ids.add(mapped_id)
+
+    unmapped: list[str] = []
+    for idx, row in enumerate(table.rows):
+        if resolved_ids[idx] is not None:
+            continue
+        tid = team_index.resolve(
+            mapped_ids[idx],
+            (row.team_name,),
+            exclude_ids=frozenset(claimed_ids),
+        )
+        if tid is None:
+            unmapped.append(f"{row.team_name}({row.provider_team_id})")
+        else:
+            resolved_ids[idx] = tid
+            claimed_ids.add(tid)
+    return resolved_ids, unmapped
+
+
+def _build_validated_rows(
+    table: SoccerwayStandingTable, resolved_ids: list[UUID | None]
+) -> tuple[list[StandingRowInput] | None, str | None]:
+    seen_provider_ids: dict[str, StandingRowInput] = {}
+    seen_canonical_ids: dict[UUID, str] = {}
+    row_inputs: list[StandingRowInput] = []
+    for idx, row in enumerate(table.rows):
+        team_id = resolved_ids[idx]
+        assert team_id is not None
+        sri = StandingRowInput(
+            team_id=team_id,
+            position=row.position,
+            played=row.played,
+            won=row.won,
+            drawn=row.drawn,
+            lost=row.lost,
+            goals_for=row.goals_for,
+            goals_against=row.goals_against,
+            goal_difference=row.goal_difference,
+            points=row.points,
+        )
+        if row.provider_team_id in seen_provider_ids:
+            if seen_provider_ids[row.provider_team_id] != sri:
+                return (
+                    None,
+                    f"{_DUPLICATE_DATA_ERROR}: conflicting rows for "
+                    f"{row.team_name}({row.provider_team_id})",
+                )
+            continue
+        seen_provider_ids[row.provider_team_id] = sri
+        if team_id in seen_canonical_ids:
+            other = seen_canonical_ids[team_id]
+            return (
+                None,
+                f"{_AMBIGUOUS_IDENTITY_ERROR}: {row.team_name}({row.provider_team_id}) "
+                f"collided with {other}",
+            )
+        seen_canonical_ids[team_id] = f"{row.team_name}({row.provider_team_id})"
+        row_inputs.append(sri)
+    return row_inputs, None
+
+
 def _resolve_soccerway_table(
     connection: Connection[Any],
     team_index: CompetitionTeamIndex,
     table: SoccerwayStandingTable,
     *,
     multi_group: bool,
+    multi_stage: bool,
     season_label: str,
     observed_at: datetime,
-) -> ValidatedStandingTable | None:
+) -> tuple[ValidatedStandingTable | None, str | None]:
     stage, group_name = _normalize_standing_scope(
-        table.stage_name, table.group_name, multi_group=multi_group
+        table.stage_name, table.group_name, multi_group=multi_group, multi_stage=multi_stage
     )
     if multi_group and not group_name:
-        return None
-    row_inputs: list[StandingRowInput] = []
-    for row in table.rows:
-        mapped_id = _lookup_team_id(
-            connection, SOCCERWAY_PROVIDER, row.provider_team_id, observed_at
+        return (
+            None,
+            f"{_INCOMPLETE_TABLE_ERROR}: missing group name for stage {table.stage_name!r}",
         )
-        team_id = team_index.resolve(mapped_id, (row.team_name,))
-        if team_id is None:
-            return None
-        row_inputs.append(
-            StandingRowInput(
-                team_id=team_id,
-                position=row.position,
-                played=row.played,
-                won=row.won,
-                drawn=row.drawn,
-                lost=row.lost,
-                goals_for=row.goals_for,
-                goals_against=row.goals_against,
-                goal_difference=row.goal_difference,
-                points=row.points,
-            )
+
+    resolved_ids, unmapped = _resolve_table_team_ids(
+        connection, team_index, table, observed_at
+    )
+    if unmapped:
+        sample = ", ".join(unmapped[:3])
+        return None, f"{_UNMAPPED_TEAM_ERROR}: {len(unmapped)}/{len(table.rows)} [{sample}]"
+
+    row_inputs, dup_err = _build_validated_rows(table, resolved_ids)
+    if row_inputs is None:
+        return None, dup_err
+
+    validated = validate_standing_table(stage, group_name, row_inputs, season_label=season_label)
+    if validated is None:
+        return (
+            None,
+            f"{_INCOMPLETE_TABLE_ERROR}: invalid or non-contiguous rows ({len(row_inputs)})",
         )
-    return validate_standing_table(stage, group_name, row_inputs, season_label=season_label)
+    return validated, None
 
 
 def _is_not_found_error(exc: Exception) -> bool:
     text = str(exc)
     return "http_status=404" in text or "HTTP Error 404" in text
+
+
+def _is_rate_limited_error(exc: Exception) -> bool:
+    text = str(exc)
+    return "http_status=429" in text or "HTTP Error 429" in text
 
 
 def _persist_competition_tables(
@@ -139,23 +245,39 @@ def _persist_competition_tables(
     tables: list[SoccerwayStandingTable],
     observed_at: datetime,
     summary: dict[str, Any],
-) -> tuple[int, int]:
+) -> tuple[int, int, str | None]:
+    real_tables = [t for t in tables if not _is_synthetic_ranking_table(t.group_name)]
+    synthetic_skipped = len(tables) - len(real_tables)
+    summary["synthetic_tables_skipped"] = (
+        summary.get("synthetic_tables_skipped", 0) + synthetic_skipped
+    )
+
+    if not real_tables:
+        return 0, synthetic_skipped, _NO_FEED_ERROR
+
     team_index = load_competition_team_index(connection, comp_id)
-    distinct_groups = {t.group_name.strip().lower() for t in tables if t.group_name.strip()}
+    distinct_groups = {t.group_name.strip().lower() for t in real_tables if t.group_name.strip()}
+    distinct_stages = {t.stage_name.strip().lower() for t in real_tables if t.stage_name.strip()}
     multi_group = len(distinct_groups) > 1
+    multi_stage = len(distinct_stages) > 1
+
     persisted = 0
     skipped = 0
-    for table in tables:
-        validated = _resolve_soccerway_table(
+    first_error: str | None = None
+    for table in real_tables:
+        validated, err = _resolve_soccerway_table(
             connection,
             team_index,
             table,
             multi_group=multi_group,
+            multi_stage=multi_stage,
             season_label=season_label,
             observed_at=observed_at,
         )
         if validated is None:
             skipped += 1
+            if first_error is None:
+                first_error = err
             continue
         snap_id = persist_standings_snapshot(
             connection,
@@ -170,7 +292,84 @@ def _persist_competition_tables(
             persisted += 1
     summary["tables_persisted"] += persisted
     summary["tables_skipped"] += skipped
-    return persisted, skipped
+    return persisted, skipped, first_error
+
+
+def _bump_failure_summary(summary: dict[str, Any], error_text: str) -> None:
+    if error_text.startswith(_UNMAPPED_TEAM_ERROR):
+        summary["unmapped_team"] += 1
+    elif error_text.startswith(_DUPLICATE_DATA_ERROR):
+        summary["duplicate_data"] += 1
+    elif error_text.startswith(_AMBIGUOUS_IDENTITY_ERROR):
+        summary["ambiguous_identity"] += 1
+    elif error_text.startswith(_INCOMPLETE_TABLE_ERROR):
+        summary["incomplete_table"] += 1
+    elif error_text.startswith(_RATE_LIMITED_ERROR):
+        summary["rate_limited"] += 1
+    elif error_text.startswith(_PARSE_ERROR):
+        summary["parse_error"] += 1
+    elif error_text.startswith(_PERSISTENCE_ERROR):
+        summary["persistence_error"] += 1
+    else:
+        summary["fetch_error"] += 1
+    summary["incomplete_or_unmapped"] += 1
+
+
+def _fetch_routes_tables(
+    client: SoccerwayClient, routes: list[str]
+) -> tuple[list[SoccerwayStandingTable], list[str]]:
+    all_tables: list[SoccerwayStandingTable] = []
+    multi_route = len(routes) > 1
+    fetch_errors: list[str] = []
+    for route in routes:
+        try:
+            fetched = client.standings(route)
+        except (ProviderFetchError, OSError, ValueError) as exc:
+            if _is_not_found_error(exc):
+                continue
+            prefix = _RATE_LIMITED_ERROR if _is_rate_limited_error(exc) else _FETCH_ERROR
+            if isinstance(exc, ValueError):
+                prefix = _PARSE_ERROR
+            msg = (str(exc).splitlines() or [type(exc).__name__])[0][:240]
+            fetch_errors.append(f"{prefix}: {msg}")
+            continue
+        if multi_route:
+            div_label = _route_division_label(route)
+            fetched = [
+                replace(t, group_name=t.group_name if t.group_name.strip() else div_label)
+                for t in fetched
+            ]
+        all_tables.extend(fetched)
+    return all_tables, fetch_errors
+
+
+def _record_fetch_failure(
+    connection: Connection[Any],
+    comp_id: UUID,
+    comp_name: str,
+    err_msg: str,
+    observed_at: datetime,
+    failed_requests: int,
+    summary: dict[str, Any],
+) -> None:
+    summary["errors"].append(f"{comp_name}: {err_msg}")
+    summary["transient_failures"] += 1
+    if err_msg.startswith(_RATE_LIMITED_ERROR):
+        summary["rate_limited"] += 1
+    elif err_msg.startswith(_PARSE_ERROR):
+        summary["parse_error"] += 1
+    else:
+        summary["fetch_error"] += 1
+    with connection.transaction():
+        _record_sync_checkpoint(
+            connection,
+            comp_id,
+            observed_at=observed_at,
+            next_attempt_at=observed_at + _backoff_interval(failed_requests + 1),
+            succeeded=False,
+            error=err_msg,
+            reset_failures=False,
+        )
 
 
 def _sync_one_competition(
@@ -180,7 +379,7 @@ def _sync_one_competition(
     comp_id: UUID,
     comp_name: str,
     season_label: str,
-    route: str,
+    routes: list[str],
     is_active: bool,
     failed_requests: int,
     summary: dict[str, Any],
@@ -189,38 +388,21 @@ def _sync_one_competition(
     effective_season = (
         season_label if season_label and season_label != "Unknown" else str(observed_at.year)
     )
-    try:
-        tables = client.standings(route)
-    except (ProviderFetchError, OSError, ValueError) as exc:
-        if _is_not_found_error(exc):
-            with connection.transaction():
-                _record_sync_checkpoint(
-                    connection,
-                    comp_id,
-                    observed_at=observed_at,
-                    next_attempt_at=observed_at + _NO_FEED_RECHECK_INTERVAL,
-                    succeeded=False,
-                    error=_NO_FEED_ERROR,
-                    reset_failures=True,
-                )
-            summary["no_standings_feed"] += 1
-            return False
-        err_msg = (str(exc).splitlines() or [type(exc).__name__])[0][:300]
-        summary["errors"].append(f"{comp_name}: {err_msg}")
-        summary["transient_failures"] += 1
-        with connection.transaction():
-            _record_sync_checkpoint(
-                connection,
-                comp_id,
-                observed_at=observed_at,
-                next_attempt_at=observed_at + _backoff_interval(failed_requests + 1),
-                succeeded=False,
-                error=err_msg,
-                reset_failures=False,
-            )
+    all_tables, fetch_errors = _fetch_routes_tables(client, routes)
+
+    if not all_tables and fetch_errors:
+        _record_fetch_failure(
+            connection,
+            comp_id,
+            comp_name,
+            fetch_errors[0][:300],
+            observed_at,
+            failed_requests,
+            summary,
+        )
         return False
 
-    if not tables:
+    if not all_tables:
         with connection.transaction():
             _record_sync_checkpoint(
                 connection,
@@ -236,8 +418,8 @@ def _sync_one_competition(
 
     try:
         with connection.transaction():
-            persisted, _ = _persist_competition_tables(
-                connection, comp_id, effective_season, tables, observed_at, summary
+            persisted, _, table_error = _persist_competition_tables(
+                connection, comp_id, effective_season, all_tables, observed_at, summary
             )
             if persisted > 0:
                 sync_latest_product_standings_from_snapshots(connection, [comp_id])
@@ -256,22 +438,19 @@ def _sync_one_competition(
                 summary["competitions_updated"] += 1
                 summary["latest_updated"] += 1
                 return True
-            _record_sync_checkpoint(
-                connection,
-                comp_id,
-                observed_at=observed_at,
-                next_attempt_at=observed_at + _backoff_interval(failed_requests + 1),
-                succeeded=False,
-                error=_INCOMPLETE_ERROR,
-                reset_failures=False,
-            )
-            summary["incomplete_or_unmapped"] += 1
-            return False
-    except PsycopgError as exc:
-        err_msg = (str(exc).splitlines() or [type(exc).__name__])[0][:300]
-        summary["errors"].append(f"{comp_name} (db): {err_msg}")
-        summary["transient_failures"] += 1
-        with connection.transaction():
+            if table_error == _NO_FEED_ERROR:
+                _record_sync_checkpoint(
+                    connection,
+                    comp_id,
+                    observed_at=observed_at,
+                    next_attempt_at=observed_at + _NO_FEED_RECHECK_INTERVAL,
+                    succeeded=False,
+                    error=_NO_FEED_ERROR,
+                    reset_failures=True,
+                )
+                summary["no_standings_feed"] += 1
+                return False
+            err_msg = (table_error or _INCOMPLETE_TABLE_ERROR)[:300]
             _record_sync_checkpoint(
                 connection,
                 comp_id,
@@ -279,6 +458,24 @@ def _sync_one_competition(
                 next_attempt_at=observed_at + _backoff_interval(failed_requests + 1),
                 succeeded=False,
                 error=err_msg,
+                reset_failures=False,
+            )
+            _bump_failure_summary(summary, err_msg)
+            return False
+    except PsycopgError as exc:
+        short = (str(exc).splitlines() or [type(exc).__name__])[0][:240]
+        err_msg = f"{_PERSISTENCE_ERROR}: {short}"
+        summary["errors"].append(f"{comp_name} (db): {err_msg}")
+        summary["transient_failures"] += 1
+        summary["persistence_error"] += 1
+        with connection.transaction():
+            _record_sync_checkpoint(
+                connection,
+                comp_id,
+                observed_at=observed_at,
+                next_attempt_at=observed_at + _backoff_interval(failed_requests + 1),
+                succeeded=False,
+                error=err_msg[:300],
                 reset_failures=False,
             )
         return False
@@ -312,11 +509,14 @@ def _query_due_competitions(
     return connection.execute(
         f"""
         WITH mapped AS (
-            SELECT DISTINCT ON (c.competition_id)
+            SELECT
                 c.competition_id,
                 c.name,
                 c.season_label,
-                split_part(rt.resource_name, ':', 3) AS route,
+                ARRAY_AGG(
+                    DISTINCT split_part(rt.resource_name, ':', 3)
+                    ORDER BY split_part(rt.resource_name, ':', 3)
+                ) AS routes,
                 ss.last_attempt_at,
                 ss.last_success_at,
                 COALESCE(ss.failed_requests, 0) AS failed_requests,
@@ -356,9 +556,10 @@ def _query_due_competitions(
               ON ss.provider_code = %s
              AND ss.resource_name = %s || c.competition_id::text
             WHERE {' AND '.join(filters)}
-            ORDER BY c.competition_id, rt.resource_name
+            GROUP BY c.competition_id, c.name, c.season_label,
+                     ss.last_attempt_at, ss.last_success_at, ss.failed_requests
         )
-        SELECT competition_id, name, season_label, route, is_active, failed_requests
+        SELECT competition_id, name, season_label, routes, is_active, failed_requests
         FROM mapped
         ORDER BY priority_tier ASC, last_attempt_at ASC NULLS FIRST, name ASC
         {limit_sql}
@@ -397,18 +598,27 @@ def sync_soccerway_standings(
         "competitions_updated": 0,
         "tables_persisted": 0,
         "tables_skipped": 0,
+        "synthetic_tables_skipped": 0,
         "no_standings_feed": 0,
         "incomplete_or_unmapped": 0,
+        "unmapped_team": 0,
+        "duplicate_data": 0,
+        "ambiguous_identity": 0,
+        "incomplete_table": 0,
+        "parse_error": 0,
+        "fetch_error": 0,
+        "rate_limited": 0,
+        "persistence_error": 0,
         "transient_failures": 0,
         "latest_updated": 0,
         "errors": [],
     }
-    for idx, (comp_id, comp_name, season_label, route, is_active, failed_requests) in enumerate(
-        rows
-    ):
+    for idx, row_tuple in enumerate(rows):
+        comp_id, comp_name, season_label, raw_routes, is_active, failed_requests = row_tuple
         if idx > 0 and delay_seconds > 0:
             time.sleep(delay_seconds)
-        if not isinstance(route, str) or not route:
+        routes = [r for r in (raw_routes or []) if isinstance(r, str) and r]
+        if not routes:
             continue
         _sync_one_competition(
             connection,
@@ -416,7 +626,7 @@ def sync_soccerway_standings(
             comp_id=cast(UUID, comp_id),
             comp_name=str(comp_name),
             season_label=str(season_label),
-            route=route,
+            routes=routes,
             is_active=bool(is_active),
             failed_requests=int(failed_requests or 0),
             summary=summary,
@@ -434,10 +644,10 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
                 c.continent,
                 EXISTS (
                     SELECT 1
-            FROM football.product_provider_refresh_state rt
-            WHERE rt.provider_code = %s
-              AND rt.resource_name LIKE
-                  'competition-route:' || cpm.provider_competition_id || ':%%'
+                    FROM football.product_provider_refresh_state rt
+                    WHERE rt.provider_code = %s
+                      AND rt.resource_name LIKE
+                          'competition-route:' || cpm.provider_competition_id || ':%%'
                 ) AS has_route,
                 EXISTS (
                     SELECT 1
@@ -476,9 +686,26 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE has_snapshot AND NOT fresh_24h) AS stale_over_24h,
             COUNT(*) FILTER (WHERE last_attempt_at IS NULL) AS never_synced,
             COUNT(*) FILTER (WHERE last_error = %s) AS no_standings_feed,
-            COUNT(*) FILTER (WHERE last_error = %s) AS incomplete_or_unmapped,
             COUNT(*) FILTER (
-                WHERE failed_requests > 0 AND last_error IS DISTINCT FROM %s
+                WHERE last_error = 'INCOMPLETE_OR_UNMAPPED_TABLE'
+                   OR last_error LIKE 'UNMAPPED_TEAM%%'
+                   OR last_error LIKE 'DUPLICATE_DATA%%'
+                   OR last_error LIKE 'AMBIGUOUS_IDENTITY%%'
+                   OR last_error LIKE 'INCOMPLETE_TABLE%%'
+            ) AS incomplete_or_unmapped,
+            COUNT(*) FILTER (WHERE last_error LIKE 'UNMAPPED_TEAM%%') AS unmapped_team,
+            COUNT(*) FILTER (WHERE last_error LIKE 'DUPLICATE_DATA%%') AS duplicate_data,
+            COUNT(*) FILTER (WHERE last_error LIKE 'AMBIGUOUS_IDENTITY%%') AS ambiguous_identity,
+            COUNT(*) FILTER (WHERE last_error LIKE 'INCOMPLETE_TABLE%%') AS incomplete_table,
+            COUNT(*) FILTER (WHERE last_error LIKE 'PARSE_ERROR%%') AS parse_error,
+            COUNT(*) FILTER (WHERE last_error LIKE 'FETCH_ERROR%%') AS fetch_error,
+            COUNT(*) FILTER (WHERE last_error LIKE 'RATE_LIMITED%%') AS rate_limited,
+            COUNT(*) FILTER (WHERE last_error LIKE 'PERSISTENCE_ERROR%%') AS persistence_error,
+            COUNT(*) FILTER (
+                WHERE failed_requests > 0
+                  AND last_error IS DISTINCT FROM 'INCOMPLETE_OR_UNMAPPED_TABLE'
+                  AND last_error NOT LIKE 'UNMAPPED_TEAM%%'
+                  AND last_error NOT LIKE 'INCOMPLETE_TABLE%%'
             ) AS transient_failures
         FROM mapped
         GROUP BY continent
@@ -490,8 +717,6 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             _STANDINGS_SYNC_PREFIX,
             SOCCERWAY_PROVIDER,
             _NO_FEED_ERROR,
-            _INCOMPLETE_ERROR,
-            _INCOMPLETE_ERROR,
         ),
     ).fetchall()
 
@@ -508,8 +733,90 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         """
     ).fetchall()
 
+    mapped_by_provider_rows = connection.execute(
+        """
+        SELECT p.code, COUNT(DISTINCT football.product_competition_root(cpm.competition_id))
+        FROM football.competition_provider_mappings cpm
+        JOIN football.providers p ON p.id = cpm.provider_id
+        WHERE cpm.valid_to IS NULL
+        GROUP BY p.code
+        ORDER BY 2 DESC
+        """
+    ).fetchall()
+
+    fixture_row = connection.execute(
+        """
+        WITH vf AS (
+            SELECT f.fixture_id, f.competition_id, c.competition_type,
+                   football.product_team_merge_at(f.home_team_id, statement_timestamp()) AS home_id,
+                   football.product_team_merge_at(f.away_team_id, statement_timestamp()) AS away_id
+            FROM football.product_fixtures f
+            JOIN football.product_competitions c ON c.competition_id = f.competition_id
+            WHERE f.kickoff_at >= clock_timestamp() - interval '1 day'
+              AND f.kickoff_at <= clock_timestamp() + interval '14 days'
+              AND f.identity_status = 'VERIFIED'
+        ),
+        cov AS (
+            SELECT vf.*,
+                   EXISTS (
+                       SELECT 1 FROM football.product_standings s
+                       WHERE s.competition_id = vf.competition_id
+                         AND football.product_team_merge_at(s.team_id, statement_timestamp())
+                             = vf.home_id
+                         AND s.source_provider_code <> 'matchforge_results'
+                   ) AS has_h,
+                   EXISTS (
+                       SELECT 1 FROM football.product_standings s
+                       WHERE s.competition_id = vf.competition_id
+                         AND football.product_team_merge_at(s.team_id, statement_timestamp())
+                             = vf.away_id
+                         AND s.source_provider_code <> 'matchforge_results'
+                   ) AS has_a,
+                   EXISTS (
+                       SELECT 1 FROM football.product_standings_snapshots s
+                       WHERE s.competition_id = vf.competition_id
+                         AND s.source_kind = 'PROVIDER_OBSERVED'
+                         AND s.validation_status = 'COMPLETE'
+                         AND s.source_provider_code <> 'matchforge_results'
+                   ) AS has_snap
+            FROM vf
+        )
+        SELECT
+            COUNT(*) AS total_verified,
+            COUNT(*) FILTER (WHERE has_h AND has_a) AS both_positions,
+            COUNT(*) FILTER (WHERE has_h AND NOT has_a) AS only_home,
+            COUNT(*) FILTER (WHERE NOT has_h AND has_a) AS only_away,
+            COUNT(*) FILTER (WHERE NOT (has_h AND has_a) AND has_snap) AS missing_despite_snapshot,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT has_snap
+                  AND competition_type IN ('LEAGUE', 'UNKNOWN')
+            ) AS no_snapshot_league,
+            COUNT(*) FILTER (
+                WHERE NOT (has_h AND has_a)
+                  AND NOT has_snap
+                  AND competition_type = 'CUP'
+            ) AS cup_no_standings
+        FROM cov
+        """
+    ).fetchone()
+
+    drilldown_rows = connection.execute(
+        """
+        SELECT c.competition_id::text, c.name, c.country, c.continent, ss.last_error
+        FROM football.product_provider_refresh_state ss
+        JOIN football.product_competitions c
+          ON ss.resource_name = %s || c.competition_id::text
+        WHERE ss.provider_code = %s
+          AND ss.last_error IS NOT NULL
+          AND ss.last_error <> %s
+        ORDER BY ss.last_error, c.continent, c.country, c.name
+        """,
+        (_STANDINGS_SYNC_PREFIX, SOCCERWAY_PROVIDER, _NO_FEED_ERROR),
+    ).fetchall()
+
     by_continent: dict[str, dict[str, int]] = {}
-    aggregate = {
+    aggregate: dict[str, int] = {
         "total_mapped_competitions": 0,
         "with_stored_route": 0,
         "without_stored_route": 0,
@@ -519,21 +826,38 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         "never_synced": 0,
         "no_standings_feed": 0,
         "incomplete_or_unmapped": 0,
+        "unmapped_team": 0,
+        "duplicate_data": 0,
+        "ambiguous_identity": 0,
+        "incomplete_table": 0,
+        "parse_error": 0,
+        "fetch_error": 0,
+        "rate_limited": 0,
+        "persistence_error": 0,
         "transient_failures": 0,
     }
-    for (
-        continent,
-        total_mapped,
-        with_route,
-        without_route,
-        with_snap,
-        fresh_24h,
-        stale_24h,
-        never_synced,
-        no_feed,
-        incomplete,
-        transient,
-    ) in totals:
+    for row in totals:
+        (
+            continent,
+            total_mapped,
+            with_route,
+            without_route,
+            with_snap,
+            fresh_24h,
+            stale_24h,
+            never_synced,
+            no_feed,
+            incomplete,
+            unmapped_team,
+            duplicate_data,
+            ambiguous_identity,
+            incomplete_table,
+            parse_error,
+            fetch_error,
+            rate_limited,
+            persistence_error,
+            transient,
+        ) = row
         bucket = {
             "total_mapped": int(total_mapped),
             "with_route": int(with_route),
@@ -544,6 +868,14 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             "never_synced": int(never_synced),
             "no_standings_feed": int(no_feed),
             "incomplete_or_unmapped": int(incomplete),
+            "unmapped_team": int(unmapped_team),
+            "duplicate_data": int(duplicate_data),
+            "ambiguous_identity": int(ambiguous_identity),
+            "incomplete_table": int(incomplete_table),
+            "parse_error": int(parse_error),
+            "fetch_error": int(fetch_error),
+            "rate_limited": int(rate_limited),
+            "persistence_error": int(persistence_error),
             "transient_failures": int(transient),
         }
         by_continent[str(continent)] = bucket
@@ -556,7 +888,29 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         aggregate["never_synced"] += bucket["never_synced"]
         aggregate["no_standings_feed"] += bucket["no_standings_feed"]
         aggregate["incomplete_or_unmapped"] += bucket["incomplete_or_unmapped"]
+        aggregate["unmapped_team"] += bucket["unmapped_team"]
+        aggregate["duplicate_data"] += bucket["duplicate_data"]
+        aggregate["ambiguous_identity"] += bucket["ambiguous_identity"]
+        aggregate["incomplete_table"] += bucket["incomplete_table"]
+        aggregate["parse_error"] += bucket["parse_error"]
+        aggregate["fetch_error"] += bucket["fetch_error"]
+        aggregate["rate_limited"] += bucket["rate_limited"]
+        aggregate["persistence_error"] += bucket["persistence_error"]
         aggregate["transient_failures"] += bucket["transient_failures"]
+
+    fixture_coverage = (
+        {
+            "total_verified": int(fixture_row[0]),
+            "both_positions": int(fixture_row[1]),
+            "only_home": int(fixture_row[2]),
+            "only_away": int(fixture_row[3]),
+            "missing_despite_snapshot": int(fixture_row[4]),
+            "no_snapshot_league": int(fixture_row[5]),
+            "cup_no_standings": int(fixture_row[6]),
+        }
+        if fixture_row is not None
+        else {}
+    )
 
     return {
         **aggregate,
@@ -565,4 +919,18 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
             str(prov): {"competitions": int(comps), "snapshots": int(snaps)}
             for prov, comps, snaps in provider_rows
         },
+        "mapped_competitions_by_provider": {
+            str(prov): int(comps) for prov, comps in mapped_by_provider_rows
+        },
+        "fixture_coverage": fixture_coverage,
+        "failing_competitions": [
+            {
+                "competition_id": str(cid),
+                "name": str(name),
+                "country": str(country),
+                "continent": str(continent),
+                "error": str(err),
+            }
+            for cid, name, country, continent, err in drilldown_rows
+        ],
     }

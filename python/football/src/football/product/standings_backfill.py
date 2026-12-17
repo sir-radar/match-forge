@@ -375,18 +375,46 @@ def sync_latest_product_standings_from_snapshots(
             )
             cursor.execute(
                 """
+                WITH dedup_team AS (
+                    SELECT DISTINCT ON (s.competition_id, e.team_id)
+                        s.competition_id, e.team_id, e.position, e.played, e.won, e.drawn, e.lost,
+                        e.goals_for, e.goals_against, e.goal_difference, e.points,
+                        s.source_provider_code, s.captured_at AS updated_at,
+                        s.stage, s.group_name, s.season_label, s.snapshot_id
+                    FROM football.product_standings_snapshot_entries e
+                    JOIN football.product_standings_snapshots s ON s.snapshot_id = e.snapshot_id
+                    WHERE s.snapshot_id = ANY(%s::uuid[])
+                    ORDER BY s.competition_id,
+                             e.team_id,
+                             s.captured_at DESC,
+                             CASE
+                                 WHEN s.stage IN ('', 'LEAGUE', 'LEAGUE_PHASE', 'GROUP') THEN 0
+                                 WHEN s.stage IN ('CLAUSURA', 'WINNERS STAGE', 'ROUND 2') THEN 1
+                                 ELSE 2
+                             END ASC,
+                             s.stage ASC,
+                             s.group_name ASC,
+                             s.snapshot_id DESC
+                ),
+                dedup_pos AS (
+                    SELECT DISTINCT ON (competition_id, stage, group_name, position)
+                        competition_id, team_id, position, played, won, drawn, lost,
+                        goals_for, goals_against, goal_difference, points,
+                        source_provider_code, updated_at, stage, group_name, season_label
+                    FROM dedup_team
+                    ORDER BY competition_id, stage, group_name, position,
+                             updated_at DESC, snapshot_id DESC
+                )
                 INSERT INTO football.product_standings (
                     competition_id, team_id, position, played, won, drawn, lost,
                     goals_for, goals_against, goal_difference, points,
                     source_provider_code, updated_at, stage, group_name, season_label
                 )
                 SELECT
-                    s.competition_id, e.team_id, e.position, e.played, e.won, e.drawn, e.lost,
-                    e.goals_for, e.goals_against, e.goal_difference, e.points,
-                    s.source_provider_code, s.captured_at, s.stage, s.group_name, s.season_label
-                FROM football.product_standings_snapshot_entries e
-                JOIN football.product_standings_snapshots s ON s.snapshot_id = e.snapshot_id
-                WHERE s.snapshot_id = ANY(%s::uuid[])
+                    competition_id, team_id, position, played, won, drawn, lost,
+                    goals_for, goals_against, goal_difference, points,
+                    source_provider_code, updated_at, stage, group_name, season_label
+                FROM dedup_pos
                 ON CONFLICT (competition_id, team_id) DO UPDATE SET
                     position = EXCLUDED.position,
                     played = EXCLUDED.played,

@@ -2289,7 +2289,7 @@ def _run_soccerway_standings(args: argparse.Namespace) -> int:
         sync_soccerway_standings,
     )
 
-    with psycopg.connect(args.database_url) as connection:
+    with psycopg.connect(args.database_url, autocommit=True) as connection:
         if args.report:
             summary = standings_coverage_report(connection)
         else:

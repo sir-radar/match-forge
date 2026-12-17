@@ -1568,9 +1568,16 @@ class ProductStorageMixin(ProductIdentityMixin):
     ) -> int:
         self._reset_standings(competition_id)
         count = 0
+        seen_teams: set[UUID] = set()
+        seen_positions: set[tuple[str, str, int]] = set()
         with self.connection.cursor() as cursor:
             for table in tables:
                 for row in table.rows:
+                    pos_key = (table.stage, table.group_name, row.position)
+                    if row.team_id in seen_teams or pos_key in seen_positions:
+                        continue
+                    seen_teams.add(row.team_id)
+                    seen_positions.add(pos_key)
                     cursor.execute(
                         """
                         INSERT INTO football.product_standings (
@@ -1637,23 +1644,36 @@ def _normalize_standing_text(value: object) -> str:
 
 
 def _normalize_standing_scope(
-    raw_stage: object, raw_group: object, *, multi_group: bool
+    raw_stage: object,
+    raw_group: object,
+    *,
+    multi_group: bool,
+    multi_stage: bool = False,
 ) -> tuple[str, str]:
     stage_text = _normalize_standing_text(raw_stage)
     group_text = _normalize_standing_text(raw_group)
 
     if "league phase" in stage_text or "league stage" in stage_text:
-        return "LEAGUE_PHASE", ""
+        return "LEAGUE_PHASE", group_text
     if "league phase" in group_text or "league stage" in group_text:
         return "LEAGUE_PHASE", ""
 
+    distinct_stage = (
+        stage_text.upper()
+        if multi_stage and stage_text and stage_text not in {"main", "regular season"}
+        else ""
+    )
+
     match = _STANDING_GROUP_RE.search(group_text)
     if match is not None and match.group(1) not in {"stage", "phase"}:
-        return "GROUP", f"group {match.group(1)}"
+        return distinct_stage or "GROUP", f"group {match.group(1)}"
 
     if multi_group:
         if group_text:
-            return "GROUP", group_text
+            return distinct_stage or "GROUP", group_text
         return "", ""
+
+    if distinct_stage:
+        return distinct_stage, ""
 
     return "", ""

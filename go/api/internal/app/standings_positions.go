@@ -106,9 +106,14 @@ func stageMatchesScope(scope, snapshotStage, groupKey string) bool {
 	normStage := strings.ToUpper(strings.TrimSpace(snapshotStage))
 	switch scope {
 	case standingScopeLeague:
-		return (normStage == "" || normStage == standingScopeLeague) && groupKey == ""
+		if groupKey == "" {
+			return normStage != standingScopeGroup &&
+				normStage != standingScopeLeaguePhase &&
+				!standingKnockoutRe.MatchString(strings.ToLower(normStage))
+		}
+		return normStage == standingScopeGroup || normStage == standingScopeLeague || normStage == ""
 	case standingScopeLeaguePhase:
-		return normStage == standingScopeLeaguePhase && groupKey == ""
+		return normStage == standingScopeLeaguePhase
 	case standingScopeGroup:
 		return normStage == standingScopeGroup || groupKey != ""
 	default:
@@ -374,7 +379,10 @@ func hasEligibleSnapshot(
 	fixture Fixture,
 	now time.Time,
 ) bool {
-	if scope == standingScopeGroup && groupKey == "" {
+	if len(latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)) > 0 {
+		return true
+	}
+	if groupKey == "" {
 		for _, snap := range snapshots {
 			if snap.groupKey != "" &&
 				stageMatchesScope(scope, snap.stage, snap.groupKey) &&
@@ -383,9 +391,8 @@ func hasEligibleSnapshot(
 				return true
 			}
 		}
-		return false
 	}
-	return len(latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)) > 0
+	return false
 }
 
 func resolveFromSnapshots(
@@ -394,7 +401,13 @@ func resolveFromSnapshots(
 	fixture Fixture,
 	now time.Time,
 ) (resolvedGroupKey string, homePos int, awayPos int) {
-	if scope == standingScopeGroup && groupKey == "" {
+	latest := latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)
+	if len(latest) > 0 {
+		return groupKey,
+			resolveTeamPositionFromSnapshots(latest, fixture.Home.ID),
+			resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+	}
+	if groupKey == "" {
 		groupKeys := make(map[string]struct{})
 		for _, snap := range snapshots {
 			if snap.groupKey != "" {
@@ -405,12 +418,12 @@ func resolveFromSnapshots(
 		matchedHome := 0
 		matchedAway := 0
 		for candidateKey := range groupKeys {
-			latest := latestEligibleSnapshots(snapshots, scope, candidateKey, compSeason, fixture, now)
-			if len(latest) == 0 {
+			candLatest := latestEligibleSnapshots(snapshots, scope, candidateKey, compSeason, fixture, now)
+			if len(candLatest) == 0 {
 				continue
 			}
-			h := resolveTeamPositionFromSnapshots(latest, fixture.Home.ID)
-			a := resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+			h := resolveTeamPositionFromSnapshots(candLatest, fixture.Home.ID)
+			a := resolveTeamPositionFromSnapshots(candLatest, fixture.Away.ID)
 			if h == 0 || a == 0 {
 				continue
 			}
@@ -423,14 +436,7 @@ func resolveFromSnapshots(
 		}
 		return matchedKey, matchedHome, matchedAway
 	}
-
-	latest := latestEligibleSnapshots(snapshots, scope, groupKey, compSeason, fixture, now)
-	if len(latest) == 0 {
-		return groupKey, 0, 0
-	}
-	return groupKey,
-		resolveTeamPositionFromSnapshots(latest, fixture.Home.ID),
-		resolveTeamPositionFromSnapshots(latest, fixture.Away.ID)
+	return groupKey, 0, 0
 }
 
 func (store *PostgresProductStore) attachFixtureStandings(
@@ -507,18 +513,21 @@ func (store *PostgresProductStore) attachFixtureStandings(
 				}
 			}
 			if !usedSnapshots {
-				var homeEntry, awayEntry *standingEntry
-				if scope == standingScopeGroup && groupKey == "" {
+				homeEntry := legacyIndex.lookup(comp.ID, scope, groupKey, fix.Home.ID, comp.Season, *fix, now)
+				awayEntry := legacyIndex.lookup(comp.ID, scope, groupKey, fix.Away.ID, comp.Season, *fix, now)
+				if (homeEntry == nil || awayEntry == nil) && groupKey == "" {
 					var sharedKey string
-					sharedKey, homeEntry, awayEntry = legacyIndex.resolveSharedGroup(
+					var sharedHome, sharedAway *standingEntry
+					sharedKey, sharedHome, sharedAway = legacyIndex.resolveSharedGroup(
 						comp.ID, scope, fix.Home.ID, fix.Away.ID, comp.Season, *fix, now,
 					)
-					if sharedKey != "" {
-						groupDisplay = formatGroupDisplay(sharedKey)
+					if sharedHome != nil && sharedAway != nil {
+						homeEntry = sharedHome
+						awayEntry = sharedAway
+						if scope == standingScopeGroup && sharedKey != "" {
+							groupDisplay = formatGroupDisplay(sharedKey)
+						}
 					}
-				} else {
-					homeEntry = legacyIndex.lookup(comp.ID, scope, groupKey, fix.Home.ID, comp.Season, *fix, now)
-					awayEntry = legacyIndex.lookup(comp.ID, scope, groupKey, fix.Away.ID, comp.Season, *fix, now)
 				}
 				if homeEntry != nil {
 					homePos = homeEntry.position

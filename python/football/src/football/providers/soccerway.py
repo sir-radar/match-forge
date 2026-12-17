@@ -183,6 +183,7 @@ def parse_standings_feed(
     """Parse a Soccerway ``to_<tid>_<sid>_1`` standings feed into tables."""
     current_group = ""
     grouped: dict[str, list[SoccerwayStandingRow]] = {}
+    seen_exact: dict[str, set[SoccerwayStandingRow]] = {}
     for record in feed.split("~"):
         if not record:
             continue
@@ -192,13 +193,17 @@ def parse_standings_feed(
                 continue
             key, _, val = part.partition("÷")
             fields[key] = val
-        if "TE" in fields and "TR" not in fields:
-            current_group = fields["TE"].strip()
+        if ("TE" in fields or "TC" in fields) and "TR" not in fields:
+            current_group = (fields.get("TE") or fields.get("TC") or "").strip()
             continue
         if "TR" not in fields:
             continue
         row = _parse_standing_record(fields)
         if row is not None:
+            group_seen = seen_exact.setdefault(current_group, set())
+            if row in group_seen:
+                continue
+            group_seen.add(row)
             grouped.setdefault(current_group, []).append(row)
     return [
         SoccerwayStandingTable(
@@ -437,13 +442,21 @@ class SoccerwayClient:
         if not table_stages and default_stage_id:
             table_stages = [(default_stage_id, "")]
 
+        name_counts: dict[str, int] = {}
+        for _, stage_name in table_stages:
+            key = stage_name.strip().lower()
+            name_counts[key] = name_counts.get(key, 0) + 1
+
         tables: list[SoccerwayStandingTable] = []
         for stage_id, stage_name in table_stages:
+            effective_stage = stage_name
+            if name_counts.get(stage_name.strip().lower(), 0) > 1:
+                effective_stage = f"{stage_name} ({stage_id})" if stage_name else stage_id
             feed_payload = self._source.standings_feed(tournament_id, stage_id, page)
             feed_text = feed_payload.raw.decode("utf-8", errors="replace")
             tables.extend(
                 parse_standings_feed(
-                    feed_text, stage_name=stage_name, fetched_at=feed_payload.acquired_at
+                    feed_text, stage_name=effective_stage, fetched_at=feed_payload.acquired_at
                 )
             )
         return tables
