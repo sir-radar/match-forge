@@ -83,7 +83,7 @@ func TestDatabaseStandingsAtFallsBackToSnapshotAndResolvesCompetitionRoot(t *tes
 	pool := servingDatabasePool(t)
 	store := NewPostgresProductStore(pool)
 	ctx := context.Background()
-	competition, home, away, _ := seedServingFixtureIdentities(t, pool, "Standings snapshot fallback")
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Standings snapshot fallback")
 
 	var redirected string
 	if err := pool.QueryRow(ctx, `INSERT INTO football.competitions DEFAULT VALUES RETURNING id::text`).Scan(&redirected); err != nil {
@@ -121,5 +121,51 @@ func TestDatabaseStandingsAtFallsBackToSnapshotAndResolvesCompetitionRoot(t *tes
 	}
 	if rows[0].Played != 4 || rows[0].Points != 7 {
 		t.Fatalf("expected pre-kickoff snapshot row (played=4, points=7), got %+v", rows[0])
+	}
+
+	// A snapshot captured AFTER kickoff must not be served for kickoff.
+	var postSnapID string
+	err = pool.QueryRow(ctx, `INSERT INTO football.product_standings_snapshots
+		(competition_id,season_label,stage,group_name,source_provider_code,source_kind,captured_at,validation_status,team_count,content_sha256)
+		VALUES ($1,'2026','','','soccerway','PROVIDER_OBSERVED',$2,'COMPLETE',2,repeat('e',64))
+		RETURNING snapshot_id::text`, competition, kickoff.Add(30*time.Minute)).Scan(&postSnapID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for position, team := range []string{home, away} {
+		mustExec(t, pool, `INSERT INTO football.product_standings_snapshot_entries
+			(snapshot_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,goal_difference,points)
+			VALUES ($1,$2,$3,6,4,1,1,11,4,7,13)`, postSnapID, team, position+1)
+	}
+	rowsAfter, err := store.standingsAt(ctx, redirected, kickoff)
+	if err != nil || len(rowsAfter) != 2 || rowsAfter[0].Played != 4 {
+		t.Fatalf("post-kickoff snapshot leaked into kickoff standings: %+v, %v", rowsAfter, err)
+	}
+
+	// Scheduled fixture (cutoff in future relative to product_standings.updated_at) uses product_standings directly.
+	futureRows, err := store.standingsAt(ctx, redirected, kickoff.Add(2*time.Hour))
+	if err != nil || len(futureRows) != 2 || futureRows[0].Played != 5 || futureRows[0].Points != 10 {
+		t.Fatalf("expected live product_standings (played=5, points=10), got %+v, %v", futureRows, err)
+	}
+
+	// Tombstoned deleted_fixtures ID resolves to canonical successor_fixture_id in FixtureContext SQL.
+	var deletedID, survivorID string
+	if err := pool.QueryRow(ctx, `INSERT INTO football.matches(competition_id,season_id) VALUES($1,$2) RETURNING id::text`, competition, season).Scan(&survivorID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO football.matches(competition_id,season_id) VALUES($1,$2) RETURNING id::text`, competition, season).Scan(&deletedID); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, pool, `SELECT football.authorize_worker_publication()`)
+	mustExec(t, pool, `INSERT INTO football.deleted_fixtures(fixture_id,successor_fixture_id,case_key,manifest_sha256,disposition_id)
+		VALUES($1,$2,'test-tombstone',repeat('f',64),gen_random_uuid())`, deletedID, survivorID)
+	var resolved string
+	err = pool.QueryRow(ctx, `SELECT COALESCE(
+		(SELECT s.successor_fixture_id FROM football.product_fixture_successors s WHERE s.member_fixture_id = $1::uuid),
+		(SELECT d.successor_fixture_id FROM football.deleted_fixtures d WHERE d.fixture_id = $1::uuid),
+		$1::uuid
+	)::text`, deletedID).Scan(&resolved)
+	if err != nil || resolved != survivorID {
+		t.Fatalf("deleted_fixtures tombstone resolution = %q, %v; want %q", resolved, err, survivorID)
 	}
 }

@@ -555,6 +555,7 @@ func (store *PostgresProductStore) FixtureContext(ctx context.Context, fixtureID
         WITH resolved AS (
             SELECT COALESCE(
                 (SELECT s.successor_fixture_id FROM football.product_fixture_successors s WHERE s.member_fixture_id = $1::uuid),
+                (SELECT d.successor_fixture_id FROM football.deleted_fixtures d WHERE d.fixture_id = $1::uuid),
                 $1::uuid
             ) AS fixture_id
         )
