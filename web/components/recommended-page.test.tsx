@@ -742,4 +742,43 @@ describe("RecommendedPage", () => {
     expect(screen.getByText("Excluded Number of Goals")).toBeInTheDocument();
     expect(screen.getByText("Not 2")).toBeInTheDocument();
   });
+
+  it("renders stale odds reason clearly, identifies SportyBet NG Direct, and never mentions retired providers", async () => {
+    const staleResp = baseResponse({
+      odds_provider: {
+        provider: "sportybet_direct",
+        bookmaker: "sportybet_ng",
+        bookmaker_name: "SportyBet NG",
+        status: "OK",
+        cached: false,
+        fetched_at: "2026-12-17T09:30:00Z",
+      },
+      summary: {
+        total_fixtures: 1,
+        qualifying_fixtures: 1,
+        recommended_fixtures: 0,
+        total_recommendations: 0,
+        qualifying_markets_evaluated: 2,
+        odds_matched_markets: 0,
+        probability_only_fixtures: 1,
+      },
+      fixtures: [],
+      feature_picks: [],
+      probability_only_fixtures: [
+        {
+          ...baseResponse().probability_only_fixtures[0],
+          reason_code: "STALE_ODDS",
+          reason: "SportyBet NG odds were older than the freshness threshold.",
+        },
+      ],
+    });
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(staleResp);
+
+    const { container } = render(<RecommendedPage />);
+    await waitFor(() => expect(screen.getByText("No SportyBet NG verified recommendations")).toBeInTheDocument());
+    expect(screen.getByText(/High Probability Markets · SportyBet NG \(Direct\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Probability-qualified without verified SportyBet NG odds/ }));
+    expect(screen.getByText(/SportyBet NG odds were older than the freshness threshold\./)).toBeInTheDocument();
+    expect(container.textContent ?? "").not.toMatch(/oddsrelay|oddfeeds/i);
+  });
 });

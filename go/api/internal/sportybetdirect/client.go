@@ -149,7 +149,7 @@ type RawOutcome struct {
 }
 
 // Client is a read-only HTTP client for SportyBet's public factsCenter JSON endpoints.
-// It implements oddsrelay.Provider independently with no OddsRelay token required.
+// It implements odds.Provider and odds.LiveProvider independently with no third-party aggregator token required.
 type Client struct {
 	BaseURL            string
 	Region             string

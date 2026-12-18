@@ -178,7 +178,7 @@ def _same_fixture_correlation(
         sel_key = str(cand.get("selection_key", ""))
         cand_won = cand.get("settlement") == "FULL_WIN"
         for peer in fx.get("candidates", ()):
-            if not (peer.get("oddsrelay_eligible") and peer.get("alignment", {}).get("eligible")):
+            if not (peer.get("odds_eligible", peer.get("oddsrelay_eligible")) and peer.get("alignment", {}).get("eligible")):
                 continue
             if peer.get("market_id") == "TEAM_GOALS" and peer.get("selection_key") == sel_key:
                 continue

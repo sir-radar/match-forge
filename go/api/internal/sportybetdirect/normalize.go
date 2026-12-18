@@ -409,7 +409,7 @@ func translateOutcome(mid string, spec map[string]string, ro RawOutcome, price f
 				Price:  price,
 				Period: "ft",
 			}, true
-		case "1715": // Away (-homeHcap) — matches OddsRelay's away perspective so NormalizeMarketSelection negates back to home_hcap
+		case "1715": // Away (-homeHcap) — negate away point so odds.NormalizeMarketSelection normalizes both sides to home_handicap
 			awayHcap := -homeHcap
 			return odds.OutcomeOdds{
 				Name:   desc,
