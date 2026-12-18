@@ -79,7 +79,7 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 	openItems := make([]DailyRecommendationItem, 0, len(bundle.Items))
 	for _, item := range bundle.Items {
 		oddsState := bundle.OddsByItem[item.ItemID]
-		if oddsState.OddsLifecycleState == OddsStateLocked {
+		if oddsState.OddsLifecycleState == OddsStateLocked || oddsState.OddsLifecycleState == OddsStateUnavailable {
 			continue
 		}
 		op := opStates[item.FixtureID]
@@ -146,7 +146,7 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 
 	for _, item := range openItems {
 		oddsState := bundle.OddsByItem[item.ItemID]
-		if oddsState.OddsLifecycleState == OddsStateLocked {
+		if oddsState.OddsLifecycleState == OddsStateLocked || oddsState.OddsLifecycleState == OddsStateUnavailable {
 			continue
 		}
 		op := opStates[item.FixtureID]
@@ -500,14 +500,22 @@ func BuildRecommendedDayResponseFromSnapshot(
 		}
 	}
 
+	snapStatus := snap.GenerationStatus
+	if snapStatus == SnapshotStatusPublished && snap.IsEmpty {
+		snapStatus = SnapshotStatusPublishedEmpty
+	}
+
 	resp := RecommendedDayResponse{
 		Date:                      snap.RecommendationDate,
 		Timezone:                  snap.Timezone,
 		GlobalDefaultThresholdPct: snap.GlobalDefaultThresholdPct,
 		PolicyVersion:             snap.PolicyVersion,
 		SnapshotID:                snap.SnapshotID,
-		SnapshotStatus:            snap.GenerationStatus,
+		SnapshotStatus:            snapStatus,
+		EvaluationStartedAt:       snap.GenerationStartedAt,
+		DataCutoffAt:              snap.DataCutoffAt,
 		PublishedAt:               snap.PublishedAt,
+		RevisionNumber:            snap.RevisionNumber,
 		IsEmptySnapshot:           snap.IsEmpty,
 		OddsProvider:              providerStatus,
 		Summary: RecommendedSummary{
@@ -651,6 +659,9 @@ func buildSelectionFromDailyItem(
 		} else if oddsState.OddsLockedAt != nil {
 			updatedAt = oddsState.OddsLockedAt.UTC()
 		}
+	} else if oddsState.OddsLifecycleState == OddsStateUnavailable {
+		// Missing odds-state row: never fabricate a live/locked quote; keep displayOdds = 0
+		// while preserving OriginalRecommendedOdds on the item metadata.
 	} else {
 		if oddsState.CurrentOdds != nil && *oddsState.CurrentOdds > 0 {
 			displayOdds = *oddsState.CurrentOdds

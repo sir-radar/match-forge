@@ -118,7 +118,11 @@ type RecommendedDayResponse struct {
 	PolicyVersion             int64                         `json:"policy_version"`
 	SnapshotID                string                        `json:"snapshot_id,omitempty"`
 	SnapshotStatus            string                        `json:"snapshot_status,omitempty"`
+	EvaluationStartedAt       *time.Time                    `json:"evaluation_started_at,omitempty"`
+	DataCutoffAt              *time.Time                    `json:"data_cutoff_at,omitempty"`
 	PublishedAt               *time.Time                    `json:"published_at,omitempty"`
+	FailureReason             string                        `json:"failure_reason,omitempty"`
+	RevisionNumber            int                           `json:"revision_number,omitempty"`
 	IsEmptySnapshot           bool                          `json:"is_empty_snapshot,omitempty"`
 	OddsProvider              RecommendedOddsProviderStatus `json:"odds_provider"`
 	Summary                   RecommendedSummary            `json:"summary"`
