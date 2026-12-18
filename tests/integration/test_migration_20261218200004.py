@@ -204,10 +204,41 @@ def test_assess_registered_provider_persists_completed_assessment(connection: Co
         connection, code, policy, actor="agent:audit_test"
     )
     row = connection.execute(
-        "SELECT status, provider_code, kind FROM football.provider_integrity_assessments WHERE assessment_id = %s",
+        """SELECT status, provider_code, kind, population_count,
+                  health->'provider'->>'health', health->'provider'->>'rule',
+                  summary->>'input_status', summary->'data_sources'
+             FROM football.provider_integrity_assessments
+            WHERE assessment_id = %s""",
         (result["assessment_id"],),
     ).fetchone()
     assert row is not None
     assert row[0] == "COMPLETED"
     assert row[1] == code
     assert row[2] == "FULL"
+    assert row[3] == 0
+    assert row[4] == "INSUFFICIENT_EVIDENCE"
+    assert row[5] == "NO_ASSESSABLE_RECORDS"
+    assert row[6] == "NO_ASSESSABLE_RECORDS"
+    assert row[7] == []
+
+
+def test_list_registered_providers_filters_uuid_test_artifacts(
+    connection: Connection[Any],
+) -> None:
+    from football.product.provider_integrity import providers
+
+    artifact_code = f"provider_{uuid4().hex}"
+    real_code = f"audit_real_{uuid4().hex[:8]}"
+    connection.execute(
+        "INSERT INTO football.providers(code, name, source_type) VALUES (%s, %s, 'git_repository')",
+        (artifact_code, artifact_code),
+    )
+    connection.execute(
+        "INSERT INTO football.providers(code, name, source_type) VALUES (%s, %s, 'http_api')",
+        (real_code, real_code),
+    )
+    default_list = providers.list_registered_providers(connection)
+    assert real_code in default_list
+    assert artifact_code not in default_list
+    full_list = providers.list_registered_providers(connection, include_test_artifacts=True)
+    assert artifact_code in full_list

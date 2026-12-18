@@ -162,20 +162,41 @@ def complete(
     for record in records:
         for scope in scopes(record):
             members[scope].append(record)
-    health = {
-        scope: classify(
-            members[scope],
-            findings,
-            outcomes,
-            policy,
-            coverage[scope],
-            watermark,
-            operational,
-            first_seen,
-            systematic,
-        )
-        for scope in coverage
-    }
+    if not coverage:
+        coverage = {
+            PROVIDER_SCOPE: {
+                "acquired": 0,
+                "assessed": 0,
+                "ratio": 0.0,
+                "denominator": "assessed",
+            }
+        }
+        outcome_counts = {PROVIDER_SCOPE: {name: 0 for name in OUTCOMES}}
+        flag_counts = {PROVIDER_SCOPE: {}}
+        health = {
+            PROVIDER_SCOPE: {
+                "coverage": coverage[PROVIDER_SCOPE],
+                "policy_version": policy.version,
+                "outcomes": {},
+                "health": "INSUFFICIENT_EVIDENCE",
+                "rule": "NO_ASSESSABLE_RECORDS",
+            }
+        }
+    else:
+        health = {
+            scope: classify(
+                members[scope],
+                findings,
+                outcomes,
+                policy,
+                coverage[scope],
+                watermark,
+                operational,
+                first_seen,
+                systematic,
+            )
+            for scope in coverage
+        }
     # subject, check, status, fingerprint
     finding_digest = sha256_json(sorted([row[2], row[10], row[13], row[16]] for row in rows))
     result = {
