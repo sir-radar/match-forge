@@ -594,10 +594,20 @@ class HistoricalBackfillStore:
     def _competition_id(
         self, match: HistoricalMatch, snapshot_id: UUID, observed_at: datetime
     ) -> tuple[UUID | None, bool]:
+        if self._competition_root_available is None:
+            root_fn = self.connection.execute(
+                "SELECT to_regprocedure('football.product_competition_root(uuid)') IS NOT NULL"
+            ).fetchone()
+            self._competition_root_available = bool(root_fn and root_fn[0])
+        comp_expr = (
+            "football.product_competition_root(mapping.competition_id)"
+            if self._competition_root_available
+            else "mapping.competition_id"
+        )
         with self.connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT mapping.competition_id
+                f"""
+                SELECT {comp_expr}
                 FROM football.competition_provider_mappings mapping
                 JOIN football.providers provider ON provider.id = mapping.provider_id
                 WHERE provider.code = %s AND mapping.provider_competition_id = %s
@@ -614,8 +624,8 @@ class HistoricalBackfillStore:
             )
             if crosswalk is not None:
                 cursor.execute(
-                    """
-                    SELECT mapping.competition_id
+                    f"""
+                    SELECT {comp_expr}
                     FROM football.competition_provider_mappings mapping
                     JOIN football.providers provider ON provider.id = mapping.provider_id
                     WHERE provider.code = %s AND mapping.provider_competition_id = %s
@@ -650,11 +660,6 @@ class HistoricalBackfillStore:
         normalized_comp = normalize_canonical_competition(
             self.provider_code, match.competition_name, match.country or "World"
         )
-        if self._competition_root_available is None:
-            root_fn = self.connection.execute(
-                "SELECT to_regprocedure('football.product_competition_root(uuid)') IS NOT NULL"
-            ).fetchone()
-            self._competition_root_available = bool(root_fn and root_fn[0])
         with self.connection.cursor() as cursor:
             if self._competition_root_available:
                 root_row = cursor.execute(

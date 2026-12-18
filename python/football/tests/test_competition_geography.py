@@ -1,4 +1,5 @@
 import pytest
+from football.product import competition_geography
 from football.product.competition_geography import (
     canonical_geographic_scope,
     country_name,
@@ -6,6 +7,7 @@ from football.product.competition_geography import (
     infer_competition_geography,
     normalize_geography,
 )
+from football.product.competition_identity import normalize_canonical_competition
 
 
 @pytest.mark.parametrize(
@@ -68,12 +70,58 @@ def test_provider_country_codes_are_display_metadata_only() -> None:
         ("AUSTRALIA & OCEANIA", ("Oceania", "Oceania")),
         ("International", ("International", "World")),
         ("Unknown", (None, None)),
+        ("Seychelles", ("Seychelles", "Africa")),
+        ("SEY", ("Seychelles", "Africa")),
+        ("Taiwan", ("Chinese Taipei", "Asia")),
+        ("TPE", ("Chinese Taipei", "Asia")),
+        ("Antigua and Barbuda", ("Antigua and Barbuda", "North/Central America")),
+        ("Trinidad and Tobago", ("Trinidad and Tobago", "North/Central America")),
+        ("Madagascar", ("Madagascar", "Africa")),
     ],
 )
 def test_normalize_geography_standardizes_uk_countries_and_continents(
     raw: str, expected: tuple[str | None, str | None]
 ) -> None:
     assert normalize_geography(raw) == expected
+
+
+def test_seychelles_and_taiwan_prefix_normalization() -> None:
+    assert infer_competition_geography("soccerway", "SEYCHELLES: Premier League") == "Seychelles"
+    assert (
+        infer_competition_geography("soccerway", "TAIWAN: Mulan Football League Women")
+        == "Chinese Taipei"
+    )
+    sey = normalize_canonical_competition("soccerway", "SEYCHELLES: Premier League", "Seychelles")
+    assert (sey.name, sey.country, sey.continent, sey.geographic_scope) == (
+        "Premier League",
+        "Seychelles",
+        "Africa",
+        "Seychelles",
+    )
+    tpe = normalize_canonical_competition(
+        "soccerway", "TAIWAN: Mulan Football League Women", "Taiwan"
+    )
+    assert (tpe.name, tpe.country, tpe.continent, tpe.geographic_scope) == (
+        "Mulan Football League Women",
+        "Chinese Taipei",
+        "Asia",
+        "Chinese Taipei",
+    )
+
+
+def test_all_registered_countries_have_known_continent() -> None:
+    other_entries: list[tuple[str, str]] = []
+    for code, name in competition_geography._COUNTRIES.items():
+        if name != "International" and competition_geography._continent_for(name) == "Other":
+            other_entries.append((f"_COUNTRIES[{code}]", name))
+    for key, name in competition_geography._CANONICAL_COUNTRIES.items():
+        if competition_geography._continent_for(name) == "Other":
+            other_entries.append((f"_CANONICAL_COUNTRIES[{key}]", name))
+    for key in competition_geography._KNOWN_SINGLE_WORD_COUNTRIES:
+        name = key.title()
+        if competition_geography._continent_for(name) == "Other":
+            other_entries.append((f"_KNOWN_SINGLE_WORD_COUNTRIES[{key}]", name))
+    assert other_entries == []
 
 
 def test_infer_competition_geography_validates_prefix_across_providers() -> None:
