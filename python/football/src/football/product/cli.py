@@ -712,6 +712,12 @@ def build_parser() -> argparse.ArgumentParser:
     impact_cmd.add_argument("--incident-id", type=UUID, default=None)
     impact_cmd.add_argument("--fixture-id", type=UUID, action="append", required=True)
     impact_cmd.add_argument("--actor", default="policy:v1")
+    rem_cmd = commands.add_parser(
+        "provider-integrity-remediation",
+        help="Inspect remediation metrics or confirmed deletion candidates for an incident",
+    )
+    rem_cmd.add_argument("--provider", default=None)
+    rem_cmd.add_argument("--incident-id", type=UUID, default=None)
     result_review = commands.add_parser(
         "result-review",
         help="Preview, or with --apply record, Admin review cases for disputed results",
@@ -975,6 +981,7 @@ def main(argv: list[str] | None = None) -> int:
         "provider-integrity-policy",
         "provider-integrity-recurrence",
         "provider-integrity-impact",
+        "provider-integrity-remediation",
         "coverage-audit",
         "repair-coverage-gaps",
         "retry-recoverable-mappings",
@@ -985,6 +992,7 @@ def main(argv: list[str] | None = None) -> int:
             "provider-integrity-policy": _run_provider_integrity_policy,
             "provider-integrity-recurrence": _run_provider_integrity_recurrence,
             "provider-integrity-impact": _run_provider_integrity_impact,
+            "provider-integrity-remediation": _run_provider_integrity_remediation,
             "coverage-audit": _run_coverage_audit,
             "repair-coverage-gaps": _run_coverage_repair,
             "retry-recoverable-mappings": _run_coverage_repair,
@@ -4233,6 +4241,27 @@ def _run_provider_integrity_impact(args: argparse.Namespace) -> int:
         )
         connection.commit()
     print(json.dumps(res.as_dict(), sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity_remediation(args: argparse.Namespace) -> int:
+    """Report receipt-backed remediation metrics or deletion candidates for an incident."""
+    from football.product.provider_integrity import remediation
+
+    with psycopg.connect(args.database_url) as connection:
+        connection.read_only = True
+        connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        with connection.transaction():
+            out: dict[str, Any] = {
+                "metrics": remediation.remediation_metrics(
+                    connection, provider_code=args.provider
+                ).as_dict()
+            }
+            if args.incident_id:
+                out["deletion_candidates"] = remediation.assess_confirmed_deletion_candidates(
+                    connection, incident_id=args.incident_id
+                )
+    print(json.dumps(out, sort_keys=True))
     return 0
 
 
