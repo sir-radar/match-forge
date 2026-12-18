@@ -12,6 +12,10 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview|deletions)$"), /^sync-runs$/, new RegExp(`^sync-runs/${UUID}$`), /^external-settlement\/preview$/, /^rivalries$/, /^market-thresholds(?:\/history)?$/,
   /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/, /^provider-coverage$/,
   /^external-predictions\/dismissed$/,
+  /^providers(?:\/[a-z][a-z0-9_]{0,62}(?:\/(?:metrics|findings|history|reinstatement))?)?$/,
+  /^provider-(?:conflicts|remediation)$/,
+  /^provider-integrity\/alerts$/,
+  new RegExp(`^provider-incidents(?:/${UUID}(?:/impact)?)?$`),
   new RegExp(`^backup/jobs(?:/${UUID}(?:/log)?)?$`)];
 const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
@@ -55,6 +59,7 @@ const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[
 const BACKUP_ACTION = new RegExp(`^backup(?:/(?:preview|schedule|retention(?:/preview)?|destination/check|jobs/${UUID}/(?:pause|resume|cancel|retry|protection)))?$`);
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
 const MARKET_THRESHOLD_ACTION = /^market-thresholds\/(?:global|reset-all|restore|markets\/[A-Z0-9_]{1,80}(?:\/reset)?)$/;
+const PROVIDER_INTEGRITY_ACTION = new RegExp(`^(?:providers/[a-z][a-z0-9_]{0,62}/actions(?:/preview)?|provider-incidents/${UUID}/actions)$`);
 const MAX_BODY = 128 * 1024;
 // A batch of up to 100 external association approvals carries a reason per case.
 const MAX_BATCH_BODY = 512 * 1024;
@@ -109,8 +114,9 @@ function resolvePostRoute(path: string) {
   const sourceAction = SOURCE_ACTION.test(path) || SOURCE_CONTROL.test(path) || RIVALRY_ACTION.test(path) || OFFICIAL_ACTION.test(path);
   const externalDismissal = EXTERNAL_DISMISSAL.test(path);
   const marketThresholdAction = MARKET_THRESHOLD_ACTION.test(path);
+  const providerIntegrityAction = PROVIDER_INTEGRITY_ACTION.test(path);
   const backup = BACKUP_ACTION.test(path);
-  const target = sourceAction || externalDismissal || backup || marketThresholdAction ? `/v1/admin/${path}` : POSTS.get(path);
+  const target = sourceAction || externalDismissal || backup || marketThresholdAction || providerIntegrityAction ? `/v1/admin/${path}` : POSTS.get(path);
   if (!target) return null;
   const maxBody = path === "external-sources/predictz/import-html"
     ? MAX_HTML_IMPORT_BODY
@@ -118,8 +124,8 @@ function resolvePostRoute(path: string) {
   return {
     target,
     maxBody,
-    forwardAuthorization: APPROVALS.has(path) || sourceAction || marketThresholdAction,
-    forwardOwnerSession: sourceAction || backup || marketThresholdAction || OWNER_SESSION_PATHS.has(path),
+    forwardAuthorization: APPROVALS.has(path) || sourceAction || marketThresholdAction || providerIntegrityAction,
+    forwardOwnerSession: sourceAction || backup || marketThresholdAction || providerIntegrityAction || OWNER_SESSION_PATHS.has(path),
   };
 }
 
