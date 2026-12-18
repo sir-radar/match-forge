@@ -9,7 +9,7 @@
       "purpose": "Consolidate confirmed duplicate canonical teams and competitions with full dependency transfer, physical deletion, and Opta reconciliation.",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261217212221", "20261218011212"],
+      "migrations": ["20261218011100", "20261218011212"],
       "depends_on": []
     }
   ]

@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds football.canonical_identity_consolidations audit table and drops FK constraints on absorbed/retired/redirected historical columns (product_team_merge_decisions.absorbed_team_id, competition_identity_redirects.competition_id, competition_retirements.competition_id, canonical_competition_aliases.competition_id) so redundant canonical team and competition rows can be physically deleted after dependency transfer."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Adds football.canonical_identity_consolidations audit table and drops FK constraints on absorbed/retired/redirected historical columns (product_team_merge_decisions, team_identity_admissions, competition_identity_redirects, competition_retirements, canonical_competition_aliases) so redundant canonical team and competition rows can be physically deleted after dependency transfer."}
 -- +goose Up
 CREATE TABLE IF NOT EXISTS football.canonical_identity_consolidations (
     consolidation_id uuid PRIMARY KEY DEFAULT uuidv7(),
