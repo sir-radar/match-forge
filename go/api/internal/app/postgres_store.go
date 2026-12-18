@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,8 +28,7 @@ func servedResourceJoin(alias, resourceType, key string) string {
 	order := `ORDER BY (resource.provider_code='btfscores'), (resource.provider_code='soccervital'), (resource.provider_code='soccerway'), resource.observed_at DESC,
 	             resource.resource_observation_id DESC LIMIT 1`
 	content := `resource.payload->'` + key + `' <> '[]'::jsonb`
-	own := `SELECT resource.resource_observation_id
-	        FROM football.product_uncontested_provider_resources resource
+	ownFrom := `FROM football.product_uncontested_provider_resources resource
 	        WHERE resource.canonical_fixture_id = pf.fixture_id
 	          AND resource.resource_type = '` + resourceType + `'`
 	hidden := `SELECT resource.resource_observation_id
@@ -47,10 +47,18 @@ func servedResourceJoin(alias, resourceType, key string) string {
 	                AND mapping.valid_to IS NULL AND mapping.mapping_confidence = 1
 	                AND mapping.mapping_method IN ('explicit_crosswalk','manual','deterministic')
 	                AND coalesce(routed.successor_fixture_id, mapping.match_id) <> pf.fixture_id)`
-	return `LEFT JOIN LATERAL (SELECT COALESCE(
-	            (` + own + ` AND ` + content + ` ` + order + `),
-	            (` + hidden + ` ` + order + `),
-	            (` + own + ` ` + order + `)) AS id) ` + alias + `_pick ON true
+	return `LEFT JOIN LATERAL (
+	            SELECT resource.resource_observation_id AS id, (` + content + `) AS has_content
+	            ` + ownFrom + `
+	            ORDER BY (` + content + `) DESC, (resource.provider_code='btfscores'), (resource.provider_code='soccervital'), (resource.provider_code='soccerway'), resource.observed_at DESC,
+	                     resource.resource_observation_id DESC
+	            LIMIT 1
+	        ) ` + alias + `_own ON true
+	        LEFT JOIN LATERAL (
+	            SELECT CASE WHEN ` + alias + `_own.has_content THEN ` + alias + `_own.id
+	                        ELSE COALESCE((` + hidden + ` ` + order + `), ` + alias + `_own.id)
+	                   END AS id
+	        ) ` + alias + `_pick ON true
 	        LEFT JOIN football.product_provider_resource_observations ` + alias + `
 	          ON ` + alias + `.resource_observation_id = ` + alias + `_pick.id`
 }
@@ -90,12 +98,16 @@ const recoverySignalSQL = `
 	FROM football.product_result_recovery_state s WHERE s.fixture_id = pf.fixture_id`
 
 type PostgresProductStore struct {
-	pool       *pgxpool.Pool
-	aggregates sourceAggregateCache
+	pool        *pgxpool.Pool
+	aggregates  sourceAggregateCache
+	interpCache *interpretationReportCache
 }
 
 func NewPostgresProductStore(pool *pgxpool.Pool) *PostgresProductStore {
-	return &PostgresProductStore{pool: pool}
+	return &PostgresProductStore{
+		pool:        pool,
+		interpCache: newInterpretationReportCache(defaultInterpretationCacheMaxEntries),
+	}
 }
 
 func (store *PostgresProductStore) Competitions(ctx context.Context, filters CompetitionFilters) ([]Competition, error) {
@@ -132,6 +144,32 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 	return groups, err
 }
 
+// FixtureDayRevision returns a lightweight revision token combining the committed
+// event checkpoint for scopes, the active fixture serving route, and the market
+// threshold policy version so cached fixture-day responses invalidate immediately
+// on any relevant change.
+func (store *PostgresProductStore) FixtureDayRevision(ctx context.Context, scopes []string) (string, error) {
+	checkpoint := ""
+	if len(scopes) > 0 {
+		var err error
+		if checkpoint, err = readEventCheckpoint(ctx, store.pool, scopes); err != nil {
+			return "", err
+		}
+	}
+	relation, err := fixtureServingRelation(ctx, store.pool)
+	if err != nil {
+		return "", err
+	}
+	policyVersion := 1
+	err = store.pool.QueryRow(ctx, `
+		SELECT COALESCE((SELECT version FROM football.market_threshold_global_settings WHERE singleton = true), 1)
+	`).Scan(&policyVersion)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	return checkpoint + "|" + relation + "|" + strconv.Itoa(policyVersion), nil
+}
+
 // FixtureSnapshot reads fixtures and the committed event checkpoint for scopes
 // in one repeatable-read snapshot. A client that subscribes from the checkpoint
 // receives every change committed after the data it was given.
@@ -141,6 +179,10 @@ func (store *PostgresProductStore) FixtureSnapshot(ctx context.Context, filters 
 		return nil, "", err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	// Avoid ~240ms LLVM JIT compilation overhead on high-volume fixture-day queries.
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return nil, "", err
+	}
 	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
 		return nil, "", err
 	}
@@ -257,6 +299,7 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 			) AS live_provider_bound
 			WHERE COALESCE(observation.home_score, pf.home_score) IS NULL
 			  AND COALESCE(observation.canonical_status, pf.status) IN ('LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+			LIMIT 1
 		) coverage ON true
 		LEFT JOIN football.product_event_entities event_version
 		  ON event_version.entity_type = 'fixture' AND event_version.entity_id = pf.fixture_id

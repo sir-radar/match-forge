@@ -160,7 +160,7 @@ describe("FixtureExplorer", () => {
     expect(screen.queryByText("14.0%")).not.toBeInTheDocument();
   });
 
-  it("retains fixtures when a reload fails, retries locally, and clears them on date change", async () => {
+  it("retains fixtures when a reload or date change fails, retries locally, and labels stale date", async () => {
     const original = fetch;
     let fail = false;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => fail && String(input).includes("/v1/fixtures?")
@@ -179,9 +179,10 @@ describe("FixtureExplorer", () => {
       await vi.waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
       fail = true;
       fireEvent.click(screen.getByRole("button", { name: "Next day" }));
-      expect(screen.queryByText("Arsenal")).not.toBeInTheDocument();
-      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Report unavailable"));
-      expect(screen.queryByText("Arsenal")).not.toBeInTheDocument();
+      expect(screen.getByText("Arsenal")).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not load fixtures for 2026-09-30: Report unavailable. Showing previously loaded fixtures for 2026-09-29."));
+      expect(screen.getByText("Arsenal")).toBeInTheDocument();
     } finally { vi.useRealTimers(); }
   });
 

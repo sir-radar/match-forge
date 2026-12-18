@@ -202,4 +202,88 @@ describe("useFixtureDay", () => {
       hiddenSpy.mockRestore();
     }
   });
+
+  it("aborts superseded date requests and ignores out-of-order responses during rapid navigation", async () => {
+    const signals: AbortSignal[] = [];
+    const resolvers: Array<(value: FixtureDay) => void> = [];
+    fixtureDay.mockImplementation((_query, signal) => {
+      signals.push(signal!);
+      return new Promise<FixtureDay>((resolve) => { resolvers.push(resolve); });
+    });
+
+    const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
+    await flush(1);
+    rerender({ date: "2026-11-16" });
+    await flush(1);
+    rerender({ date: "2026-11-17" });
+    await flush(1);
+
+    expect(signals).toHaveLength(3);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(true);
+    expect(signals[2].aborted).toBe(false);
+
+    // Resolve out of order: first and second arrive late, third arrives last.
+    resolvers[0](day([fixture("old-1", 1)], "v1;fixtures:2026-11-15=1"));
+    resolvers[1](day([fixture("old-2", 1)], "v1;fixtures:2026-11-16=1"));
+    await flush(1);
+    expect(result.current.data).toBeNull();
+
+    resolvers[2](day([fixture("target-3", 1)], "v1;fixtures:2026-11-17=1"));
+    await settle();
+    expect(result.current.loadedDate).toBe("2026-11-17");
+    expect(result.current.data![0].fixtures[0].id).toBe("target-3");
+  });
+
+  it("retries transient snapshot failures with bounded backoff and succeeds", async () => {
+    fixtureDay
+      .mockRejectedValueOnce(new Error("network error"))
+      .mockRejectedValueOnce(Object.assign(new Error("upstream 503"), { status: 503 }))
+      .mockResolvedValueOnce(day([fixture("f1", 1)]));
+
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await flush(1);
+    expect(fixtureDay).toHaveBeenCalledTimes(1);
+    expect(result.current.loading).toBe(true);
+    expect(result.current.error).toBeNull();
+
+    await flush(250);
+    expect(fixtureDay).toHaveBeenCalledTimes(2);
+    await flush(500);
+    await settle();
+    expect(fixtureDay).toHaveBeenCalledTimes(3);
+    expect(result.current.error).toBeNull();
+    expect(result.current.loadedDate).toBe("2026-11-15");
+    expect(result.current.data![0].fixtures[0].id).toBe("f1");
+  });
+
+  it("preserves previously loaded date on timeout and formats timeout errors cleanly", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
+    await settle();
+    expect(result.current.loadedDate).toBe("2026-11-15");
+
+    const timeoutErr = new DOMException("signal timed out", "TimeoutError");
+    fixtureDay.mockRejectedValue(timeoutErr);
+    rerender({ date: "2026-11-14" });
+    await flush(1);
+    await flush(250);
+    await flush(500);
+    await flush(1);
+
+    expect(fixtureDay).toHaveBeenCalledTimes(4); // 1 initial + 1 new date + 2 bounded retries
+    expect(result.current.error).toBe("Fixture request timed out. Please retry.");
+    expect(result.current.loadedDate).toBe("2026-11-15");
+    expect(result.current.data![0].fixtures[0].id).toBe("f1");
+  });
+
+  it("distinguishes genuinely empty dates from failures", async () => {
+    fixtureDay.mockResolvedValueOnce({ groups: [], checkpoint: "v1;fixtures:2026-11-10=0" });
+    const { result } = renderHook(() => useFixtureDay("2026-11-10"));
+    await settle();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.loadedDate).toBe("2026-11-10");
+    expect(result.current.data).toEqual([]);
+  });
 });

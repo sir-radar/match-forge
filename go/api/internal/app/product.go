@@ -100,6 +100,20 @@ type fixtureSnapshotStore interface {
 	FixtureSnapshot(context.Context, FixtureFilters, []string) ([]FixtureGroup, string, error)
 }
 
+type fixtureDayRevisionStore interface {
+	FixtureDayRevision(context.Context, []string) (string, error)
+}
+
+var fixtureDayCachePolicy = cachePolicy{
+	Name:           "fixture-day",
+	Version:        1,
+	MinAge:         0,
+	MaxAge:         5 * time.Minute,
+	MaxBytes:       8 << 20,
+	Timeout:        20 * time.Second,
+	StrictRevision: true,
+}
+
 type ExternalPredictionFilters struct {
 	PublicRegistry bool
 	Archive        bool
@@ -1003,6 +1017,13 @@ func parseRequestLocation(timezone string) (*time.Location, error) {
 }
 
 func (application *App) listFixtures(response http.ResponseWriter, request *http.Request) {
+	started := time.Now()
+	requestID := strings.TrimSpace(request.Header.Get("X-Request-Id"))
+	if requestID == "" {
+		requestID = fmt.Sprintf("fx-%d", started.UnixNano())
+	}
+	response.Header().Set("X-Request-Id", requestID)
+
 	value := request.URL.Query().Get("date")
 	requestedDate, err := time.Parse("2006-01-02", value)
 	if err != nil {
@@ -1038,11 +1059,94 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 	// Event day scopes follow the product's Africa/Lagos day only.
 	if !ok || location.String() != "Africa/Lagos" {
 		items, err := application.product.Fixtures(request.Context(), filters)
+		application.logFixtureDayRequest(requestID, value, location.String(), "bypass", len(items), countGroupFixtures(items), 0, time.Since(started), err)
 		application.respondProduct(response, map[string]any{"date": value, "groups": items}, err)
 		return
 	}
-	items, checkpoint, err := store.FixtureSnapshot(request.Context(), filters, []string{"fixtures:" + value})
+	scopes := []string{"fixtures:" + value}
+	if len(filters.FixtureIDs) == 0 && application.cache != nil {
+		if revStore, hasRev := application.product.(fixtureDayRevisionStore); hasRev {
+			if revision, revErr := revStore.FixtureDayRevision(request.Context(), scopes); revErr == nil {
+				parts := []string{
+					value,
+					location.String(),
+					filters.CompetitionID,
+					filters.Country,
+					filters.Continent,
+					filters.ForecastAvailability,
+					filters.Rivalry,
+				}
+				var groupCount, fixtureCount int
+				cached, cacheErr := application.cache.Read(request.Context(), fixtureDayCachePolicy, revision, parts, func(ctx context.Context) (json.RawMessage, error) {
+					items, checkpoint, snapErr := store.FixtureSnapshot(ctx, filters, scopes)
+					if snapErr != nil {
+						return nil, snapErr
+					}
+					groupCount = len(items)
+					fixtureCount = countGroupFixtures(items)
+					return json.Marshal(map[string]any{"date": value, "groups": items, "checkpoint": checkpoint})
+				})
+				if cacheErr == nil {
+					status := "miss"
+					if cached.Cached {
+						status = "hit"
+					}
+					response.Header().Set("X-Cache", strings.ToUpper(status))
+					application.logFixtureDayRequest(requestID, value, location.String(), status, groupCount, fixtureCount, len(cached.Value), time.Since(started), nil)
+					response.Header().Set("Content-Type", "application/json; charset=utf-8")
+					response.WriteHeader(http.StatusOK)
+					_, _ = response.Write(cached.Value)
+					return
+				}
+				application.logFixtureDayRequest(requestID, value, location.String(), "miss", 0, 0, 0, time.Since(started), cacheErr)
+				application.respondProduct(response, nil, cacheErr)
+				return
+			}
+		}
+	}
+	items, checkpoint, err := store.FixtureSnapshot(request.Context(), filters, scopes)
+	application.logFixtureDayRequest(requestID, value, location.String(), "bypass", len(items), countGroupFixtures(items), 0, time.Since(started), err)
 	application.respondProduct(response, map[string]any{"date": value, "groups": items, "checkpoint": checkpoint}, err)
+}
+
+func countGroupFixtures(groups []FixtureGroup) int {
+	total := 0
+	for _, group := range groups {
+		total += len(group.Fixtures)
+	}
+	return total
+}
+
+func (application *App) logFixtureDayRequest(
+	requestID, date, timezone, cacheStatus string,
+	groupCount, fixtureCount, payloadBytes int,
+	elapsed time.Duration,
+	err error,
+) {
+	if application.logger == nil {
+		return
+	}
+	elapsedMS := elapsed.Milliseconds()
+	attrs := []any{
+		"request_id", requestID,
+		"date", date,
+		"timezone", timezone,
+		"cache_status", cacheStatus,
+		"group_count", groupCount,
+		"fixture_count", fixtureCount,
+		"payload_bytes", payloadBytes,
+		"elapsed_ms", elapsedMS,
+	}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+		application.logger.Warn("fixture day request failed", attrs...)
+		return
+	}
+	if elapsedMS >= 2000 || payloadBytes >= 2<<20 {
+		application.logger.Warn("slow or large fixture day response", attrs...)
+		return
+	}
+	application.logger.Info("fixture day request", attrs...)
 }
 
 var canonicalIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
