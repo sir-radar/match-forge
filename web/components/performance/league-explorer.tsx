@@ -150,6 +150,8 @@ export function LeagueExplorer({
             className="h-8 rounded-xs border border-[var(--highest)] bg-[var(--lowest)] px-2 font-sans text-xs text-[var(--ink)]"
           >
             <option value="default">Default (Region)</option>
+            <option value="composite_score">Composite LPS</option>
+            <option value="hp_rate">HP adjusted rate</option>
             <option value="brier_skill">Brier skill</option>
             <option value="hit_rate">1X2 hit rate</option>
             <option value="forecasts">Settled forecasts</option>
@@ -226,9 +228,10 @@ export function LeagueExplorer({
                     <th>League</th>
                     <th>Rating</th>
                     <th>Forecasts</th>
-                    <th>1X2</th>
+                    <th>Composite LPS</th>
+                    <th>1X2 Adj</th>
+                    <th>HP Adj (n)</th>
                     <th>Brier Skill</th>
-                    <th>Brier</th>
                     <th>Avg Goals</th>
                     <th>Coverage</th>
                     <th>Freshness</th>
@@ -238,9 +241,20 @@ export function LeagueExplorer({
                   {filteredIntelRows.map((item) => (
                     <tr key={item.competition_id}>
                       <LeagueIdentityCells item={item} onSelectLeague={onSelectLeague} />
-                      <td>{formatPercent(item.outcome_hit_rate)}</td>
+                      <td className="font-semibold text-[var(--primary)]">
+                        {item.composite?.composite_score != null
+                          ? formatPercent(item.composite.composite_score)
+                          : item.composite?.status === "PROVISIONAL"
+                            ? "Provisional"
+                            : "—"}
+                      </td>
+                      <td>{formatPercent(item.composite?.team_result_adjusted_rate ?? item.outcome_hit_rate)}</td>
+                      <td>
+                        {item.composite?.hp_adjusted_rate != null
+                          ? `${formatPercent(item.composite.hp_adjusted_rate)} (${item.composite.hp_fixtures})`
+                          : "—"}
+                      </td>
                       <td>{formatSkill(item.brier_skill)}</td>
-                      <td>{formatBrier(item.brier)}</td>
                       <td>{item.entertainment.avg_goals !== null ? item.entertainment.avg_goals.toFixed(2) : "—"}</td>
                       <td>{formatPercent(item.coverage.settled_forecast_coverage, 0)}</td>
                       <td>{formatFreshness(item.coverage.freshness_days)}</td>
@@ -261,11 +275,11 @@ export function LeagueExplorer({
                   <th>League</th>
                   <th>Rating</th>
                   <th>Forecasts</th>
-                  <th>1X2</th>
+                  <th>Composite LPS</th>
+                  <th>1X2 Adj</th>
+                  <th>HP Adj (n)</th>
                   <th>Top-3 Categories</th>
-                  <th>Top-5 Categories</th>
                   <th>Brier</th>
-                  <th>Log Loss</th>
                   <th>Recent</th>
                   <th>Avg Goals</th>
                 </tr>
@@ -276,11 +290,21 @@ export function LeagueExplorer({
                   return (
                     <tr key={item.competition_id}>
                       <LeagueIdentityCells item={item} onSelectLeague={onSelectLeague} />
-                      <td>{metric(item.outcome_hit_rate, true)}</td>
+                      <td className="font-semibold text-[var(--primary)]">
+                        {intel?.composite?.composite_score != null
+                          ? formatPercent(intel.composite.composite_score)
+                          : intel?.composite?.status === "PROVISIONAL"
+                            ? "Provisional"
+                            : "—"}
+                      </td>
+                      <td>{metric(intel?.composite?.team_result_adjusted_rate ?? item.outcome_hit_rate, true)}</td>
+                      <td>
+                        {intel?.composite?.hp_adjusted_rate != null
+                          ? `${formatPercent(intel.composite.hp_adjusted_rate)} (${intel.composite.hp_fixtures})`
+                          : "—"}
+                      </td>
                       <td>{metric(item.top_three_score_rate, true)}</td>
-                      <td>{metric(item.top_five_score_rate, true)}</td>
                       <td>{metric(item.brier)}</td>
-                      <td>{metric(item.log_loss)}</td>
                       <td>{metric(item.latest_fifty_brier)}</td>
                       <td>
                         {intel && intel.entertainment.avg_goals !== null

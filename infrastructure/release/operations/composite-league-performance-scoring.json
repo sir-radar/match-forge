@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-high-probability-fixture-summaries",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that high_probability_fixture_summaries table, index, and backfill from high_probability_prediction_settlements are applied cleanly for composite-lps-v1 league grading.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261218213000"],
+      "depends_on": []
+    }
+  ]
+}

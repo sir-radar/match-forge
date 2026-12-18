@@ -23,6 +23,8 @@ export type QuickFilter =
 
 export type ExplorerSort =
   | "default"
+  | "composite_score"
+  | "hp_rate"
   | "brier_skill"
   | "hit_rate"
   | "forecasts"
@@ -83,6 +85,34 @@ export function confidenceBadgeLabel(confidence: LeagueIntelligenceRow["sample_c
   }
 }
 
+export function compositeStatusLabel(status: "QUALIFIED" | "PROVISIONAL" | "INSUFFICIENT" | undefined): string {
+  switch (status) {
+    case "QUALIFIED":
+      return "Qualified";
+    case "PROVISIONAL":
+      return "Provisional";
+    default:
+      return "Insufficient";
+  }
+}
+
+export function compositeConfidenceLabel(
+  confidence: "HIGH" | "MODERATE" | "LIMITED" | "PROVISIONAL" | "INSUFFICIENT" | undefined,
+): string {
+  switch (confidence) {
+    case "HIGH":
+      return "High (≥100 both)";
+    case "MODERATE":
+      return "Moderate (≥50 both)";
+    case "LIMITED":
+      return "Limited (≥20 both)";
+    case "PROVISIONAL":
+      return "Provisional (<20)";
+    default:
+      return "Insufficient";
+  }
+}
+
 export function computeBrierSkill(brier: number | null, baselineBrier: number | null): number | null {
   if (brier === null || baselineBrier === null || baselineBrier <= 0) return null;
   return 1 - brier / baselineBrier;
@@ -103,6 +133,9 @@ export function filterIntelligenceLeagues(
 
     switch (options.quickFilter) {
       case "best_prediction":
+        if (row.composite) {
+          return row.composite.status === "QUALIFIED";
+        }
         return row.forecasts >= 50 && (row.rating === "STRONG" || row.rating === "GOOD");
       case "improving":
         return row.trend.direction === "IMPROVING";
@@ -125,6 +158,17 @@ export function sortIntelligenceLeagues(rows: LeagueIntelligenceRow[], sortBy: E
   const copy = [...rows];
   copy.sort((a, b) => {
     switch (sortBy) {
+      case "composite_score":
+        return (
+          (b.composite?.composite_score ?? -Infinity) - (a.composite?.composite_score ?? -Infinity) ||
+          (b.composite?.hp_adjusted_rate ?? -Infinity) - (a.composite?.hp_adjusted_rate ?? -Infinity) ||
+          b.forecasts - a.forecasts
+        );
+      case "hp_rate":
+        return (
+          (b.composite?.hp_adjusted_rate ?? -Infinity) - (a.composite?.hp_adjusted_rate ?? -Infinity) ||
+          (b.composite?.hp_fixtures ?? 0) - (a.composite?.hp_fixtures ?? 0)
+        );
       case "brier_skill":
         return (b.brier_skill ?? -Infinity) - (a.brier_skill ?? -Infinity) || b.forecasts - a.forecasts;
       case "hit_rate":
