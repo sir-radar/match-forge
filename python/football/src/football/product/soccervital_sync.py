@@ -26,6 +26,7 @@ from football.providers.normalization.soccervital import (
 from football.providers.pitchapi import PitchApiFixture
 from football.providers.soccervital import (
     SoccervitalClient,
+    SoccervitalFetchError,
     SoccervitalLivescoreRow,
     SoccervitalRefusedError,
     SoccervitalResponse,
@@ -451,6 +452,113 @@ def _finish_departed_matches(
     return finals
 
 
+_LIVE_HEALTH_RESOURCE = "livescores-live"
+_LIVE_POLL_INTERVAL = timedelta(seconds=60)
+_LIVE_FAILURE_MAX_BACKOFF = timedelta(seconds=900)
+_CONFIGURATION_ERROR_CATEGORIES = frozenset({"ACCESS_REFUSED", "CLIENT_ERROR", "TLS_ERROR"})
+
+
+def _live_failure_backoff(consecutive_failures: int) -> timedelta:
+    seconds = min(
+        int(_LIVE_FAILURE_MAX_BACKOFF.total_seconds()),
+        60 * (2 ** max(0, consecutive_failures - 1)),
+    )
+    return timedelta(seconds=seconds)
+
+
+def _classify_live_health(
+    *,
+    succeeded: bool,
+    partial: bool,
+    category: str | None,
+    consecutive_failures: int,
+) -> str:
+    if succeeded:
+        return "DEGRADED" if partial else "HEALTHY"
+    if category in _CONFIGURATION_ERROR_CATEGORIES:
+        return "CONFIGURATION_ERROR"
+    if consecutive_failures >= 3 or category == "PROVIDER_UNAVAILABLE":
+        return "UNAVAILABLE"
+    return "DEGRADED"
+
+
+def _classify_failure_outcome(category: str | None) -> str:
+    if category in _CONFIGURATION_ERROR_CATEGORIES:
+        return "CONFIGURATION_ERROR"
+    if category == "INVALID_RESPONSE":
+        return "INVALID_RESPONSE"
+    return "PROVIDER_UNAVAILABLE"
+
+
+def _record_live_health(
+    connection: Any,
+    *,
+    succeeded: bool,
+    error: str | None,
+    now: datetime,
+) -> tuple[int, datetime | None, datetime]:
+    """Persist live-poll health in product_provider_refresh_state."""
+    next_attempt = now + _LIVE_POLL_INTERVAL
+    if succeeded:
+        row = None
+        try:
+            row = connection.execute(
+                """INSERT INTO football.product_provider_refresh_state (
+                       provider_code, resource_name, last_attempt_at, last_success_at,
+                       next_attempt_at, failed_requests, last_error
+                   )
+                   VALUES (%s, %s, %s, %s, %s, 0, NULL)
+                   ON CONFLICT (provider_code, resource_name) DO UPDATE
+                   SET last_attempt_at = EXCLUDED.last_attempt_at,
+                       last_success_at = EXCLUDED.last_success_at,
+                       next_attempt_at = EXCLUDED.next_attempt_at,
+                       failed_requests = 0,
+                       last_error = NULL
+                   RETURNING failed_requests, last_success_at, next_attempt_at""",
+                (PROVIDER, _LIVE_HEALTH_RESOURCE, now, now, next_attempt),
+            ).fetchone()
+            connection.commit()
+        except Exception:
+            row = None
+        if isinstance(row, tuple) and len(row) == 3 and isinstance(row[0], int):
+            return row[0], row[1], row[2]
+        return 0, now, next_attempt
+
+    sanitized_error = (error or "SoccerVital live fetch failed")[:300]
+    row = None
+    try:
+        current = connection.execute(
+            """SELECT failed_requests
+               FROM football.product_provider_refresh_state
+               WHERE provider_code = %s AND resource_name = %s""",
+            (PROVIDER, _LIVE_HEALTH_RESOURCE),
+        ).fetchone()
+        prev_failures = (
+            current[0] if isinstance(current, tuple) and isinstance(current[0], int) else 0
+        )
+        next_attempt = now + _live_failure_backoff(prev_failures + 1)
+        row = connection.execute(
+            """INSERT INTO football.product_provider_refresh_state (
+                   provider_code, resource_name, last_attempt_at, next_attempt_at,
+                   failed_requests, last_error
+               )
+               VALUES (%s, %s, %s, %s, 1, %s)
+               ON CONFLICT (provider_code, resource_name) DO UPDATE
+               SET last_attempt_at = EXCLUDED.last_attempt_at,
+                   next_attempt_at = EXCLUDED.next_attempt_at,
+                   failed_requests = football.product_provider_refresh_state.failed_requests + 1,
+                   last_error = EXCLUDED.last_error
+               RETURNING failed_requests, last_success_at, next_attempt_at""",
+            (PROVIDER, _LIVE_HEALTH_RESOURCE, now, next_attempt, sanitized_error),
+        ).fetchone()
+        connection.commit()
+    except Exception:
+        row = None
+    if isinstance(row, tuple) and len(row) == 3 and isinstance(row[0], int):
+        return row[0], row[1], row[2]
+    return 1, None, next_attempt
+
+
 def run_soccervital_live(
     sync: OperationalProviderSync,
     client: SoccervitalClient,
@@ -463,29 +571,84 @@ def run_soccervital_live(
     require_provider_permission(sync.connection, PROVIDER)
     counts = SyncCounts()
     roster = 0
-    if not _listing_captured(sync, datetime.now(UTC).date()):
-        roster = len(capture_listing(sync, client, counts))
-        sync.pacer.wait()
-    counts.attempted_requests += 1
-    response = client.fetch_livescores(live_only=True)
-    counts.successful_requests += 1
-    snapshot_id = sync._record_response("livescores-live", response)
-    sync.connection.commit()
-
-    deltas: tuple[dict[str, str], ...] = ()
+    attempt_at = datetime.now(UTC)
     try:
+        if not _listing_captured(sync, attempt_at.date()):
+            roster = len(capture_listing(sync, client, counts))
+            sync.pacer.wait()
         counts.attempted_requests += 1
-        deltas = client.fetch_live_scores_delta()
+        response = client.fetch_livescores(live_only=True)
         counts.successful_requests += 1
-    except ProviderFetchError:
-        counts.failed += 1
+        snapshot_id = sync._record_response("livescores-live", response)
+        sync.connection.commit()
 
-    html = response.raw.decode("utf-8", errors="replace")
-    parsed_rows = _merge_scoresgo_deltas(
-        parse_livescores_html(html, base_url=response.resource_url), deltas
-    )
+        deltas: tuple[dict[str, str], ...] = ()
+        delta_failed = False
+        try:
+            counts.attempted_requests += 1
+            deltas = client.fetch_live_scores_delta()
+            counts.successful_requests += 1
+        except ProviderFetchError:
+            counts.failed += 1
+            delta_failed = True
+
+        html = response.raw.decode("utf-8", errors="replace")
+        parsed_rows = _merge_scoresgo_deltas(
+            parse_livescores_html(html, base_url=response.resource_url), deltas
+        )
+    except ProviderFetchError as exc:
+        counts.failed += 1
+        http_status = (
+            exc.http_status
+            if isinstance(exc, SoccervitalFetchError)
+            else getattr(client, "last_http_status", None)
+        )
+        retry_attempts = (
+            exc.retry_attempts
+            if isinstance(exc, SoccervitalFetchError)
+            else getattr(client, "last_retry_attempts", 0)
+        )
+        category = (
+            exc.category
+            if isinstance(exc, SoccervitalFetchError)
+            else getattr(client, "last_error_category", "PROVIDER_UNAVAILABLE")
+        )
+        failures, last_success_at, next_attempt_at = _record_live_health(
+            sync.connection, succeeded=False, error=str(exc), now=attempt_at
+        )
+        summary = counts.to_dict()
+        summary.update(
+            {
+                "status": "FAILED",
+                "provider": PROVIDER,
+                "outcome": _classify_failure_outcome(category),
+                "provider_health": _classify_live_health(
+                    succeeded=False,
+                    partial=False,
+                    category=category,
+                    consecutive_failures=failures,
+                ),
+                "issue": str(exc),
+                "http_status": http_status,
+                "retry_attempts": retry_attempts,
+                "consecutive_failures": failures,
+                "last_attempt_at": attempt_at.isoformat(),
+                "last_success_at": last_success_at.isoformat() if last_success_at else None,
+                "next_attempt_at": next_attempt_at.isoformat(),
+                "deltas_applied": 0,
+                "live_matches": 0,
+                "finals_recorded": 0,
+                "roster_matches": roster,
+                "events_stored": 0,
+            }
+        )
+        return summary
+
     if parsed_rows and all(map_status(row.status_text) is None for row in parsed_rows):
-        raise ProviderFetchError("SoccerVital live page shows no status this parser can read")
+        msg = "SoccerVital live page shows no status this parser can read"
+        _record_live_health(sync.connection, succeeded=False, error=msg, now=attempt_at)
+        raise ProviderFetchError(msg)
+
     today = response.fetched_at.astimezone(UTC).date()
     known = known_kickoffs(sync.connection, PROVIDER, [r.provider_match_id for r in parsed_rows])
     observations = rows_to_fixtures(parsed_rows, response, match_date=today, known_kickoffs=known)
@@ -510,10 +673,34 @@ def run_soccervital_live(
         events_stored = _sync_match_events(
             sync, client, resolved_map, raw_map, limit=live_details_limit, counts=counts
         )
+    failures, last_success_at, next_attempt_at = _record_live_health(
+        sync.connection, succeeded=True, error=None, now=attempt_at
+    )
+    outcome = (
+        "PARTIAL_SUCCESS"
+        if delta_failed
+        else ("SUCCESS_MATCHES" if observations else "SUCCESS_ZERO_MATCHES")
+    )
     summary = counts.to_dict()
     summary.update(
         {
+            "status": "COMPLETED",
             "provider": PROVIDER,
+            "outcome": outcome,
+            "provider_health": _classify_live_health(
+                succeeded=True,
+                partial=delta_failed,
+                category=None,
+                consecutive_failures=failures,
+            ),
+            "http_status": getattr(client, "last_http_status", 200) or 200,
+            "retry_attempts": getattr(client, "last_retry_attempts", 0),
+            "consecutive_failures": failures,
+            "last_attempt_at": attempt_at.isoformat(),
+            "last_success_at": (
+                last_success_at.isoformat() if last_success_at else attempt_at.isoformat()
+            ),
+            "next_attempt_at": next_attempt_at.isoformat(),
             "deltas_applied": len(deltas),
             "live_matches": len(observations),
             "finals_recorded": finals,

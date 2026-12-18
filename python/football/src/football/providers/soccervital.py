@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
+import random
 import re
+import socket
+import ssl
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
 from typing import Protocol
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
+from football.product.history_requests import retry_after_time
 from football.providers.base import ProviderFetchError
 
 
@@ -40,6 +46,25 @@ SOCCERVITAL_CAPABILITIES: dict[str, tuple[str, ...]] = {
 _BASE_URL = "https://www.soccervital.com"
 _USER_AGENT = "MatchForgeProviderSync"
 _TIMEOUT_SECONDS = 8.0
+_MAX_ATTEMPTS = 3
+_BACKOFF_BASE_SECONDS = 0.5
+_BACKOFF_MAX_SECONDS = 4.0
+_TOTAL_DEADLINE_SECONDS = 20.0
+_RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504, 520, 521, 522, 523, 524})
+_SENSITIVE_QUERY_KEYS = frozenset(
+    {"token", "key", "api_key", "apikey", "password", "secret", "auth"}
+)
+_CLOUDFLARE_ERROR_MARKERS = (
+    "cf-error-details",
+    "cloudflare ray id",
+    "web server is down",
+    "error 521",
+    "error 522",
+    "error 523",
+    "error 524",
+    "just a moment...",
+    "attention required! | cloudflare",
+)
 _SCORE_RE = re.compile(r"^\s*(\d+)\s*-\s*(\d+)\s*$")
 _TIME_RE = re.compile(r"^(?:[01]?\d|2[0-3]):[0-5]\d$")
 _LIVE_MIN_RE = re.compile(r"^(\d+)(?:\+(\d+))?[´'’]?$")
@@ -57,8 +82,52 @@ _PAST_DAYS = -30
 _FUTURE_DAYS = 2
 
 
-class SoccervitalRefusedError(ProviderFetchError):
+class SoccervitalFetchError(ProviderFetchError):
+    """Structured SoccerVital HTTP or response validation failure."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        url: str = "",
+        http_status: int | None = None,
+        category: str = "TRANSPORT_ERROR",
+        retry_attempts: int = 0,
+        retryable: bool = False,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.url = url
+        self.http_status = http_status
+        self.category = category
+        self.retry_attempts = retry_attempts
+        self.retryable = retryable
+        self.retry_after_seconds = retry_after_seconds
+
+
+class SoccervitalRefusedError(SoccervitalFetchError):
     """The site refused access (401, 403 or 429); the run stops instead of retrying."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        url: str = "",
+        http_status: int | None = None,
+        category: str = "ACCESS_REFUSED",
+        retry_attempts: int = 0,
+        retryable: bool = False,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            url=url,
+            http_status=http_status,
+            category=category,
+            retry_attempts=retry_attempts,
+            retryable=retryable,
+            retry_after_seconds=retry_after_seconds,
+        )
 
 
 HttpFetch = Callable[[str, bytes | None], tuple[bytes, str]]
@@ -103,8 +172,137 @@ class SoccervitalEvent:
     period: str | None = None
 
 
+def _sanitize_url(url: str) -> str:
+    """Strip credentials and sensitive query parameters before logging or error reporting."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = netloc.split("@", 1)[1]
+    if parts.query:
+        sanitized_pairs = [
+            (k, "REDACTED" if k.lower() in _SENSITIVE_QUERY_KEYS else v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        ]
+        query = urlencode(sanitized_pairs)
+    else:
+        query = ""
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+
+
+def _parse_retry_after_seconds(exc: HTTPError) -> float | None:
+    if not exc.headers:
+        return None
+    header = exc.headers.get("Retry-After")
+    if not header:
+        return None
+    now = datetime.now(UTC)
+    target = retry_after_time(header, now)
+    return max(0.0, (target - now).total_seconds())
+
+
+def _is_tls_error(exc: BaseException) -> bool:
+    return isinstance(exc, ssl.SSLError) or (
+        isinstance(exc, URLError) and isinstance(exc.reason, ssl.SSLError)
+    )
+
+
+def _is_dns_error(exc: BaseException) -> bool:
+    return isinstance(exc, socket.gaierror) or (
+        isinstance(exc, URLError) and isinstance(exc.reason, socket.gaierror)
+    )
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    return isinstance(exc, (TimeoutError, socket.timeout)) or (
+        isinstance(exc, URLError) and isinstance(exc.reason, (TimeoutError, socket.timeout))
+    )
+
+
+def _is_cloudflare_error_html(body: str) -> bool:
+    lower = body.lower()
+    if any(marker in lower for marker in _CLOUDFLARE_ERROR_MARKERS):
+        return True
+    return "cloudflare" in lower and any(f"error {code}" in lower for code in range(520, 525))
+
+
+def _classify_http_error(url: str, exc: HTTPError) -> SoccervitalFetchError:
+    safe_url = _sanitize_url(url)
+    retry_after = _parse_retry_after_seconds(exc)
+    if exc.code in {401, 403}:
+        return SoccervitalRefusedError(
+            f"SoccerVital refused {safe_url}: HTTP {exc.code}",
+            url=safe_url,
+            http_status=exc.code,
+            category="ACCESS_REFUSED",
+            retryable=False,
+        )
+    if exc.code == 429:
+        return SoccervitalRefusedError(
+            f"SoccerVital refused {safe_url}: HTTP {exc.code}",
+            url=safe_url,
+            http_status=429,
+            category="RATE_LIMITED",
+            retryable=retry_after is not None,
+            retry_after_seconds=retry_after,
+        )
+    if exc.code in _RETRYABLE_HTTP_STATUSES or 500 <= exc.code < 600:
+        return SoccervitalFetchError(
+            f"SoccerVital fetch failed for {safe_url}: HTTP Error {exc.code}: {exc.reason}",
+            url=safe_url,
+            http_status=exc.code,
+            category="PROVIDER_UNAVAILABLE",
+            retryable=True,
+            retry_after_seconds=retry_after,
+        )
+    return SoccervitalFetchError(
+        f"SoccerVital fetch failed for {safe_url}: HTTP Error {exc.code}: {exc.reason}",
+        url=safe_url,
+        http_status=exc.code,
+        category="CLIENT_ERROR",
+        retryable=False,
+    )
+
+
+def _classify_transport_error(url: str, exc: BaseException) -> SoccervitalFetchError:
+    safe_url = _sanitize_url(url)
+    if _is_tls_error(exc):
+        return SoccervitalFetchError(
+            f"SoccerVital TLS verification failed for {safe_url}: {exc}",
+            url=safe_url,
+            category="TLS_ERROR",
+            retryable=False,
+        )
+    if _is_dns_error(exc):
+        return SoccervitalFetchError(
+            f"SoccerVital DNS resolution failed for {safe_url}: {exc}",
+            url=safe_url,
+            category="DNS_ERROR",
+            retryable=True,
+        )
+    if _is_timeout_error(exc):
+        return SoccervitalFetchError(
+            f"SoccerVital request timed out for {safe_url}: {exc}",
+            url=safe_url,
+            category="TIMEOUT",
+            retryable=True,
+        )
+    return SoccervitalFetchError(
+        f"SoccerVital fetch failed for {safe_url}: {exc}",
+        url=safe_url,
+        category="TRANSPORT_ERROR",
+        retryable=True,
+    )
+
+
 def _default_http_fetch(
-    url: str, body: bytes | None = None, extra_headers: dict[str, str] | None = None
+    url: str,
+    body: bytes | None = None,
+    extra_headers: dict[str, str] | None = None,
+    *,
+    timeout: float = _TIMEOUT_SECONDS,
 ) -> tuple[bytes, str]:
     method = "POST" if body is not None else "GET"
     headers = {"User-Agent": _USER_AGENT}
@@ -114,16 +312,14 @@ def _default_http_fetch(
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     req = Request(url, data=body, headers=headers, method=method)
     try:
-        with urlopen(req, timeout=_TIMEOUT_SECONDS) as resp:
+        with urlopen(req, timeout=max(0.1, timeout)) as resp:
             raw = resp.read()
             ctype = resp.headers.get("Content-Type", "text/html; charset=utf-8")
             return raw, ctype
     except HTTPError as exc:
-        if exc.code in {401, 403, 429}:
-            raise SoccervitalRefusedError(f"SoccerVital refused {url}: HTTP {exc.code}") from exc
-        raise ProviderFetchError(f"SoccerVital fetch failed for {url}: {exc}") from exc
-    except (URLError, OSError) as exc:
-        raise ProviderFetchError(f"SoccerVital fetch failed for {url}: {exc}") from exc
+        raise _classify_http_error(url, exc) from exc
+    except (URLError, OSError, http.client.HTTPException) as exc:
+        raise _classify_transport_error(url, exc) from exc
 
 
 class SoccervitalClient:
@@ -135,14 +331,62 @@ class SoccervitalClient:
         base_url: str = _BASE_URL,
         *,
         request_budget: _RequestBudgetProtocol | None = None,
+        max_attempts: int = _MAX_ATTEMPTS,
+        timeout_seconds: float = _TIMEOUT_SECONDS,
+        total_deadline_seconds: float = _TOTAL_DEADLINE_SECONDS,
+        backoff_base_seconds: float = _BACKOFF_BASE_SECONDS,
+        backoff_max_seconds: float = _BACKOFF_MAX_SECONDS,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        jitter_fn: Callable[[], float] | None = None,
     ) -> None:
         self._fetch = fetcher or _default_http_fetch
         self._base_url = base_url.rstrip("/")
         self._request_budget = request_budget
+        self._max_attempts = max(1, max_attempts)
+        self._timeout_seconds = max(0.1, timeout_seconds)
+        self._total_deadline_seconds = max(0.1, total_deadline_seconds)
+        self._backoff_base_seconds = max(0.0, backoff_base_seconds)
+        self._backoff_max_seconds = max(0.0, backoff_max_seconds)
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self._jitter = jitter_fn or (lambda: random.uniform(0.5, 1.0))
+        self.last_http_status: int | None = None
+        self.last_retry_attempts: int = 0
+        self.last_error_category: str | None = None
 
     def fetch_livescores(self, *, live_only: bool = False) -> SoccervitalResponse:
         path = "/livescores/live" if live_only else "/livescores/"
-        return self._get(f"{self._base_url}{path}")
+        response = self._get(f"{self._base_url}{path}")
+        self._validate_livescores_response(response)
+        return response
+
+    @staticmethod
+    def _validate_livescores_response(response: SoccervitalResponse) -> None:
+        text = response.raw.decode("utf-8", errors="replace")
+        safe_url = _sanitize_url(response.resource_url)
+        if not text.strip():
+            raise SoccervitalFetchError(
+                f"SoccerVital returned an empty livescores response for {safe_url}",
+                url=safe_url,
+                http_status=200,
+                category="INVALID_RESPONSE",
+            )
+        if _is_cloudflare_error_html(text):
+            raise SoccervitalFetchError(
+                f"SoccerVital returned a Cloudflare error page for {safe_url}",
+                url=safe_url,
+                http_status=200,
+                category="PROVIDER_UNAVAILABLE",
+            )
+        lower = text.lower()
+        if not any(marker in lower for marker in ("<table", "<html", "<!doctype")):
+            raise SoccervitalFetchError(
+                f"SoccerVital returned non-HTML livescores content for {safe_url}",
+                url=safe_url,
+                http_status=200,
+                category="INVALID_RESPONSE",
+            )
 
     def fetch_schedule_by_date(
         self, target_date: date, *, today: date | None = None
@@ -202,24 +446,89 @@ class SoccervitalClient:
             },
         )
 
+    def _single_attempt(
+        self,
+        url: str,
+        body: bytes | None,
+        extra_headers: dict[str, str] | None,
+        timeout: float,
+    ) -> tuple[bytes, str]:
+        try:
+            if self._fetch is _default_http_fetch:
+                return _default_http_fetch(url, body, extra_headers=extra_headers, timeout=timeout)
+            return self._fetch(url, body)
+        except HTTPError as exc:
+            raise _classify_http_error(url, exc) from exc
+        except (URLError, OSError, http.client.HTTPException) as exc:
+            raise _classify_transport_error(url, exc) from exc
+
+    def _retry_wait_seconds(
+        self, error: SoccervitalFetchError, attempt: int, remaining: float
+    ) -> float | None:
+        if not error.retryable or attempt >= self._max_attempts or remaining <= 0:
+            return None
+        if error.retry_after_seconds is not None:
+            if error.retry_after_seconds > remaining:
+                return None
+            return max(0.0, error.retry_after_seconds)
+        if error.http_status == 429:
+            return None
+        raw_delay = min(
+            self._backoff_max_seconds,
+            self._backoff_base_seconds * (2 ** (attempt - 1)),
+        )
+        delay = max(0.0, raw_delay * self._jitter())
+        return min(delay, remaining) if delay <= remaining else None
+
     def _perform_fetch(
         self, url: str, body: bytes | None = None, extra_headers: dict[str, str] | None = None
     ) -> tuple[bytes, str]:
-        if self._request_budget is not None:
-            self._request_budget.before_request()
-        try:
-            if self._fetch is _default_http_fetch and extra_headers:
-                return _default_http_fetch(url, body, extra_headers=extra_headers)
-            return self._fetch(url, body)
-        except SoccervitalRefusedError as exc:
-            cause = exc.__cause__
-            if (
-                self._request_budget is not None
-                and isinstance(cause, HTTPError)
-                and cause.code == 429
-            ):
-                self._request_budget.record_http_error(cause)
-            raise
+        deadline = self._monotonic() + self._total_deadline_seconds
+        self.last_http_status = None
+        self.last_retry_attempts = 0
+        self.last_error_category = None
+        for attempt in range(1, self._max_attempts + 1):
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                break
+            if self._request_budget is not None:
+                self._request_budget.before_request()
+            try:
+                result = self._single_attempt(
+                    url, body, extra_headers, min(self._timeout_seconds, remaining)
+                )
+                self.last_http_status = 200
+                self.last_retry_attempts = attempt - 1
+                self.last_error_category = None
+                return result
+            except SoccervitalFetchError as exc:
+                self.last_http_status = exc.http_status
+                self.last_retry_attempts = attempt - 1
+                self.last_error_category = exc.category
+                remaining_after = deadline - self._monotonic()
+                wait = self._retry_wait_seconds(exc, attempt, remaining_after)
+                if wait is not None:
+                    if wait > 0:
+                        self._sleep(wait)
+                    continue
+                if isinstance(exc, SoccervitalRefusedError):
+                    cause = exc.__cause__
+                    if (
+                        self._request_budget is not None
+                        and isinstance(cause, HTTPError)
+                        and cause.code == 429
+                    ):
+                        self._request_budget.record_http_error(cause)
+                exc.retry_attempts = attempt - 1
+                raise
+        safe_url = _sanitize_url(url)
+        raise SoccervitalFetchError(
+            f"SoccerVital fetch deadline exceeded for {safe_url}",
+            url=safe_url,
+            category="TIMEOUT",
+            retry_attempts=self.last_retry_attempts,
+            retryable=False,
+        )
 
     def _get(self, url: str, *, extra_headers: dict[str, str] | None = None) -> SoccervitalResponse:
         raw, content_type = self._perform_fetch(url, None, extra_headers=extra_headers)
@@ -293,12 +602,25 @@ def _has_class(node: _Node, name: str) -> bool:
 
 def parse_scoresgo_json(body: str) -> tuple[dict[str, str], ...]:
     """Parse POST /scoresgo JSON delta rows; a started match's value is an HTML fragment."""
+    if not body.strip():
+        raise SoccervitalFetchError(
+            "Empty SoccerVital /scoresgo response", category="INVALID_RESPONSE"
+        )
+    if _is_cloudflare_error_html(body):
+        raise SoccervitalFetchError(
+            "SoccerVital /scoresgo returned a Cloudflare error page",
+            category="PROVIDER_UNAVAILABLE",
+        )
     try:
         payload = json.loads(body)
     except ValueError as exc:
-        raise ProviderFetchError("Malformed SoccerVital /scoresgo JSON") from exc
+        raise SoccervitalFetchError(
+            "Malformed SoccerVital /scoresgo JSON", category="INVALID_RESPONSE"
+        ) from exc
     if not isinstance(payload, list):
-        raise ProviderFetchError("Expected list from SoccerVital /scoresgo")
+        raise SoccervitalFetchError(
+            "Expected list from SoccerVital /scoresgo", category="INVALID_RESPONSE"
+        )
     rows: list[dict[str, str]] = []
     for item in payload:
         if not isinstance(item, dict) or not item.get("fixture_id"):

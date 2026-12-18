@@ -1254,7 +1254,7 @@ def _run_data_operation(args: argparse.Namespace) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
-    return 1 if result.get("status") == "COMPLETED_WITH_ERRORS" else 0
+    return 1 if result.get("status") in {"COMPLETED_WITH_ERRORS", "FAILED"} else 0
 
 
 def _run_rivalry_maintenance(args: argparse.Namespace) -> int:
@@ -2295,20 +2295,24 @@ def _run_soccerway_standings(args: argparse.Namespace) -> int:
         sync_soccerway_standings,
     )
 
-    with psycopg.connect(args.database_url, autocommit=True) as connection:
-        if args.report:
-            summary = standings_coverage_report(connection)
-        else:
-            client = SoccerwayClient(SoccerwaySource())
-            summary = sync_soccerway_standings(
-                connection,
-                client,
-                competition=args.competition,
-                limit=None if args.all else args.limit,
-                force=args.force,
-                delay_seconds=max(0, args.delay_ms) / 1000.0,
-            )
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    try:
+        with psycopg.connect(args.database_url, autocommit=True) as connection:
+            if args.report:
+                summary = standings_coverage_report(connection)
+            else:
+                client = SoccerwayClient(SoccerwaySource())
+                summary = sync_soccerway_standings(
+                    connection,
+                    client,
+                    competition=args.competition,
+                    limit=None if args.all else args.limit,
+                    force=args.force,
+                    delay_seconds=max(0, args.delay_ms) / 1000.0,
+                )
+    except _DATA_OPERATION_ERRORS as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, sort_keys=True, default=str))
     return 0
 
 
@@ -3176,7 +3180,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
-    return 1 if result.get("status") == "COMPLETED_WITH_ERRORS" else 0
+    return 1 if result.get("status") in {"COMPLETED_WITH_ERRORS", "FAILED"} else 0
 
 
 def _openfootball(
