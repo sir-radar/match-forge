@@ -1217,6 +1217,11 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "provider_integrity_recurrence_fingerprints": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "provider_mapping_history": {
       "domain": "identity",
       "kind": "identity_decision",

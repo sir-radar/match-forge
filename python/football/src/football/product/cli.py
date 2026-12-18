@@ -697,6 +697,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--escalate", action="store_true", help="Escalate overdue open incidents"
     )
     policy_cmd.add_argument("--actor", default=None)
+    recurrence_cmd = commands.add_parser(
+        "provider-integrity-recurrence",
+        help="Register recurrence fingerprints or check an assessment for recurrence",
+    )
+    recurrence_cmd.add_argument("--incident-id", type=UUID, help="Incident to register")
+    recurrence_cmd.add_argument("--assessment-id", type=UUID, help="Assessment to check")
+    recurrence_cmd.add_argument("--actor", default=None)
     result_review = commands.add_parser(
         "result-review",
         help="Preview, or with --apply record, Admin review cases for disputed results",
@@ -958,6 +965,7 @@ def main(argv: list[str] | None = None) -> int:
         "result-review",
         "provider-integrity",
         "provider-integrity-policy",
+        "provider-integrity-recurrence",
         "coverage-audit",
         "repair-coverage-gaps",
         "retry-recoverable-mappings",
@@ -966,6 +974,7 @@ def main(argv: list[str] | None = None) -> int:
         return {
             "provider-integrity": _run_provider_integrity,
             "provider-integrity-policy": _run_provider_integrity_policy,
+            "provider-integrity-recurrence": _run_provider_integrity_recurrence,
             "coverage-audit": _run_coverage_audit,
             "repair-coverage-gaps": _run_coverage_repair,
             "retry-recoverable-mappings": _run_coverage_repair,
@@ -4173,6 +4182,28 @@ def _run_provider_integrity_policy(args: argparse.Namespace) -> int:
                 connection, actor=args.actor or "policy:v1"
             )
             out["escalated"] = escalated
+        connection.commit()
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity_recurrence(args: argparse.Namespace) -> int:
+    """Register recurrence fingerprints or check a completed assessment for recurrence."""
+    from football.product.provider_integrity import recurrence
+
+    if not args.incident_id and not args.assessment_id:
+        raise SystemExit("specify --incident-id and/or --assessment-id")
+    out: dict[str, Any] = {}
+    with psycopg.connect(args.database_url) as connection:
+        if args.incident_id:
+            out["registered"] = recurrence.register_fingerprints(
+                connection, incident_id=args.incident_id
+            )
+        if args.assessment_id:
+            res = recurrence.check_assessment_recurrence(
+                connection, args.assessment_id, actor=args.actor
+            )
+            out["recurrence_check"] = res.as_dict()
         connection.commit()
     print(json.dumps(out, sort_keys=True))
     return 0
