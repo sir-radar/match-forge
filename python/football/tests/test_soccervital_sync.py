@@ -231,3 +231,147 @@ def test_cli_parses_soccervital_commands(monkeypatch: pytest.MonkeyPatch) -> Non
     assert cli._soccervital_enabled() is False
     with pytest.raises(ValueError, match="disabled"):
         cli._soccervital_sync(MagicMock(), Path(".local/football-data"))
+
+
+def test_run_soccervital_live_521_preserves_observations_and_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from email.message import Message
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    monkeypatch.setattr(
+        "football.product.soccervital_sync.require_provider_permission", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        "football.product.soccervital_sync._listing_captured", lambda *_a, **_kw: True
+    )
+    sync = _fake_sync()
+
+    def _always_521(url: str, _body: bytes | None) -> tuple[bytes, str]:
+        raise HTTPError(url, 521, "Web Server Is Down", Message(), BytesIO(b""))
+
+    client_down = SoccervitalClient(
+        fetcher=_always_521, max_attempts=3, backoff_base_seconds=0.01, sleep_fn=lambda _s: None
+    )
+    failed = run_soccervital_live(sync, client_down, live_details_limit=0)
+    assert failed["status"] == "FAILED"
+    assert failed["outcome"] == "PROVIDER_UNAVAILABLE"
+    assert failed["provider_health"] == "UNAVAILABLE"
+    assert failed["http_status"] == 521
+    assert failed["retry_attempts"] == 2
+    assert failed["live_matches"] == 0
+    sync._ingest_observations.assert_not_called()
+
+    # Recovery on next poll
+    def _recovered(url: str, body: bytes | None) -> tuple[bytes, str]:
+        if body is not None or url.endswith("/scoresgo"):
+            return b"[]", "application/json"
+        return _livescores_html(), "text/html"
+
+    client_up = SoccervitalClient(fetcher=_recovered)
+    ok = run_soccervital_live(sync, client_up, live_details_limit=0)
+    assert ok["status"] == "COMPLETED"
+    assert ok["outcome"] == "SUCCESS_MATCHES"
+    assert ok["provider_health"] == "HEALTHY"
+    assert ok["live_matches"] == 1
+    assert sync._ingest_observations.call_count == 1
+
+
+def test_run_soccervital_live_zero_matches_and_partial_scoresgo_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "football.product.soccervital_sync.require_provider_permission", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        "football.product.soccervital_sync._listing_captured", lambda *_a, **_kw: True
+    )
+
+    # Valid empty table -> SUCCESS_ZERO_MATCHES + HEALTHY
+    sync_zero = _fake_sync()
+
+    def _empty_live(url: str, body: bytes | None) -> tuple[bytes, str]:
+        if body is not None or url.endswith("/scoresgo"):
+            return b"[]", "application/json"
+        return b"<table></table>", "text/html"
+
+    zero_summary = run_soccervital_live(
+        sync_zero, SoccervitalClient(fetcher=_empty_live), live_details_limit=0
+    )
+    assert zero_summary["status"] == "COMPLETED"
+    assert zero_summary["outcome"] == "SUCCESS_ZERO_MATCHES"
+    assert zero_summary["provider_health"] == "HEALTHY"
+    assert zero_summary["live_matches"] == 0
+
+    # Live HTML succeeds while /scoresgo fails -> PARTIAL_SUCCESS + DEGRADED
+    sync_partial = _fake_sync()
+
+    def _partial_live(url: str, body: bytes | None) -> tuple[bytes, str]:
+        if body is not None or url.endswith("/scoresgo"):
+            raise TimeoutError("scoresgo timed out")
+        return _livescores_html(), "text/html"
+
+    partial_summary = run_soccervital_live(
+        sync_partial,
+        SoccervitalClient(
+            fetcher=_partial_live, max_attempts=1, sleep_fn=lambda _s: None
+        ),
+        live_details_limit=0,
+    )
+    assert partial_summary["status"] == "COMPLETED"
+    assert partial_summary["outcome"] == "PARTIAL_SUCCESS"
+    assert partial_summary["provider_health"] == "DEGRADED"
+    assert partial_summary["live_matches"] == 1
+    assert sync_partial._ingest_observations.call_count == 1
+
+
+def test_run_soccervital_live_health_transitions_and_cli_exit_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    from football.product.soccervital_sync import _classify_live_health
+
+    assert (
+        _classify_live_health(
+            succeeded=True, partial=False, category=None, consecutive_failures=0
+        )
+        == "HEALTHY"
+    )
+    assert (
+        _classify_live_health(
+            succeeded=False, partial=False, category="TIMEOUT", consecutive_failures=1
+        )
+        == "DEGRADED"
+    )
+    assert (
+        _classify_live_health(
+            succeeded=False, partial=False, category="TIMEOUT", consecutive_failures=3
+        )
+        == "UNAVAILABLE"
+    )
+    assert (
+        _classify_live_health(
+            succeeded=False, partial=False, category="ACCESS_REFUSED", consecutive_failures=1
+        )
+        == "CONFIGURATION_ERROR"
+    )
+
+    # Verify CLI exits 1 and prints single-line FAILED JSON when _run_data_operation returns FAILED
+    monkeypatch.setattr("football.product.cli.psycopg.connect", lambda *_a, **_kw: MagicMock())
+    monkeypatch.setitem(
+        cli._DATA_OPERATIONS,
+        "soccervital-live",
+        lambda _conn, _args: {
+            "status": "FAILED",
+            "provider": "soccervital",
+            "issue": "HTTP Error 521",
+        },
+    )
+    parser = cli.build_parser()
+    args = parser.parse_args(["soccervital-live"])
+    rc = cli._run_data_operation(args)
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert json.loads(captured.out.strip())["status"] == "FAILED"
