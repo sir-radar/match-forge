@@ -29,6 +29,7 @@ worker_backoff_limit=${MATCHFORGE_WORKER_BACKOFF_LIMIT:-1800}
 worker_timeout=${MATCHFORGE_WORKER_TIMEOUT:-3600}
 timeout_restart=${MATCHFORGE_WORKER_TIMEOUT_RESTART:-60}
 stop_grace=${MATCHFORGE_WORKER_STOP_GRACE:-60}
+pause_stop_grace=${MATCHFORGE_WORKER_PAUSE_STOP_GRACE:-15}
 supervise_interval=${MATCHFORGE_SUPERVISE_INTERVAL:-15}
 
 workspace=$(
@@ -39,6 +40,8 @@ heartbeat="$workspace/.local/release-agent/operation-worker.json"
 # The agent touches this when it activates or adopts an operation, so newly
 # deployed work starts at the next supervision check, not after the interval.
 wake="$workspace/.local/release-agent/operation-wake"
+active_operation="$workspace/.local/release-agent/operation-worker-active.json"
+pause_dir="$workspace/.local/release-agent/operation-pauses"
 # One line per finished run: when, how long, how it ended and the idle time before it.
 runs="$workspace/.local/release-agent/operation-worker-runs.jsonl"
 runs_kept=2000
@@ -106,20 +109,52 @@ backoff() {
 
 stop_worker() {
     [ -n "$worker" ] || return 0
+    grace=${1:-$stop_grace}
     if kill -0 "$worker" 2>/dev/null; then
         kill "$worker" 2>/dev/null
+        pkill -TERM -P "$worker" 2>/dev/null || true
         waited=0
-        while [ "$waited" -lt "$stop_grace" ] && kill -0 "$worker" 2>/dev/null; do
+        while [ "$waited" -lt "$grace" ] && kill -0 "$worker" 2>/dev/null; do
             sleep 1
             waited=$((waited + 1))
         done
         if kill -0 "$worker" 2>/dev/null; then
-            echo "Operation worker ignored the stop for $stop_grace s; killing it." >&2
+            echo "Operation worker ignored the stop for $grace s; killing it." >&2
+            pkill -KILL -P "$worker" 2>/dev/null || true
             kill -9 "$worker" 2>/dev/null
         fi
     fi
-    wait "$worker"
+    wait "$worker" 2>/dev/null || true
     worker=
+    rm -f "$active_operation"
+}
+
+active_operation_paused() {
+    [ -f "$active_operation" ] || return 1
+    "$supervisor_release/.venv/bin/python" -c '
+import json, os, re, stat, sys
+from pathlib import Path
+
+active_path, pause_dir, worker_pid = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+try:
+    active = json.loads(active_path.read_text())
+except (OSError, ValueError):
+    sys.exit(1)
+if not isinstance(active, dict) or active.get("pid") != worker_pid:
+    sys.exit(1)
+op_id = active.get("operation_id")
+if not isinstance(op_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", op_id):
+    sys.exit(1)
+pause_path = pause_dir / f"{op_id}.json"
+try:
+    st = pause_path.stat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or (st.st_mode & 0o077):
+        sys.exit(1)
+    form = json.loads(pause_path.read_text())
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(0 if isinstance(form, dict) and form.get("operation_id") == op_id else 1)
+' "$active_operation" "$pause_dir" "$worker"
 }
 
 shutdown() {
@@ -156,6 +191,16 @@ supervise_worker() {
             echo "Operation worker exited with status $status; next run in $delay s." >&2
         fi
         next_start=$((current + delay))
+        record_run
+    fi
+    if [ -n "$worker" ] && active_operation_paused; then
+        echo "Active operation pause requested; stopping operation worker." >&2
+        stop_worker "$pause_stop_grace"
+        current=$(now)
+        failures=0 timeouts=0
+        last_exit_at=$current last_exit_status=0
+        next_start=0
+        worker_reason="Stopped the running operation for a pause request; applying pause."
         record_run
     fi
     if [ -n "$worker" ] && [ $((current - worker_started)) -ge "$worker_timeout" ]; then

@@ -35,8 +35,16 @@ case "$1 $2" in
     ;;
 "-m scripts.release_operation_worker")
     echo "worker $(date +%s)" >> "$log"
+    if [ -n "${FAKE_ACTIVE_OP:-}" ]; then
+        python3 -c 'import json, os, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+p.write_text(json.dumps({"operation_id": sys.argv[2], "pid": os.getppid()}))
+' "$FAKE_ACTIVE_FILE" "$FAKE_ACTIVE_OP"
+    fi
     if [ -n "${FAKE_IGNORE_STOP:-}" ]; then trap "" TERM; fi
     sleep "${FAKE_WORKER_SECONDS:-0}"
+    if [ -n "${FAKE_ACTIVE_FILE:-}" ]; then rm -f "$FAKE_ACTIVE_FILE"; fi
     exit "${FAKE_WORKER_STATUS:-0}"
     ;;
 esac
@@ -307,3 +315,59 @@ def test_a_wake_request_starts_the_worker_before_its_interval(supervisor: Superv
     assert status == 0
     assert len(runs) == 2, supervisor.log.read_text()
     assert not wake.exists()
+
+
+def test_pausing_the_active_operation_stops_the_worker_immediately_without_backoff(
+    supervisor: Supervisor,
+) -> None:
+    """An active in-process operation is stopped on pause instead of holding the lock."""
+    state_dir = supervisor.heartbeat.parent
+    active_file = state_dir / "operation-worker-active.json"
+    pause_dir = state_dir / "operation-pauses"
+    pause_dir.mkdir(parents=True)
+    supervisor.start(
+        FAKE_WORKER_SECONDS="30",
+        FAKE_ACTIVE_OP="canonical-identity-consolidation-prod-20261218",
+        FAKE_ACTIVE_FILE=str(active_file),
+        MATCHFORGE_WORKER_TIMEOUT="600",
+        MATCHFORGE_WORKER_PAUSE_STOP_GRACE="2",
+    )
+    wait_for(active_file.exists)
+    pause_file = pause_dir / "canonical-identity-consolidation-prod-20261218.json"
+    pause_file.write_text(
+        json.dumps({"operation_id": "canonical-identity-consolidation-prod-20261218"})
+    )
+    pause_file.chmod(0o600)
+    wait_for(lambda: len(supervisor.lines("worker")) >= 2, seconds=15)
+    state = supervisor.state()
+    status, stderr = supervisor.stop()
+    assert status == 0 and "Active operation pause requested" in stderr
+    assert state["consecutive_failures"] == 0
+    assert state["worker"] != "BACKING_OFF"
+    assert not active_file.exists()
+
+
+def test_pausing_an_active_operation_that_ignores_term_force_kills_and_restarts(
+    supervisor: Supervisor,
+) -> None:
+    state_dir = supervisor.heartbeat.parent
+    active_file = state_dir / "operation-worker-active.json"
+    pause_dir = state_dir / "operation-pauses"
+    pause_dir.mkdir(parents=True)
+    supervisor.start(
+        FAKE_WORKER_SECONDS="30",
+        FAKE_ACTIVE_OP="op-stubborn",
+        FAKE_ACTIVE_FILE=str(active_file),
+        FAKE_IGNORE_STOP="1",
+        MATCHFORGE_WORKER_TIMEOUT="600",
+        MATCHFORGE_WORKER_STOP_GRACE="1",
+        MATCHFORGE_WORKER_PAUSE_STOP_GRACE="1",
+    )
+    wait_for(active_file.exists)
+    pause_file = pause_dir / "op-stubborn.json"
+    pause_file.write_text(json.dumps({"operation_id": "op-stubborn"}))
+    pause_file.chmod(0o600)
+    wait_for(lambda: len(supervisor.lines("worker")) >= 2, seconds=15)
+    status, stderr = supervisor.stop()
+    assert status == 0 and "ignored the stop for 1 s" in stderr
+    assert not active_file.exists()
