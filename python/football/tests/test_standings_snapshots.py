@@ -2013,10 +2013,11 @@ def test_standings_coverage_report_includes_incomplete_and_round_mismatch() -> N
     from football.product.soccerway_standings import standings_coverage_report
 
     conn = MagicMock()
-    # 7 sequential execute() calls in standings_coverage_report:
+    # 10 sequential execute() calls in standings_coverage_report:
     # 1: totals.fetchall(), 2: provider_rows.fetchall(), 3: mapped_by_provider_rows.fetchall(),
     # 4: fixture_row.fetchone(), 5: team_cov_row.fetchone(), 6: drilldown_rows.fetchall(),
-    # 7: incomplete_cov_rows.fetchall(), 8: round_mismatch_row.fetchone()
+    # 7: incomplete_cov_rows.fetchall(), 8: round_mismatch_row.fetchone(),
+    # 9: rejected_row.fetchone(), 10: status_rows.fetchall()
     c1 = MagicMock()
     c1.fetchall.return_value = []
     c2 = MagicMock()
@@ -2043,17 +2044,261 @@ def test_standings_coverage_report_includes_incomplete_and_round_mismatch() -> N
             ["RSC Anderlecht II", "Seraing United"],
             now,
             "soccerway",
+            ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"],
+            "",
         )
     ]
     c8 = MagicMock()
     c8.fetchone.return_value = (67,)
-    conn.execute.side_effect = [c1, c2, c3, c4, c5, c6, c7, c8]
+    c9 = MagicMock()
+    c9.fetchone.return_value = (3, 1)
+    c10 = MagicMock()
+    c10.fetchall.return_value = [("COMPLETE_CURRENT", 194), ("PARTIAL", 21), ("UNAVAILABLE", 1)]
+    conn.execute.side_effect = [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]
 
     report = standings_coverage_report(conn)
     assert report["round_group_mismatch_count"] == 67
+    assert report["rejected_snapshots_14d"] == {"incomplete": 3, "invalid": 1}
+    assert report["status_breakdown"] == {
+        "COMPLETE_CURRENT": 194,
+        "PARTIAL": 21,
+        "UNAVAILABLE": 1,
+    }
     assert len(report["incomplete_coverage_competitions"]) == 1
     assert report["incomplete_coverage_competitions"][0]["missing_teams"] == 2
     assert report["incomplete_coverage_competitions"][0]["missing_team_sample"] == [
         "RSC Anderlecht II",
         "Seraing United",
     ]
+    assert report["incomplete_coverage_competitions"][0]["missing_team_ids"] == [
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    ]
+    assert report["incomplete_coverage_competitions"][0]["status"] == "PARTIAL"
+
+
+def test_u18_u19_never_cross_matches_reserve_while_u21_u23_does() -> None:
+    from football.identity.names import normalize_team_name, team_category
+    from football.product.standings_snapshots import CompetitionTeamIndex, _strip_club_affixes
+
+    darmstadt_ii = uuid4()
+    genk_ii = uuid4()
+    derby_ii = uuid4()
+    ambig_a = uuid4()
+    ambig_b = uuid4()
+
+    teams = {
+        darmstadt_ii: "Darmstadt 98 II",
+        genk_ii: "KRC Genk II",
+        derby_ii: "Derby County II",
+        ambig_a: "Club Alpha II",
+        ambig_b: "Club Alpha B",
+    }
+    verified_by_name: dict[str, set[UUID]] = {}
+    verified_by_stripped: dict[str, set[UUID]] = {}
+    team_categories: dict[UUID, frozenset[str]] = {}
+    for tid, name in teams.items():
+        norm = normalize_team_name(name)
+        verified_by_name.setdefault(norm, set()).add(tid)
+        verified_by_stripped.setdefault(_strip_club_affixes(norm), set()).add(tid)
+        team_categories[tid] = team_category(name)
+
+    counts = {darmstadt_ii: 5, genk_ii: 5, derby_ii: 5, ambig_a: 4, ambig_b: 4}
+    all_ids = frozenset(teams.keys())
+    idx = CompetitionTeamIndex(
+        participant_ids=all_ids,
+        active_ids=all_ids,
+        active_by_name=verified_by_name,
+        all_by_name=verified_by_name,
+        active_by_stripped=verified_by_stripped,
+        all_by_stripped=verified_by_stripped,
+        verified_ids=all_ids,
+        verified_by_name=verified_by_name,
+        verified_by_stripped=verified_by_stripped,
+        verified_fixture_counts=counts,
+        team_categories=team_categories,
+        comp_is_youth=False,
+    )
+
+    assert idx.resolve(None, ("Darmstadt U21",)) == darmstadt_ii
+    assert idx.resolve(None, ("Genk U23",)) == genk_ii
+    # U18/U19 must NEVER cross-match II/B reserve team
+    assert idx.resolve(None, ("Derby County U18",)) is None
+    assert idx.resolve(None, ("Genk U19",)) is None
+    # Ambiguous two-team match with equal fixture counts returns None
+    assert idx.resolve(None, ("Club Alpha U23",)) is None
+
+
+def test_validate_snapshot_promotion_blocks_membership_substitution_and_played_regression() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.standings_snapshots import (
+        StandingRowInput,
+        ValidatedStandingTable,
+        validate_snapshot_promotion,
+        validate_standing_table,
+    )
+
+    comp_id = uuid4()
+    snap_id = uuid4()
+    prev_teams = [uuid4() for _ in range(10)]
+
+    def _make_table(team_ids: list[UUID], played: int) -> ValidatedStandingTable:
+        rows = [
+            StandingRowInput(
+                team_id=tid,
+                position=idx + 1,
+                played=played,
+                won=played // 2,
+                drawn=0,
+                lost=played - (played // 2),
+                goals_for=played,
+                goals_against=played,
+                goal_difference=0,
+                points=(played // 2) * 3,
+            )
+            for idx, tid in enumerate(team_ids)
+        ]
+        table = validate_standing_table("", "", rows, season_label="2026")
+        assert table is not None
+        return table
+
+    # Case 1: Same 10-team row count, but completely different teams -> MEMBERSHIP_REGRESSION
+    conn = MagicMock()
+    c_snap = MagicMock()
+    c_snap.fetchone.return_value = (snap_id, 10)
+    c_entries = MagicMock()
+    c_entries.fetchall.return_value = [(tid, 12) for tid in prev_teams]
+    conn.execute.side_effect = [c_snap, c_entries]
+    other_teams = [uuid4() for _ in range(10)]
+    res = validate_snapshot_promotion(conn, comp_id, "2026", _make_table(other_teams, 12))
+    assert not res.allowed
+    assert res.reason == "MEMBERSHIP_REGRESSION"
+    assert res.overlap_count == 0
+
+    # Case 2: Same 10 teams, but played dropped from 15 to 2 -> PLAYED_REGRESSION
+    conn = MagicMock()
+    c_snap2 = MagicMock()
+    c_snap2.fetchone.return_value = (snap_id, 10)
+    c_entries2 = MagicMock()
+    c_entries2.fetchall.return_value = [(tid, 15) for tid in prev_teams]
+    conn.execute.side_effect = [c_snap2, c_entries2]
+    res2 = validate_snapshot_promotion(conn, comp_id, "2026", _make_table(prev_teams, 2))
+    assert not res2.allowed
+    assert res2.reason == "PLAYED_REGRESSION"
+
+    # Case 3: New season with no prior COMPLETE snapshot -> allowed
+    conn = MagicMock()
+    c_snap3 = MagicMock()
+    c_snap3.fetchone.return_value = None
+    conn.execute.side_effect = [c_snap3]
+    res3 = validate_snapshot_promotion(conn, comp_id, "2027", _make_table(other_teams, 1))
+    assert res3.allowed
+    assert res3.reason is None
+
+
+def test_persist_standings_snapshot_supports_incomplete_and_rejects_invalid_status() -> None:
+    from unittest.mock import MagicMock
+
+    import pytest
+    from football.product.standings_snapshots import (
+        StandingRowInput,
+        persist_standings_snapshot,
+        validate_standing_table,
+    )
+
+    table = validate_standing_table(
+        "",
+        "",
+        [
+            StandingRowInput(uuid4(), 1, 1, 1, 0, 0, 2, 0, 2, 3),
+            StandingRowInput(uuid4(), 2, 1, 0, 0, 1, 0, 2, -2, 0),
+        ],
+        season_label="2026",
+    )
+    assert table is not None
+
+    with pytest.raises(ValueError, match="Unsupported validation_status"):
+        persist_standings_snapshot(
+            MagicMock(),
+            uuid4(),
+            "2026",
+            table,
+            "soccerway",
+            datetime.now(UTC),
+            validation_status="BOGUS",
+        )
+
+
+def test_plan_standings_recovery_dry_run_inventory() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.soccerway_standings import plan_standings_recovery
+
+    conn = MagicMock()
+    now = datetime.now(UTC)
+    conn.execute.return_value.fetchall.return_value = [
+        (
+            "676e6788-daf3-5555-b1a0-ca35a2d06819",
+            "Challenger Pro League",
+            "Belgium",
+            "2026",
+            "",
+            now,
+            now,
+            0,
+            2,
+            "INCOMPLETE_COVERAGE",
+        )
+    ]
+    plan = plan_standings_recovery(conn, limit=10)
+    assert plan["dry_run"] is True
+    assert plan["total_candidates"] == 1
+    assert plan["items"][0]["reason"] == "INCOMPLETE_COVERAGE"
+    assert plan["items"][0]["missing_teams"] == 2
+
+
+def test_sync_latest_and_upsert_reject_membership_regression_under_lock() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.standings_backfill import _should_promote_to_latest_standings
+    from football.product.standings_snapshots import StandingRowInput, validate_standing_table
+    from football.product.sync_storage import ProductStorageMixin
+
+    comp_id = uuid4()
+    now = datetime.now(UTC)
+    existing_teams = [uuid4() for _ in range(8)]
+    other_teams = [uuid4() for _ in range(8)]
+
+    cursor = MagicMock()
+    c_lock = MagicMock()
+    c_existing = MagicMock()
+    c_existing.fetchall.return_value = [
+        (tid, now - timedelta(hours=1), "2026") for tid in existing_teams
+    ]
+    c_new = MagicMock()
+    c_new.fetchall.return_value = [(tid,) for tid in other_teams]
+    cursor.execute.side_effect = [c_lock, c_existing, c_new]
+    assert _should_promote_to_latest_standings(cursor, comp_id, [uuid4()], now, "2026") is False
+
+    table = validate_standing_table(
+        "",
+        "",
+        [
+            StandingRowInput(tid, idx + 1, 5, 2, 1, 2, 5, 5, 0, 7)
+            for idx, tid in enumerate(other_teams)
+        ],
+        season_label="2026",
+    )
+    assert table is not None
+    storage_conn = MagicMock()
+    storage_cursor = MagicMock()
+    storage_conn.cursor.return_value.__enter__.return_value = storage_cursor
+    storage_cursor.execute.side_effect = [c_lock, c_existing]
+
+    class _Storage(ProductStorageMixin):
+        def __init__(self, conn: Any) -> None:
+            self.connection = conn
+
+    storage = _Storage(storage_conn)
+    assert storage._upsert_latest_standings(comp_id, "2026", [table], "api_football", now) == 0

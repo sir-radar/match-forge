@@ -133,11 +133,22 @@ _NON_NATION_COUNTRIES = frozenset(
 )
 
 
+_U21_U23_MARKER_RE = re.compile(
+    r"\b(?:u[\s-]?21|u[\s-]?23|under[\s-]?21|under[\s-]?23)\b", re.IGNORECASE
+)
+
+
+def _has_u21_u23_marker(name: str) -> bool:
+    return bool(_U21_U23_MARKER_RE.search(name))
+
+
 def _categories_compatible(
     candidate_cats: frozenset[frozenset[str]],
     team_cat: frozenset[str],
     *,
     comp_is_youth: bool,
+    candidate_is_u21_u23: bool = False,
+    team_is_u21_u23: bool = False,
 ) -> bool:
     """Allow U21/U23 <-> II/B reserve equivalence in senior competitions."""
     if team_cat in candidate_cats:
@@ -148,10 +159,10 @@ def _categories_compatible(
         (frozenset({"reserve"}), frozenset({"youth"})),
         (frozenset({"women", "reserve"}), frozenset({"women", "youth"})),
     )
-    for left, right in equiv_pairs:
-        if (team_cat == left and right in candidate_cats) or (
-            team_cat == right and left in candidate_cats
-        ):
+    for reserve_cat, youth_cat in equiv_pairs:
+        if team_cat == reserve_cat and youth_cat in candidate_cats and candidate_is_u21_u23:
+            return True
+        if team_cat == youth_cat and reserve_cat in candidate_cats and team_is_u21_u23:
             return True
     return False
 
@@ -173,6 +184,7 @@ class CompetitionTeamIndex:
     verified_fixture_counts: dict[UUID, int] | None = None
     team_categories: dict[UUID, frozenset[str]] | None = None
     comp_is_youth: bool = False
+    team_u21_u23: frozenset[UUID] = frozenset()
 
     @staticmethod
     def _pick_unique_or_dominant(
@@ -198,6 +210,8 @@ class CompetitionTeamIndex:
         candidate_categories: frozenset[frozenset[str]] = frozenset(),
         team_categories: dict[UUID, frozenset[str]] | None = None,
         comp_is_youth: bool = False,
+        candidate_is_u21_u23: bool = False,
+        team_u21_u23: frozenset[UUID] = frozenset(),
     ) -> UUID | None:
         for index, keys in lookups:
             matched: set[UUID] = set()
@@ -214,6 +228,8 @@ class CompetitionTeamIndex:
                         candidate_categories,
                         team_categories[uid],
                         comp_is_youth=comp_is_youth,
+                        candidate_is_u21_u23=candidate_is_u21_u23,
+                        team_is_u21_u23=uid in team_u21_u23,
                     )
                 }
             picked = CompetitionTeamIndex._pick_unique_or_dominant(matched, counts)
@@ -227,6 +243,7 @@ class CompetitionTeamIndex:
         stripped: list[str],
         exclude_ids: frozenset[UUID],
         candidate_categories: frozenset[frozenset[str]],
+        candidate_is_u21_u23: bool = False,
     ) -> UUID | None:
         if not normalized or self.verified_by_name is None:
             return None
@@ -242,10 +259,14 @@ class CompetitionTeamIndex:
             candidate_categories=candidate_categories,
             team_categories=self.team_categories,
             comp_is_youth=self.comp_is_youth,
+            candidate_is_u21_u23=candidate_is_u21_u23,
+            team_u21_u23=self.team_u21_u23,
         )
         if direct is not None:
             return direct
-        return self._match_verified_similar(normalized, stripped, exclude_ids, candidate_categories)
+        return self._match_verified_similar(
+            normalized, stripped, exclude_ids, candidate_categories, candidate_is_u21_u23
+        )
 
     def _match_verified_similar(
         self,
@@ -253,6 +274,7 @@ class CompetitionTeamIndex:
         stripped: list[str],
         exclude_ids: frozenset[UUID],
         candidate_categories: frozenset[frozenset[str]],
+        candidate_is_u21_u23: bool = False,
     ) -> UUID | None:
         if self.verified_by_name is None:
             return None
@@ -277,6 +299,8 @@ class CompetitionTeamIndex:
                             candidate_categories,
                             self.team_categories[uid],
                             comp_is_youth=self.comp_is_youth,
+                            candidate_is_u21_u23=candidate_is_u21_u23,
+                            team_is_u21_u23=uid in self.team_u21_u23,
                         )
                     ):
                         continue
@@ -289,6 +313,7 @@ class CompetitionTeamIndex:
         stripped: list[str],
         exclude_ids: frozenset[UUID],
         candidate_categories: frozenset[frozenset[str]],
+        candidate_is_u21_u23: bool = False,
     ) -> UUID | None:
         if not normalized:
             return None
@@ -304,6 +329,8 @@ class CompetitionTeamIndex:
             candidate_categories=candidate_categories,
             team_categories=self.team_categories,
             comp_is_youth=self.comp_is_youth,
+            candidate_is_u21_u23=candidate_is_u21_u23,
+            team_u21_u23=self.team_u21_u23,
         )
 
     def resolve(
@@ -317,6 +344,7 @@ class CompetitionTeamIndex:
         normalized = [norm for raw in raw_strings if (norm := normalize_team_name(raw))]
         stripped = [_strip_club_affixes(norm) for norm in normalized]
         candidate_categories = frozenset(team_category(raw) for raw in raw_strings)
+        candidate_is_u21_u23 = any(_has_u21_u23_marker(raw) for raw in raw_strings)
 
         if mapped_team_id is not None and mapped_team_id in self.verified_ids:
             mapped_recent = (
@@ -328,7 +356,11 @@ class CompetitionTeamIndex:
                 return mapped_team_id
             # Mapped team has 0 recent verified fixtures; prefer an active verified match if unique.
             verified_match = self._match_verified(
-                normalized, stripped, exclude_ids | {mapped_team_id}, candidate_categories
+                normalized,
+                stripped,
+                exclude_ids | {mapped_team_id},
+                candidate_categories,
+                candidate_is_u21_u23,
             )
             if (
                 verified_match is not None
@@ -339,7 +371,7 @@ class CompetitionTeamIndex:
             return mapped_team_id
 
         verified_match = self._match_verified(
-            normalized, stripped, exclude_ids, candidate_categories
+            normalized, stripped, exclude_ids, candidate_categories, candidate_is_u21_u23
         )
         if verified_match is not None:
             return verified_match
@@ -357,6 +389,8 @@ class CompetitionTeamIndex:
                 candidate_categories=candidate_categories,
                 team_categories=self.team_categories,
                 comp_is_youth=self.comp_is_youth,
+                candidate_is_u21_u23=candidate_is_u21_u23,
+                team_u21_u23=self.team_u21_u23,
             )
             if active_match is not None:
                 return active_match
@@ -364,7 +398,9 @@ class CompetitionTeamIndex:
         if mapped_team_id is not None:
             return mapped_team_id
 
-        return self._match_fallback(normalized, stripped, exclude_ids, candidate_categories)
+        return self._match_fallback(
+            normalized, stripped, exclude_ids, candidate_categories, candidate_is_u21_u23
+        )
 
 
 def _index_team_names(
@@ -537,12 +573,16 @@ def load_competition_team_index(
     verified_by_stripped: dict[str, set[UUID]] = {}
     verified_fixture_counts: dict[UUID, int] = {}
     team_categories: dict[UUID, frozenset[str]] = {}
+    team_u21_u23: set[UUID] = set()
 
     for cid, pt_name, alias_norm, is_active, is_verified, verified_count in rows:
         team_uuid = cast(UUID, cid)
         participant_ids.add(team_uuid)
-        if isinstance(pt_name, str) and pt_name.strip() and team_uuid not in team_categories:
-            team_categories[team_uuid] = team_category(pt_name)
+        if isinstance(pt_name, str) and pt_name.strip():
+            if team_uuid not in team_categories:
+                team_categories[team_uuid] = team_category(pt_name)
+            if _has_u21_u23_marker(pt_name):
+                team_u21_u23.add(team_uuid)
         if is_active:
             active_ids.add(team_uuid)
         if is_verified:
@@ -587,6 +627,7 @@ def load_competition_team_index(
         verified_fixture_counts=verified_fixture_counts,
         team_categories=team_categories,
         comp_is_youth=comp_is_youth,
+        team_u21_u23=frozenset(team_u21_u23),
     )
 
 
@@ -738,6 +779,148 @@ def validate_standing_table(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class SnapshotIntegrityCheck:
+    """Result of membership- and quality-aware snapshot promotion validation."""
+
+    allowed: bool
+    reason: str | None
+    previous_team_count: int
+    new_team_count: int
+    overlap_count: int
+    missing_from_previous: tuple[UUID, ...] = ()
+    missing_expected: tuple[UUID, ...] = ()
+
+
+def _load_previous_snapshot_entries(
+    connection: Connection[Any],
+    competition_id: UUID,
+    season: str,
+    stage: str,
+    group_name: str,
+) -> tuple[int, dict[UUID, int]]:
+    row = connection.execute(
+        """
+        SELECT snapshot_id, team_count
+        FROM football.product_standings_snapshots
+        WHERE competition_id = %s
+          AND season_label = %s
+          AND stage = %s
+          AND group_name = %s
+          AND source_kind = 'PROVIDER_OBSERVED'
+          AND validation_status = 'COMPLETE'
+        ORDER BY captured_at DESC, snapshot_id DESC
+        LIMIT 1
+        """,
+        (competition_id, season, stage, group_name),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return 0, {}
+    snapshot_id = cast(UUID, row[0])
+    prev_count = int(row[1]) if row[1] is not None else 0
+    entry_cursor = connection.execute(
+        """
+        SELECT team_id, played
+        FROM football.product_standings_snapshot_entries
+        WHERE snapshot_id = %s
+        """,
+        (snapshot_id,),
+    )
+    entry_rows = entry_cursor.fetchall() if hasattr(entry_cursor, "fetchall") else []
+    prev_played = {cast(UUID, r[0]): int(r[1]) for r in entry_rows}
+    if prev_played and prev_count < len(prev_played):
+        prev_count = len(prev_played)
+    return prev_count, prev_played
+
+
+def _played_regression_detected(
+    prev_played: dict[UUID, int],
+    new_played: dict[UUID, int],
+    common_ids: set[UUID],
+) -> bool:
+    if len(common_ids) < 4:
+        return False
+    drops = sorted(
+        prev_played[tid] - new_played[tid]
+        for tid in common_ids
+        if new_played[tid] < prev_played[tid]
+    )
+    if len(drops) <= len(common_ids) / 2:
+        return False
+    return drops[len(drops) // 2] >= 2
+
+
+def validate_snapshot_promotion(
+    connection: Connection[Any],
+    competition_id: UUID,
+    season_label: str,
+    table: ValidatedStandingTable,
+    *,
+    expected_team_ids: frozenset[UUID] | None = None,
+) -> SnapshotIntegrityCheck:
+    """Validate that a table does not regress row count, team membership, or played progress."""
+    season = season_label.strip()
+    new_team_ids = {row.team_id for row in table.rows}
+    new_played = {row.team_id: row.played for row in table.rows}
+    if not season:
+        return SnapshotIntegrityCheck(
+            allowed=False,
+            reason="MISSING_SEASON",
+            previous_team_count=0,
+            new_team_count=len(new_team_ids),
+            overlap_count=0,
+        )
+
+    prev_count, prev_played = _load_previous_snapshot_entries(
+        connection, competition_id, season, table.stage, table.group_name
+    )
+    prev_ids = set(prev_played.keys())
+    overlap_ids = new_team_ids & prev_ids
+    missing_from_prev = tuple(sorted(prev_ids - new_team_ids, key=str))
+    missing_exp = (
+        tuple(sorted(expected_team_ids - new_team_ids, key=str))
+        if expected_team_ids and not table.group_name
+        else ()
+    )
+
+    def _reject(reason: str) -> SnapshotIntegrityCheck:
+        return SnapshotIntegrityCheck(
+            allowed=False,
+            reason=reason,
+            previous_team_count=prev_count,
+            new_team_count=len(new_team_ids),
+            overlap_count=len(overlap_ids),
+            missing_from_previous=missing_from_prev,
+            missing_expected=missing_exp,
+        )
+
+    if prev_count >= 6:
+        if len(new_team_ids) < min(prev_count - 1, max(2, int(prev_count * 0.75))):
+            return _reject("PARTIAL_ROW_REGRESSION")
+        if prev_ids and len(overlap_ids) < max(2, int(len(prev_ids) * 0.75)):
+            return _reject("MEMBERSHIP_REGRESSION")
+        if _played_regression_detected(prev_played, new_played, overlap_ids):
+            return _reject("PLAYED_REGRESSION")
+
+    if expected_team_ids and not table.group_name and len(expected_team_ids) >= 6:
+        min_expected = max(2, int(len(expected_team_ids) * 0.5))
+        if (
+            len(new_team_ids) < min_expected
+            and len(new_team_ids & expected_team_ids) < min_expected
+        ):
+            return _reject("EXPECTED_PARTICIPANTS_MISSING")
+
+    return SnapshotIntegrityCheck(
+        allowed=True,
+        reason=None,
+        previous_team_count=prev_count,
+        new_team_count=len(new_team_ids),
+        overlap_count=len(overlap_ids),
+        missing_from_previous=missing_from_prev,
+        missing_expected=missing_exp,
+    )
+
+
 def check_partial_table_regression(
     connection: Connection[Any],
     competition_id: UUID,
@@ -783,8 +966,11 @@ def persist_standings_snapshot(
     *,
     source_snapshot_id: UUID | None = None,
     source_kind: str = "PROVIDER_OBSERVED",
+    validation_status: str = "COMPLETE",
 ) -> UUID | None:
     """Persist one validated standings table atomically and idempotently."""
+    if validation_status not in ("COMPLETE", "INCOMPLETE", "INVALID"):
+        raise ValueError(f"Unsupported validation_status: {validation_status!r}")
     season = season_label.strip()
     if not season or not table.rows:
         return None
@@ -794,7 +980,7 @@ def persist_standings_snapshot(
         else captured_at.replace(tzinfo=UTC)
     )
     with connection.transaction(), connection.cursor() as cursor:
-        if source_snapshot_id is not None:
+        if source_snapshot_id is not None and validation_status == "COMPLETE":
             existing = cursor.execute(
                 """
                 SELECT snapshot_id
@@ -846,35 +1032,36 @@ def persist_standings_snapshot(
         if exact is not None:
             return cast(UUID, exact[0])
 
-        latest = cursor.execute(
-            """
-            SELECT snapshot_id, captured_at, content_sha256
-            FROM football.product_standings_snapshots
-            WHERE competition_id = %s
-              AND season_label = %s
-              AND stage = %s
-              AND group_name = %s
-              AND source_provider_code = %s
-              AND source_kind = %s
-              AND validation_status = 'COMPLETE'
-            ORDER BY captured_at DESC
-            LIMIT 1
-            """,
-            (
-                competition_id,
-                season,
-                table.stage,
-                table.group_name,
-                source_provider_code,
-                source_kind,
-            ),
-        ).fetchone()
-        if (
-            latest is not None
-            and latest[2] == table.content_sha256
-            and abs((utc_captured - latest[1]).total_seconds()) < _DEDUP_WINDOW_SECONDS
-        ):
-            return cast(UUID, latest[0])
+        if validation_status == "COMPLETE":
+            latest = cursor.execute(
+                """
+                SELECT snapshot_id, captured_at, content_sha256
+                FROM football.product_standings_snapshots
+                WHERE competition_id = %s
+                  AND season_label = %s
+                  AND stage = %s
+                  AND group_name = %s
+                  AND source_provider_code = %s
+                  AND source_kind = %s
+                  AND validation_status = 'COMPLETE'
+                ORDER BY captured_at DESC
+                LIMIT 1
+                """,
+                (
+                    competition_id,
+                    season,
+                    table.stage,
+                    table.group_name,
+                    source_provider_code,
+                    source_kind,
+                ),
+            ).fetchone()
+            if (
+                latest is not None
+                and latest[2] == table.content_sha256
+                and abs((utc_captured - latest[1]).total_seconds()) < _DEDUP_WINDOW_SECONDS
+            ):
+                return cast(UUID, latest[0])
 
         inserted = cursor.execute(
             """
@@ -883,7 +1070,7 @@ def persist_standings_snapshot(
                 source_provider_code, source_kind, source_snapshot_id,
                 captured_at, provider_updated_at, validation_status,
                 team_count, content_sha256
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'COMPLETE', %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING snapshot_id
             """,
             (
@@ -896,6 +1083,7 @@ def persist_standings_snapshot(
                 source_snapshot_id,
                 utc_captured,
                 table.provider_updated_at,
+                validation_status,
                 len(table.rows),
                 table.content_sha256,
             ),
