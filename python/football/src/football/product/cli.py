@@ -2328,6 +2328,7 @@ def _run_soccerway_standings(args: argparse.Namespace) -> int:
                     competition=args.competition,
                 )
             else:
+                require_provider_permission(connection, "soccerway")
                 client = SoccerwayClient(SoccerwaySource())
                 summary = sync_soccerway_standings(
                     connection,
@@ -2557,7 +2558,7 @@ def _run_coverage_repair(args: argparse.Namespace) -> int:
             budget_seconds=args.budget_seconds,
             retry_only=(args.command == "retry-recoverable-mappings"),
         )
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    print(json.dumps(summary, sort_keys=True))
     return 0
 
 

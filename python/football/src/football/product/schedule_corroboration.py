@@ -45,7 +45,11 @@ from football.product.fixture_schedule import (
 )
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
 from football.product.live_resources import SAME_FEED
-from football.product.operational_identity import REISSUED_STATUSES, REVISED_KICKOFF_WINDOW
+from football.product.operational_identity import (
+    REISSUE_RULE,
+    REISSUED_STATUSES,
+    REVISED_KICKOFF_WINDOW,
+)
 from football.product.operational_support import IDENTITY_CONFLICT, SyncCounts
 from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSION
 from football.product.soccerway_discovery import ALIGNMENT_RETRY, record_discovery
@@ -612,15 +616,78 @@ def repair_retained_mappings(
     }
 
 
+INTENTIONAL_FILE_ALIAS_PROVIDERS = frozenset({"football_data_uk", "openfootball"})
+
+
+def _has_conflicting_played_observations(played: list[tuple[Any, ...]]) -> bool:
+    """Return True when two played observations disagree on score or kickoff (>2h)."""
+    scores = {(n[5], n[6]) for n in played if n[5] is not None and n[6] is not None}
+    if len(scores) > 1:
+        return True
+    kickoffs = [n[7] for n in played if n[7] is not None]
+    return len(kickoffs) > 1 and (max(kickoffs) - min(kickoffs)) > timedelta(hours=2)
+
+
+def _supersede_reissued_natives(
+    sync: OperationalProviderSync,
+    fixture: UUID,
+    keeper: tuple[Any, ...],
+    losers: list[tuple[Any, ...]],
+) -> int:
+    """Close superseded active mappings under REISSUE_RULE and record mapping decisions."""
+    if not losers:
+        return 0
+    keeper_native = str(keeper[1])
+    with sync.connection.transaction():
+        acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
+        for loser in losers:
+            mapping_id = loser[8]
+            native = str(loser[1])
+            status = loser[2]
+            snapshot_id = loser[3] or loser[9] or keeper[3] or keeper[9]
+            observed_at = loser[12] or keeper[12] or loser[10] or datetime.now(UTC)
+            sync.connection.execute(
+                """UPDATE football.match_provider_mappings
+                   SET valid_to = greatest(
+                       clock_timestamp(),
+                       coalesce(valid_from, first_seen_at) + interval '1 microsecond'
+                   )
+                   WHERE id = %s AND valid_to IS NULL""",
+                (mapping_id,),
+            )
+            if snapshot_id is not None:
+                record_fixture_mapping_decision(
+                    sync.connection,
+                    sync.provider_code,
+                    native,
+                    observed_at,
+                    snapshot_id,
+                    None,
+                    "REVIEW_REQUIRED",
+                    "provider reissued the match under a new native ID",
+                    {
+                        "rule": REISSUE_RULE,
+                        "superseded_fixture_id": str(fixture),
+                        "superseded_status": status,
+                        "reissued_as": keeper_native,
+                    },
+                )
+    return len(losers)
+
+
 def settle_native_collisions(
     sync: OperationalProviderSync, limit: int = REPAIR_LIMIT
 ) -> dict[str, int]:
     """Settle fixtures holding more than one active native of this provider.
 
-    The played native keeps the fixture and the binding owner supersedes each other
-    native last seen unplayed (a provider reissue). Two played natives, or none, are
-    left bound and counted: the evidence does not say which listing is the match.
+    Intentional file-export alias providers (football_data_uk, openfootball) are
+    exempted because multiple CSV/JSON paths legitimately reference one fixture.
+    For other providers, played-vs-reissued listings and unconflicted numeric
+    deterministic duplicates are settled under REISSUE_RULE; ambiguous pairs
+    are left bound and counted.
     """
+    if sync.provider_code in INTENTIONAL_FILE_ALIAS_PROVIDERS:
+        return {"superseded": 0, "held_ambiguous": 0, "skipped_intentional_aliases": 1}
     rows = sync.connection.execute(
         """WITH provider AS (SELECT id FROM football.providers WHERE code=%(provider)s),
            doubled AS (
@@ -628,17 +695,20 @@ def settle_native_collisions(
                JOIN provider p ON p.id=m.provider_id
                WHERE m.valid_to IS NULL AND m.mapping_method<>'manual'
                GROUP BY 1 HAVING count(*)>1 ORDER BY 1 LIMIT %(limit)s)
-           SELECT d.match_id,m.provider_match_id,o.canonical_status,o.source_snapshot_id,
-                  o.provider_competition_id
+           SELECT d.match_id, m.provider_match_id, o.canonical_status, o.source_snapshot_id,
+                  o.provider_competition_id, o.home_score, o.away_score, o.kickoff_at,
+                  m.id AS mapping_id, m.source_snapshot_id AS mapping_snapshot_id,
+                  m.first_seen_at, m.mapping_method, o.observed_at
            FROM doubled d
            JOIN football.match_provider_mappings m ON m.match_id=d.match_id AND m.valid_to IS NULL
            JOIN provider p ON p.id=m.provider_id
-           JOIN LATERAL (
-               SELECT o.canonical_status,o.source_snapshot_id,o.provider_competition_id
+           LEFT JOIN LATERAL (
+               SELECT o.canonical_status, o.source_snapshot_id, o.provider_competition_id,
+                      o.home_score, o.away_score, o.kickoff_at, o.observed_at
                FROM football.product_provider_fixture_observations o
                WHERE o.provider_code=%(provider)s AND o.provider_match_id=m.provider_match_id
-               ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) o ON true
-           ORDER BY 1,2""",
+               ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1) o ON true
+           ORDER BY 1, 2""",
         {"provider": sync.provider_code, "limit": limit},
     ).fetchall()
     sync.connection.commit()
@@ -647,26 +717,48 @@ def settle_native_collisions(
         by_fixture[row[0]].append(row)
     counts = {"superseded": 0, "held_ambiguous": 0}
     for fixture, natives in by_fixture.items():
-        played = [n for n in natives if n[2] not in REISSUED_STATUSES]
-        if len(played) != 1:
-            counts["held_ambiguous"] += 1
+        played = [n for n in natives if n[2] is not None and n[2] not in REISSUED_STATUSES]
+        reissued = [n for n in natives if n[2] in REISSUED_STATUSES]
+        if len(played) == 1 and len(played) + len(reissued) == len(natives):
+            _, keeper, _, snapshot, competition, *_ = played[0]
+            if competition is not None and snapshot is not None:
+                _, retained = _observed(sync, competition)
+                if keeper in retained:
+                    observation, _ = retained[keeper]
+                    provider = sync.connection.execute(
+                        "SELECT id FROM football.providers WHERE code=%s", (sync.provider_code,)
+                    ).fetchone()
+                    assert provider is not None
+                    with sync.connection.transaction():
+                        acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
+                        sync._settle_native_collision(
+                            observation,
+                            snapshot,
+                            provider[0],
+                            fixture,
+                            "match_provider_mappings",
+                            "sweep",
+                        )
+                    counts["superseded"] += len(reissued)
+                    continue
+            counts["superseded"] += _supersede_reissued_natives(sync, fixture, played[0], reissued)
             continue
-        _, keeper, _, snapshot, competition = played[0]
-        _, retained = _observed(sync, competition)
-        if keeper not in retained:
-            counts["held_ambiguous"] += 1
-            continue
-        observation, _ = retained[keeper]
-        provider = sync.connection.execute(
-            "SELECT id FROM football.providers WHERE code=%s", (sync.provider_code,)
-        ).fetchone()
-        assert provider is not None
-        with sync.connection.transaction():
-            acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
-            sync._settle_native_collision(
-                observation, snapshot, provider[0], fixture, "match_provider_mappings", "sweep"
+        if all(n[11] == "deterministic" and str(n[1]).isdigit() for n in natives):
+            if len(played) > 1 and _has_conflicting_played_observations(played):
+                counts["held_ambiguous"] += 1
+                continue
+            keeper_row = max(
+                natives,
+                key=lambda n: (
+                    1 if (n[2] is not None and n[2] not in REISSUED_STATUSES) else 0,
+                    n[10] or datetime.min.replace(tzinfo=UTC),
+                    int(n[1]),
+                ),
             )
-        counts["superseded"] += len(natives) - 1
+            losers = [n for n in natives if n[1] != keeper_row[1]]
+            counts["superseded"] += _supersede_reissued_natives(sync, fixture, keeper_row, losers)
+            continue
+        counts["held_ambiguous"] += 1
     return counts
 
 

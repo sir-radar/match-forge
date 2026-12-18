@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+import time
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -463,6 +464,10 @@ def _prepare_admissions(
     return decisions, decision_positions, pending_writes, pending_revocations
 
 
+def _admission_stopped(deadline: float | None, stop: Callable[[], bool] | None) -> bool:
+    return (stop is not None and stop()) or (deadline is not None and time.monotonic() >= deadline)
+
+
 def _apply_bounded_admissions(
     connection: Connection[Any],
     data_root: Path,
@@ -474,10 +479,15 @@ def _apply_bounded_admissions(
     pending_revocations: Sequence[tuple[Any, ...]],
     decisions: list[dict[str, Any]],
     decision_positions: dict[tuple[str, UUID], int],
+    *,
+    deadline: float | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> None:
     connection.commit()
     changed_retry: list[tuple[Literal["competition", "team"], UUID]] = []
     for start in range(0, len(pending_writes), batch_size):
+        if _admission_stopped(deadline, stop):
+            break
         chunk = pending_writes[start : start + batch_size]
         with connection.transaction():
             ensure_bounded_timeouts(connection)
@@ -489,6 +499,8 @@ def _apply_bounded_admissions(
         for key_pair, decision in updated.items():
             decisions[decision_positions[key_pair]] = decision
     for row in pending_revocations:
+        if _admission_stopped(deadline, stop):
+            break
         from football.product.identity_correction import revoke_team_correction
 
         with connection.transaction():
@@ -508,6 +520,8 @@ def admit_provider_mappings(
     commit_each: bool = False,
     verifier: RetainedIdentityVerifier | None = None,
     batch_size: int = ADMISSION_BATCH_SIZE,
+    deadline: float | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     if commit_each:
         require_idle_connection(connection, "bounded identity admission")
@@ -541,6 +555,8 @@ def admit_provider_mappings(
         pending_revocations,
         decisions,
         decision_positions,
+        deadline=deadline,
+        stop=stop,
     )
     return decisions
 

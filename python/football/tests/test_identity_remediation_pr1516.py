@@ -286,3 +286,46 @@ def test_remaining_unresolved_reads_nested_candidates(monkeypatch: pytest.Monkey
     )
     assert result["remaining_unresolved"] == 15
     assert result["status"] == "COMPLETED"
+
+
+def test_admit_pending_identities_respects_deadline_and_preserves_cursor_on_error(
+    monkeypatch: Any,
+) -> None:
+    calls: list[tuple[str, float | None]] = []
+
+    def fake_admit(_conn: Any, _root: Path, provider: str, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append((provider, kwargs.get("deadline")))
+        if provider == "fotmob":
+            raise RuntimeError("transient error")
+        return [{"disposition": "CROSSWALK"}]
+
+    monkeypatch.setattr(resolution_backlog_remediation, "admit_provider_mappings", fake_admit)
+    conn = _ScriptedConnection(lambda *_a: _FakeResult([("api_football",), ("fotmob",)]))
+
+    # Stops immediately when stop() returns True after first provider
+    admitted, completed, cursor = resolution_backlog_remediation._admit_pending_identities(
+        conn,  # type: ignore[arg-type]
+        Path("."),
+        (),
+        deadline=1e12,
+        stop=lambda: len(calls) >= 1,
+    )
+    assert admitted == {"api_football": 1}
+    assert completed is False
+    assert cursor is None
+
+    # Preserves last_cursor when a provider fails
+    calls.clear()
+    failures: list[dict[str, Any]] = []
+    admitted2, completed2, cursor2 = resolution_backlog_remediation._admit_pending_identities(
+        conn,  # type: ignore[arg-type]
+        Path("."),
+        (),
+        deadline=1e12,
+        stop=lambda: False,
+        failures=failures,
+    )
+    assert admitted2 == {"api_football": 1}
+    assert completed2 is False
+    assert cursor2 == "fotmob"
+    assert len(failures) == 1

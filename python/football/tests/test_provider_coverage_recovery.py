@@ -324,3 +324,176 @@ def test_release_lock_rolls_back_aborted_transaction_before_unlock() -> None:
 
     _release_lock(_Conn(), "soccerway")  # type: ignore[arg-type]
     assert events == ["rollback", "execute:SELECT", "commit"]
+
+
+def test_settle_native_collisions_exempts_intentional_file_aliases(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from football.product.schedule_corroboration import settle_native_collisions
+
+    class _Conn:
+        def __init__(self, log: list[str]) -> None:
+            self.log = log
+
+        def execute(self, sql: str, _params: Any = None) -> Any:
+            self.log.append(sql)
+            return SimpleNamespace(fetchall=list, fetchone=lambda: None)
+
+    for provider in ("football_data_uk", "openfootball"):
+        executed: list[str] = []
+        sync = SimpleNamespace(provider_code=provider, connection=_Conn(executed))
+        result = settle_native_collisions(sync)  # type: ignore[arg-type]
+        assert result == {"superseded": 0, "held_ambiguous": 0, "skipped_intentional_aliases": 1}
+        assert executed == []
+
+
+def test_settle_native_collisions_settles_reissues_and_numeric_duplicates(
+    monkeypatch: Any,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from football.product import schedule_corroboration
+
+    t0 = datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
+    snap_a = uuid4()
+    snap_b = uuid4()
+    fx_reissue = uuid4()
+    fx_dup = uuid4()
+    fx_conflict = uuid4()
+    map_rows = [
+        # Played vs unplayed reissue (e.g. 1648995 NS vs 1648998 FT)
+        (
+            fx_reissue,
+            "1648995",
+            "SCHEDULED",
+            None,
+            None,
+            None,
+            None,
+            None,
+            uuid4(),
+            snap_a,
+            t0,
+            "deterministic",
+            None,
+        ),
+        (
+            fx_reissue,
+            "1648998",
+            "FINISHED",
+            snap_b,
+            "666",
+            2,
+            0,
+            t0,
+            uuid4(),
+            snap_b,
+            t0 + timedelta(days=1),
+            "deterministic",
+            t0,
+        ),
+        # Unconflicted numeric deterministic duplicate (e.g. 1285377 vs 1315303)
+        (
+            fx_dup,
+            "1285377",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            uuid4(),
+            snap_a,
+            t0,
+            "deterministic",
+            None,
+        ),
+        (
+            fx_dup,
+            "1315303",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            uuid4(),
+            snap_a,
+            t0,
+            "deterministic",
+            None,
+        ),
+        # Conflicting played observations (different scores -> held_ambiguous)
+        (
+            fx_conflict,
+            "9001",
+            "FINISHED",
+            snap_a,
+            "1",
+            1,
+            0,
+            t0,
+            uuid4(),
+            snap_a,
+            t0,
+            "deterministic",
+            t0,
+        ),
+        (
+            fx_conflict,
+            "9002",
+            "FINISHED",
+            snap_b,
+            "1",
+            2,
+            1,
+            t0,
+            uuid4(),
+            snap_b,
+            t0,
+            "deterministic",
+            t0,
+        ),
+    ]
+
+    closed_ids: list[Any] = []
+    recorded: list[tuple[str, str, dict[str, Any]]] = []
+
+    class _Tx:
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    class _Conn:
+        def execute(self, sql: str, params: Any = None) -> Any:
+            if "WITH provider AS" in sql:
+                return SimpleNamespace(fetchall=lambda: map_rows)
+            if "UPDATE football.match_provider_mappings" in sql:
+                closed_ids.append(params[0])
+            return SimpleNamespace(fetchall=list, fetchone=lambda: None)
+
+        def commit(self) -> None:
+            return None
+
+        def transaction(self) -> _Tx:
+            return _Tx()
+
+    monkeypatch.setattr(schedule_corroboration, "acquire_locks", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        schedule_corroboration,
+        "record_fixture_mapping_decision",
+        lambda _c, prov, native, _obs, _snap, _fx, disp, _reason, ev: recorded.append(
+            (prov, native, {"disp": disp, **ev})
+        ),
+    )
+
+    sync = SimpleNamespace(provider_code="api_football", connection=_Conn())
+    res = schedule_corroboration.settle_native_collisions(sync)  # type: ignore[arg-type]
+    assert res == {"superseded": 2, "held_ambiguous": 1}
+    assert len(closed_ids) == 2
+    assert {r[1] for r in recorded} == {"1648995", "1285377"}
+    assert all(r[2]["rule"] == schedule_corroboration.REISSUE_RULE for r in recorded)

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "canonical-identity-consolidation-prod-20261218",
+      "handler": "canonical-identity-consolidation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Execute PR #1537 canonical team and competition consolidation and Opta reconciliation in operating DB now that the handler is deployed.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261218011100", "20261218011212"],
+      "depends_on": []
+    }
+  ]
+}

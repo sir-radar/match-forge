@@ -315,12 +315,8 @@ class IdentityResolver:
             ).fetchall()
             if not rows:
                 break
-            pending = {
-                survivor_id
-                for deleted_id, survivor_id in rows
-                if deleted_id not in redirects and not redirects.setdefault(deleted_id, survivor_id)
-            }
-            # Include any newly discovered survivor_ids not yet followed
+            for deleted_id, survivor_id in rows:
+                redirects[deleted_id] = survivor_id
             pending = {sid for _, sid in rows if sid not in redirects}
         return redirects
 
@@ -507,13 +503,18 @@ class IdentityResolver:
 
     def competitions(self, competition_ids: Iterable[UUID]) -> dict[UUID, UUID]:
         """The competition each ID is a copy of, through redirects in force."""
-        result = self._roots(
-            competition_ids, self._competitions, "football.product_competition_root"
-        )
-        self._apply_consolidation_redirects("COMPETITION", result)
-        for cid, root in result.items():
-            self._competitions[cid] = root
-        return result
+        wanted = set(competition_ids)
+        missing = [item for item in wanted if item not in self._competitions]
+        if missing:
+            resolved = dict(
+                self._execute(
+                    "SELECT i, football.product_competition_root(i) FROM unnest(%s::uuid[]) i",
+                    (missing,),
+                ).fetchall()
+            )
+            self._apply_consolidation_redirects("COMPETITION", resolved)
+            self._competitions.update(resolved)
+        return {item: self._competitions[item] for item in wanted}
 
     def competition(self, competition_id: UUID) -> UUID:
         return self.competitions((competition_id,))[competition_id]

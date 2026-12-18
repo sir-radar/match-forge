@@ -405,3 +405,62 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
     assert summary["external_discovery"] == {"matched": 2, "limit": 200}
     assert summary["fotmob_remediation"] == {}
     connection.commit.assert_called_once()
+
+
+def test_repair_coverage_gaps_emits_single_line_json(monkeypatch: Any, capsys: Any) -> None:
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(cli.psycopg, "connect", lambda *_a, **_kw: MagicMock())
+    monkeypatch.setattr(
+        "football.product.provider_coverage_recovery.repair_provider_coverage_gaps",
+        lambda *_a, **_kw: {"status": "SUCCEEDED", "bound": 2},
+    )
+    args = SimpleNamespace(
+        database_url="postgresql://localhost/test",
+        data_root=Path("."),
+        provider="soccerway",
+        date=None,
+        from_date=None,
+        to_date=None,
+        limit=10,
+        budget_seconds=30,
+        command="repair-coverage-gaps",
+    )
+    assert cli._run_coverage_repair(args) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0]) == {"bound": 2, "status": "SUCCEEDED"}
+
+
+def test_soccerway_standings_enforces_fetch_permission_unless_report(monkeypatch: Any) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(cli.psycopg, "connect", lambda *_a, **_kw: MagicMock())
+    monkeypatch.setattr(
+        "football.product.soccerway_standings.standings_coverage_report",
+        lambda _conn: {"covered": 1},
+    )
+    called: list[str] = []
+
+    def deny(_conn: Any, provider: str) -> None:
+        called.append(provider)
+        raise ValueError("provider soccerway is suspended")
+
+    monkeypatch.setattr(cli, "require_provider_permission", deny)
+    sync_args = SimpleNamespace(
+        database_url="postgresql://localhost/test",
+        report=False,
+        competition=None,
+        all=False,
+        limit=5,
+        force=False,
+        delay_ms=0,
+    )
+    assert cli._run_soccerway_standings(sync_args) == 1
+    assert called == ["soccerway"]
+
+    report_args = SimpleNamespace(database_url="postgresql://localhost/test", report=True)
+    assert cli._run_soccerway_standings(report_args) == 0
