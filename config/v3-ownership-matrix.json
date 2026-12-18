@@ -1202,6 +1202,16 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "provider_integrity_incident_events": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "provider_integrity_incidents": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "provider_integrity_policies": {
       "domain": "evidence",
       "kind": "evidence",

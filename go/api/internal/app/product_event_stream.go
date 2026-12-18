@@ -36,7 +36,8 @@ type eventHub struct {
 	settlementWake         chan struct{}
 	highProbSettlementWake chan struct{}
 	// backups wakes the Backup & Recovery streams; nil when nothing serves them.
-	backups       *eventHub
+	backups         *eventHub
+	providerControl func()
 	log           productEventLog
 	limit         int64
 	catchUp       time.Duration
@@ -145,6 +146,9 @@ func (hub *eventHub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 			continue
 		}
 		hub.wake()
+		if hub.providerControl != nil {
+			hub.providerControl()
+		}
 		hub.maybePrune(ctx, pool)
 	}
 }

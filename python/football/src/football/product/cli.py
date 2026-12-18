@@ -688,6 +688,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    policy_cmd = commands.add_parser(
+        "provider-integrity-policy",
+        help="Evaluate completed provider integrity assessment findings or escalate overdue incidents",
+    )
+    policy_cmd.add_argument("--assessment-id", type=UUID, help="Completed assessment to evaluate")
+    policy_cmd.add_argument("--escalate", action="store_true", help="Escalate overdue open incidents")
+    policy_cmd.add_argument("--actor", default=None)
     result_review = commands.add_parser(
         "result-review",
         help="Preview, or with --apply record, Admin review cases for disputed results",
@@ -948,6 +955,7 @@ def main(argv: list[str] | None = None) -> int:
         "historical-recovery",
         "result-review",
         "provider-integrity",
+        "provider-integrity-policy",
         "coverage-audit",
         "repair-coverage-gaps",
         "retry-recoverable-mappings",
@@ -955,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
     }:
         return {
             "provider-integrity": _run_provider_integrity,
+            "provider-integrity-policy": _run_provider_integrity_policy,
             "coverage-audit": _run_coverage_audit,
             "repair-coverage-gaps": _run_coverage_repair,
             "retry-recoverable-mappings": _run_coverage_repair,
@@ -4141,6 +4150,29 @@ def _run_provider_integrity(args: argparse.Namespace) -> int:
                     provider=args.provider,
                 )
     print(json.dumps(result, sort_keys=True, default=str))
+    return 0
+
+
+def _run_provider_integrity_policy(args: argparse.Namespace) -> int:
+    """Evaluate assessment findings for incidents/restrictions or escalate overdue incidents."""
+    from football.product.provider_integrity import policy as integrity_policy
+
+    if not args.assessment_id and not args.escalate:
+        raise SystemExit("specify --assessment-id and/or --escalate")
+    out: dict[str, Any] = {}
+    with psycopg.connect(args.database_url) as connection:
+        if args.assessment_id:
+            res = integrity_policy.evaluate_assessment(
+                connection, args.assessment_id, actor=args.actor
+            )
+            out["evaluation"] = res.as_dict()
+        if args.escalate:
+            escalated = integrity_policy.escalate_overdue_incidents(
+                connection, actor=args.actor or "policy:v1"
+            )
+            out["escalated"] = escalated
+        connection.commit()
+    print(json.dumps(out, sort_keys=True))
     return 0
 
 

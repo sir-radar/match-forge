@@ -49,6 +49,7 @@ from football.product.prediction_integrity import prediction_integrity_census
 from football.product.provider_admission import ProviderDecisionError
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
+from football.product.provider_integrity import policy as integrity_policy
 from football.product.resolution_errors import ResolutionError
 from football.rivalries.registry import refold_club_aliases
 
@@ -1820,6 +1821,7 @@ class Worker:
             operations.DECLARED_PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
             operations.PROVIDER_KICKOFF_HANDLER: self.correct_provider_kickoffs,
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
+            operations.PROVIDER_POLICY_HANDLER: self.evaluate_provider_integrity_policy,
             operations.PROVIDER_ADMISSION_HANDLER: self.admit_assessed_provider,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
             operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
@@ -4243,6 +4245,32 @@ class Worker:
             running,
             f"Policy v{policy.version} registered; OpenFootball FULL {runs['FULL']} and"
             f" VERIFICATION {runs['VERIFICATION']} completed.",
+        )
+
+    def evaluate_provider_integrity_policy(
+        self, key: str, operation: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        progress = self.load_progress(key, operation)
+        with psycopg.connect(self.database_url) as db:
+            rows = db.execute(
+                """SELECT assessment_id
+                     FROM football.provider_integrity_assessments
+                    WHERE status = 'COMPLETED'
+                      AND kind IN ('FULL', 'VERIFICATION')
+                    ORDER BY finished_at DESC NULLS LAST, started_at DESC
+                    LIMIT 25"""
+            ).fetchall()
+            evaluated = 0
+            for (assessment_id,) in rows:
+                integrity_policy.evaluate_assessment(db, assessment_id)
+                evaluated += 1
+            escalated = integrity_policy.escalate_overdue_incidents(db)
+            db.commit()
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Evaluated {evaluated} assessment(s) under policy; escalated {len(escalated)} incident(s).",
         )
 
     def admit_assessed_provider(
