@@ -1587,6 +1587,48 @@ class ProductStorageMixin(ProductIdentityMixin):
                     )
         return count
 
+    def _allows_latest_standings_replace(
+        self,
+        cursor: Any,
+        competition_id: UUID,
+        season_label: str,
+        tables: Sequence[ValidatedStandingTable],
+        observed_at: datetime,
+    ) -> bool:
+        cursor.execute(
+            "SELECT 1 FROM football.product_competitions WHERE competition_id = %s FOR UPDATE",
+            (competition_id,),
+        )
+        existing_rows = cursor.execute(
+            """
+            SELECT team_id, updated_at, season_label
+            FROM football.product_standings
+            WHERE competition_id = %s
+              AND source_provider_code <> 'matchforge_results'
+            """,
+            (competition_id,),
+        ).fetchall()
+        if not existing_rows:
+            return True
+        max_updated = max(cast(datetime, row[1]) for row in existing_rows if row[1] is not None)
+        if max_updated > observed_at:
+            return False
+        existing_ids = {cast(UUID, row[0]) for row in existing_rows}
+        existing_count = len(existing_ids)
+        if existing_count < 6:
+            return True
+        new_ids = {row.team_id for table in tables for row in table.rows}
+        min_allowed = min(existing_count - 1, max(2, int(existing_count * 0.75)))
+        if len(new_ids) < min_allowed:
+            return False
+        target_season = season_label.strip()
+        existing_seasons = {str(row[2]).strip() for row in existing_rows if row[2]}
+        if target_season and existing_seasons == {target_season}:
+            overlap = len(new_ids & existing_ids)
+            if overlap < max(2, int(existing_count * 0.75)):
+                return False
+        return True
+
     def _upsert_latest_standings(
         self,
         competition_id: UUID,
@@ -1595,11 +1637,18 @@ class ProductStorageMixin(ProductIdentityMixin):
         provider_code: str,
         observed_at: datetime,
     ) -> int:
-        self._reset_standings(competition_id)
         count = 0
         seen_teams: set[UUID] = set()
         seen_positions: set[tuple[str, str, int]] = set()
-        with self.connection.cursor() as cursor:
+        with self.connection.transaction(), self.connection.cursor() as cursor:
+            if not self._allows_latest_standings_replace(
+                cursor, competition_id, season_label, tables, observed_at
+            ):
+                return 0
+            cursor.execute(
+                "DELETE FROM football.product_standings WHERE competition_id = %s",
+                (competition_id,),
+            )
             for table in tables:
                 for row in table.rows:
                     pos_key = (table.stage, table.group_name, row.position)

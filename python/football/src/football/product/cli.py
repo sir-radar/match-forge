@@ -738,6 +738,7 @@ def build_parser() -> argparse.ArgumentParser:
     sw_standings.add_argument("--delay-ms", type=int, default=150)
     sw_standings.add_argument("--force", action="store_true")
     sw_standings.add_argument("--report", action="store_true")
+    sw_standings.add_argument("--dry-run", action="store_true")
     review = commands.add_parser("provider-mapping-review")
     review.add_argument("--provider", choices=("fotmob", "pitchapi"))
     review.add_argument("--limit", type=int, default=100)
@@ -2311,6 +2312,7 @@ def _repair_coverage_gaps(
 
 def _run_soccerway_standings(args: argparse.Namespace) -> int:
     from football.product.soccerway_standings import (
+        plan_standings_recovery,
         standings_coverage_report,
         sync_soccerway_standings,
     )
@@ -2319,6 +2321,12 @@ def _run_soccerway_standings(args: argparse.Namespace) -> int:
         with psycopg.connect(args.database_url, autocommit=True) as connection:
             if args.report:
                 summary = standings_coverage_report(connection)
+            elif getattr(args, "dry_run", False):
+                summary = plan_standings_recovery(
+                    connection,
+                    limit=None if args.all else args.limit,
+                    competition=args.competition,
+                )
             else:
                 require_provider_permission(connection, "soccerway")
                 client = SoccerwayClient(SoccerwaySource())
