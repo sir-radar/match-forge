@@ -92,6 +92,12 @@ func (view *ReleaseView) overlayOperation(root string, operation *ReleaseOperati
 	var live ReleaseOperationProgress
 	path := filepath.Join(root, operationStatusDir, operation.ID+".json")
 	if readOperationFile(path, &live) && live.Status != "" {
+		if live.Lifecycle == "" {
+			live.Lifecycle = operation.ReleaseOperationDefinition.Lifecycle
+		}
+		if live.Resources == nil {
+			live.Resources = operation.ReleaseOperationDefinition.Resources
+		}
 		operation.ReleaseOperationProgress = live
 		return
 	}

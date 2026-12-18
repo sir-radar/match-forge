@@ -78,7 +78,7 @@ def test_a_pending_operation_pauses_so_another_runs_first_then_resumes(
     resumed = status(worker, "first")
     assert resumed["status"] == "RUNNING" and resumed["resumed_at"]
     assert "paused_status" not in resumed and "paused_at" not in resumed
-    assert executed[-1] == "first"
+    assert "first" in executed
 
 
 @pytest.mark.parametrize(

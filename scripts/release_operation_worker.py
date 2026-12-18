@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import hashlib
 import json
@@ -54,6 +55,8 @@ from football.rivalries.registry import refold_club_aliases
 from scripts import release_operation_reports as reports
 from scripts import release_operation_resume as resumes
 from scripts import release_operations as operations
+from scripts.release_operation_progress import ProgressTracker, assess_stall
+from scripts.release_operation_scheduler import DEFAULT_LEASE_SECONDS, OperationScheduler
 from scripts import release_performance_validation as performance
 from scripts.backup_recovery import _SELF_AUTHORITATIVE_SQL, require_compose_database
 from scripts.release_agent import (
@@ -306,11 +309,27 @@ class Worker:
         # yield is timed from the release's view, detection delay included.
         self._waiting_since: datetime | None = None
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
+        self._save_lock = threading.Lock()
+        self.scheduler = OperationScheduler(
+            self.directory, db_connect=self._scheduler_db_connect, clock=lambda: self.now()
+        )
+
+    def _scheduler_db_connect(self) -> Any:
+        if not self.agent.config.runtime_env.is_file():
+            return None
+        return self.connect(read_only=False, statement_timeout="30s", lock_timeout="5s")
+
+    def tracker(self, operation: dict[str, Any], progress: dict[str, Any]) -> ProgressTracker:
+        return ProgressTracker(operation, progress, save_fn=self.save, clock=self.now)
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
-        directory = self.directory / "operation-status"
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(directory / f"{key}.json", progress | {"updated_at": iso(self.now())})
+        with self._save_lock:
+            directory = self.directory / "operation-status"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            payload = dict(progress)
+            payload["updated_at"] = iso(self.now())
+            payload["stall_assessment"] = assess_stall(payload, self.now())
+            write_private(directory / f"{key}.json", payload)
 
     def cycle(self) -> None:
         with resource_lock(self.directory, "operating-operation") as acquired:
@@ -361,18 +380,176 @@ class Worker:
             self.suspend_for_cutover(state)
             return
         self.resume_after_cutover(state)
-        candidates = sorted(
-            definitions, key=lambda key: previous.get(key, {}).get("updated_at", "")
-        )
-        for key in candidates:
+        self._adopt_legacy_running_claims(definitions, previous)
+
+        open_items: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+        waiting_queue: list[dict[str, Any]] = []
+        for key, operation in definitions.items():
             activation = state.get("operation_activation", {}).get(key)
             if activation is None or previous.get(key, {}).get("status") == "COMPLETED":
                 continue
             progress = operations.read_status(self.directory, key)
-            if self.run_operation(definitions[key], activation, progress, running):
-                return
-        if self.agent.config.runtime_env.is_file():
+            if progress.get("invalid_checkpoint"):
+                continue
+            ProgressTracker.ensure_initialized(operation, progress, self.now())
+            open_items.append((key, operation, activation, progress))
+            if progress.get("status") == "WAITING_FOR_RESOURCES":
+                contract = operations.effective_operation_contract(operation)
+                waiting_queue.append(
+                    {
+                        "operation_id": key,
+                        "read": contract["resources"]["read"],
+                        "write": contract["resources"]["write"],
+                        "waiting_since": (progress.get("scheduling") or {}).get("waiting_since")
+                        or progress.get("updated_at")
+                        or "",
+                    }
+                )
+        waiting_queue.sort(key=lambda item: item["waiting_since"])
+
+        # Fair ordering: operations waiting for resources longest are evaluated first.
+        def _sort_key(item: tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]) -> tuple[int, str, str]:
+            key, _op, _act, prog = item
+            ws = (prog.get("scheduling") or {}).get("waiting_since")
+            if prog.get("status") == "WAITING_FOR_RESOURCES" and ws:
+                return (0, str(ws), key)
+            return (1, str(previous.get(key, {}).get("updated_at", "")), key)
+
+        runnable: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], str]] = []
+        for key, operation, activation, progress in sorted(open_items, key=_sort_key):
+            if progress["status"] == operations.PAUSED:
+                with contextlib.suppress(Block, OSError, ValueError):
+                    self.reconcile_disposition(operation, activation, progress)
+                continue
+            if not self._preflight_ready(operation, activation, progress, running):
+                continue
+            # Fair queue: only waiters strictly ahead of this operation count against it.
+            ahead = [
+                w
+                for w in waiting_queue
+                if w["operation_id"] != key
+                and (
+                    progress.get("status") != "WAITING_FOR_RESOURCES"
+                    or w["waiting_since"]
+                    < ((progress.get("scheduling") or {}).get("waiting_since") or "")
+                )
+            ]
+            acq = self.scheduler.evaluate_and_acquire(
+                operation,
+                execution_token=(progress.get("scheduling") or {}).get("execution_token"),
+                waiting_queue=ahead,
+            )
+            if not acq.acquired:
+                self.tracker(operation, progress).record_waiting(
+                    acq.blocking_operations, acq.conflicting_resources, self.now()
+                )
+                continue
+            assert acq.execution_token is not None
+            self.tracker(operation, progress).clear_waiting(acq.held_resources)
+            sched = progress.setdefault("scheduling", {})
+            sched["execution_token"] = acq.execution_token
+            sched["lease_expires_at"] = iso(
+                self.now() + timedelta(seconds=DEFAULT_LEASE_SECONDS)
+            )
+            runnable.append((operation, activation, progress, acq.execution_token))
+
+        if len(runnable) == 1:
+            op, act, prog, tok = runnable[0]
+            self._execute_with_lease(op, act, prog, running, tok)
+        elif len(runnable) > 1:
+            max_workers = min(4, len(runnable))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [
+                    pool.submit(self._execute_with_lease, op, act, prog, running, tok)
+                    for op, act, prog, tok in runnable
+                ]
+                for fut in futures:
+                    fut.result()
+
+        if self.agent.config.runtime_env.is_file() and not runnable:
             self.audit_fixture_dates()
+
+    def _adopt_legacy_running_claims(
+        self, definitions: dict[str, Any], previous: dict[str, Any]
+    ) -> None:
+        for key, operation in definitions.items():
+            if previous.get(key, {}).get("status") == "COMPLETED":
+                continue
+            prog = operations.read_status(self.directory, key)
+            if self.live_detached_job(key) is not None and prog.get("status") == "RUNNING":
+                sched = prog.setdefault("scheduling", {})
+                if not sched.get("execution_token"):
+                    acq = self.scheduler.evaluate_and_acquire(operation)
+                    if acq.acquired and acq.execution_token:
+                        sched["execution_token"] = acq.execution_token
+                        sched["held_resources"] = acq.held_resources
+                        sched["lease_expires_at"] = iso(
+                            self.now() + timedelta(seconds=DEFAULT_LEASE_SECONDS)
+                        )
+                        self.save(key, prog)
+
+    def _preflight_ready(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        """Run non-mutating dependency/disposition/retry checks before acquiring resource locks."""
+        key = operation["id"]
+        try:
+            if operation["handler"] not in operations.HANDLERS:
+                raise Block(
+                    f"The serving release does not register {operation['handler']};"
+                    " the operation stays open until a release that does is serving."
+                )
+            if self.reconcile_disposition(operation, activation, progress):
+                return False
+            self.resume_reviewed_operation(operation, progress)
+            self.accept_retry(key, progress)
+            self.auto_recover(operation, progress, running)
+            self.resume_live_job(operation, progress)
+            if progress["status"] in operations.TERMINAL:
+                return False
+            if (
+                progress.get("next_attempt_at")
+                and parse_time(progress["next_attempt_at"]) > self.now()
+            ):
+                return False
+            self.require_dependencies(operation)
+            return True
+        except (Block, Retry, Prerequisite, psycopg.Error, OSError, ValueError) as error:
+            standing = operations.HANDLERS.get(operation["handler"])
+            self.record_failure(
+                key, progress, error, standing=bool(standing and standing.follows_release)
+            )
+            return False
+
+    def _execute_with_lease(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+        execution_token: str,
+    ) -> bool:
+        try:
+            return self.run_operation(operation, activation, progress, running)
+        finally:
+            # Detached jobs that are still running keep their resource claims until finished/stopped.
+            keep_claim = bool(
+                operations.HANDLERS.get(operation["handler"])
+                and operations.HANDLERS[operation["handler"]].command
+                and self.live_detached_job(operation["id"]) is not None
+                and progress.get("status") == "RUNNING"
+            )
+            if not keep_claim:
+                self.scheduler.release_and_wake(operation, execution_token)
+                if sched := progress.get("scheduling"):
+                    sched.pop("execution_token", None)
+                    sched.pop("held_resources", None)
+                    sched.pop("lease_expires_at", None)
+                    self.save(operation["id"], progress)
 
     def pause_requests(self, definitions: dict[str, Any]) -> set[str]:
         """Operation IDs with a valid Admin pause request; stale requests are removed."""
@@ -466,6 +643,11 @@ class Worker:
             paused["paused_reason"] = progress["reason"]
         progress.update(paused, status=operations.PAUSED, reason=reason, job_stopping=alive)
         progress.pop("resumed_at", None)
+        if token := (progress.get("scheduling") or {}).get("execution_token"):
+            self.scheduler.release_and_wake(operation, token)
+            progress["scheduling"].pop("execution_token", None)
+            progress["scheduling"].pop("held_resources", None)
+            progress["scheduling"].pop("lease_expires_at", None)
         self.save(key, progress)
 
     def stop_backup_for_pause(self, key: str, progress: dict[str, Any]) -> tuple[bool, bool]:
@@ -785,6 +967,11 @@ class Worker:
                 reason="Suspended to give priority to release cutover; resumes automatically"
                 " after deployment.",
             )
+            if token := (progress.get("scheduling") or {}).get("execution_token"):
+                self.scheduler.release_and_wake(operation, token)
+                progress["scheduling"].pop("execution_token", None)
+                progress["scheduling"].pop("held_resources", None)
+                progress["scheduling"].pop("lease_expires_at", None)
             self.save(key, progress)
 
     def resume_after_cutover(self, state: dict[str, Any]) -> None:
@@ -1286,6 +1473,15 @@ class Worker:
         self.settle_team_stages(progress)
         if not isinstance(error, Prerequisite):
             progress["failure"] = self.failure_record(error, reason, progress)
+            op = (getattr(self.agent, "state", None) or {}).get("operations", {}).get(key) or {
+                "id": key,
+                "lifecycle": progress.get("lifecycle", "TEMPORARY"),
+            }
+            ProgressTracker(op, progress, clock=self.now).record_failure(
+                self.now(),
+                reason,
+                retrying=(progress.get("status") == "RETRY_SCHEDULED"),
+            )
         self.save(key, progress)
 
     def team_stage(self, key: str, progress: dict[str, Any], name: str, reason: str) -> None:
@@ -1317,6 +1513,22 @@ class Worker:
             return
         self._noted = time.monotonic()
         progress.update(reason=reason, **counts)
+        if "progress" in progress:
+            op = (getattr(self.agent, "state", None) or {}).get("operations", {}).get(key) or {
+                "id": key,
+                "handler": operations.TEAM_IDENTITY_HANDLER,
+                "lifecycle": "PERMANENT",
+            }
+            proc = counts.get("processed", progress.get("processed", 0))
+            rem = counts.get("remaining", progress.get("remaining"))
+            total = (proc + rem) if isinstance(proc, int) and isinstance(rem, int) else None
+            ProgressTracker(op, progress, clock=self.now).update_batch(
+                "batch",
+                reason,
+                completed_units=int(proc) if isinstance(proc, int) else 0,
+                total_units=total,
+                remaining_units=int(rem) if isinstance(rem, int) else None,
+            )
         self.save(key, progress)
 
     def finish_team_stages(self, progress: dict[str, Any]) -> None:
@@ -1532,6 +1744,7 @@ class Worker:
         progress.update(status="RUNNING", reason=None, executing_sha=running["sha"])
         progress.pop("error", None)
         progress.pop("failure", None)
+        ProgressTracker.ensure_initialized(operation, progress, self.now())
         self.save(operation["id"], progress)
         handler = operations.execution_handler(operation)
         reviewed = {
@@ -1623,6 +1836,12 @@ class Worker:
         from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
+        tracker.start_stage(
+            "refresh_aliases",
+            "Refreshing curated competition and team identity aliases.",
+            total_units=4,
+        )
         data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
         if not data_root.is_absolute():
             workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
@@ -1631,6 +1850,11 @@ class Worker:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 aliases = refresh_identity_aliases(db)
                 db.commit()
+                tracker.complete_stage("refresh_aliases", detail="Refreshed curated aliases.")
+                tracker.start_stage(
+                    "repair_coverage_gaps",
+                    "Retrying recoverable provider coverage gaps (batch limit 200).",
+                )
                 coverage_repair = repair_provider_coverage_gaps(
                     db,
                     data_root,
@@ -1639,8 +1863,32 @@ class Worker:
                     budget_seconds=90,
                 )
                 db.commit()
+                tracker.update_batch(
+                    "repair_coverage_gaps",
+                    "Repaired recoverable provider coverage gaps.",
+                    completed_units=1,
+                    total_units=4,
+                    force_flush=True,
+                )
+                tracker.complete_stage("repair_coverage_gaps")
+                tracker.start_stage(
+                    "converge_providers",
+                    "Converging provider mappings across active providers.",
+                )
                 convergence = converge_all_providers(db, data_root, limit=200)
                 db.commit()
+                tracker.update_batch(
+                    "converge_providers",
+                    "Converged provider mappings.",
+                    completed_units=2,
+                    total_units=4,
+                    force_flush=True,
+                )
+                tracker.complete_stage("converge_providers")
+                tracker.start_stage(
+                    "recover_external_matches",
+                    "Re-evaluating external prediction match associations.",
+                )
                 external_recovery = external_match_recovery.recover(
                     db,
                     data_root,
@@ -1648,6 +1896,14 @@ class Worker:
                     budget=timedelta(minutes=5),
                 )
                 db.commit()
+                tracker.update_batch(
+                    "recover_external_matches",
+                    "Re-evaluated external match associations.",
+                    completed_units=3,
+                    total_units=4,
+                    force_flush=True,
+                )
+                tracker.complete_stage("recover_external_matches")
         except Exception as error:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]
             self.save(key, progress)
@@ -1685,6 +1941,12 @@ class Worker:
         )
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
+        tracker.start_stage(
+            "reconcile_external_predictions",
+            "Reconciling and settling external predictions after mapping recovery.",
+            indeterminate_reason="Pending eligible prediction count is determined during reconciliation.",
+        )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 result = reconcile_external_predictions(
@@ -1697,6 +1959,25 @@ class Worker:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]
             self.save(key, progress)
             raise Block(f"External prediction settlement failed: {progress['error']}") from error
+
+        counts = result.get("counts") or {}
+        settled_count = sum(
+            int(v) for k, v in counts.items() if k != "FAILED" and isinstance(v, (int, float))
+        )
+        failed = int(counts.get("FAILED", 0))
+        tracker.update_batch(
+            "reconcile_external_predictions",
+            f"Reconciled external predictions ({settled_count} settled, {failed} failed).",
+            completed_units=settled_count,
+            total_units=settled_count + failed if (settled_count + failed) > 0 else 1,
+            failed_delta=failed,
+            force_flush=True,
+        )
+        tracker.complete_stage("reconcile_external_predictions", verified=(failed == 0))
+        tracker.start_stage(
+            "verify_zero_failures",
+            "Verifying zero FAILED external prediction settlements.",
+        )
 
         result.pop("changed_prediction_ids", None)
         report = {
@@ -1728,8 +2009,14 @@ class Worker:
         from football.product.fixture_requalification import requalify_provisional_unlocked
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
         total_promoted = int(progress.get("promoted", 0))
         batches = int(progress.get("batches", 0))
+        tracker.start_stage(
+            "requalify_provisional_batches",
+            f"Promoting eligible provisional fixtures to VERIFIED (batch {batches + 1}).",
+            indeterminate_reason="Eligible provisional fixtures are drained in 500-row batches until exhausted.",
+        )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 while True:
@@ -1737,12 +2024,22 @@ class Worker:
                     if batches > 0 and remaining < 60:
                         progress["promoted"] = total_promoted
                         progress["batches"] = batches
-                        self.save(key, progress)
+                        tracker.update_batch(
+                            "requalify_provisional_batches",
+                            f"Promoted {total_promoted} provisional fixtures across {batches} batches; yielding for next cycle.",
+                            completed_units=total_promoted,
+                            force_flush=True,
+                        )
                         return False
                     promoted_ids = requalify_provisional_unlocked(db, limit=500, batch_size=50)
                     db.commit()
                     batches += 1
                     total_promoted += len(promoted_ids)
+                    tracker.update_batch(
+                        "requalify_provisional_batches",
+                        f"Promoted {total_promoted} provisional fixtures (batch {batches}).",
+                        completed_units=total_promoted,
+                    )
                     if not promoted_ids:
                         break
         except Exception as error:
@@ -1783,6 +2080,7 @@ class Worker:
         )
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
         workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
         data_root = workspace / ".local" / "football-data"
         remaining = min(
@@ -1791,8 +2089,16 @@ class Worker:
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 if "baseline_dry_run" not in progress:
+                    tracker.start_stage(
+                        "baseline_dry_run",
+                        "Measuring Resolution Center backlog baseline.",
+                    )
                     progress["baseline_dry_run"] = dry_run_report(db)
-                    self.save(key, progress)
+                    tracker.complete_stage("baseline_dry_run")
+                tracker.start_stage(
+                    "promote_provisional",
+                    "Draining non-exempt Resolution Center backlog stages in bounded batches.",
+                )
                 state = run_remediation(
                     db,
                     data_root,
@@ -1808,9 +2114,21 @@ class Worker:
 
         progress["remediation_state"] = state
         progress["serving_sha"] = running.get("sha")
+        done_units = (
+            int(state.get("provisional_promoted", 0))
+            + int(state.get("settled_natives_reconciled", 0))
+            + int(state.get("unbound_natives_disposed", 0))
+        )
+        tracker.update_batch(
+            "reconcile_settled_natives",
+            "Updated Resolution Center backlog remediation progress.",
+            completed_units=done_units,
+            force_flush=True,
+        )
         if not state.get("completed"):
             self.save(key, progress)
             return False
+        tracker.complete_stage("verify_backlog_drained")
 
         audit = self.directory / "operation-evidence" / key
         audit.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1837,14 +2155,25 @@ class Worker:
         )
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
         remaining = min(
             300.0, max(60.0, float(self.timeout - (time.monotonic() - self.started) - 60))
         )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 if "baseline_dry_run" not in progress:
+                    tracker.start_stage(
+                        "baseline_dry_run",
+                        "Measuring External Predictions backlog baseline.",
+                    )
                     progress["baseline_dry_run"] = dry_run_report(db)
-                    self.save(key, progress)
+                    tracker.complete_stage("baseline_dry_run")
+                baseline_total = int((progress.get("baseline_dry_run") or {}).get("unmatched_total", 0))
+                tracker.start_stage(
+                    "seed_aliases_and_merges",
+                    "Remediating External Predictions backlog (aliases, merges, duplicates, dates).",
+                    total_units=baseline_total or None,
+                )
                 state = run_remediation(
                     db,
                     dry_run=False,
@@ -1861,9 +2190,25 @@ class Worker:
 
         progress["remediation_state"] = state
         progress["serving_sha"] = running.get("sha")
+        done_units = (
+            int(state.get("aliases_seeded", 0))
+            + int(state.get("duplicate_groups_resolved", 0))
+            + int(state.get("dates_moved", 0))
+            + int(state.get("statarea_tz_corrected", 0))
+            + int(state.get("deleted", 0))
+        )
+        rem_unmatched = (state.get("after") or {}).get("unmatched_total")
+        tracker.update_batch(
+            "rematch_and_cleanup",
+            f"Remediated {done_units} external prediction backlog items.",
+            completed_units=done_units,
+            remaining_units=int(rem_unmatched) if isinstance(rem_unmatched, int) else None,
+            force_flush=True,
+        )
         if not state.get("completed"):
             self.save(key, progress)
             return False
+        tracker.complete_stage("verify_backlog_remediation")
 
         audit = self.directory / "operation-evidence" / key
         audit.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1890,6 +2235,12 @@ class Worker:
         from football.product.fixture_deletion import run_cycle
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
+        tracker.start_stage(
+            "delete_duplicate_batches",
+            "Deleting eligible DUPLICATE_RESOLVED fixture copies with backups and tombstones.",
+            indeterminate_reason="Duplicate deletion drains eligible copies in bounded 500-row rounds.",
+        )
         backup_root = self.directory / "deletion-backups" / key
         backup_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         remaining = max(60, int(self.timeout - (time.monotonic() - self.started) - 120))
@@ -1907,8 +2258,15 @@ class Worker:
             self.save(key, progress)
             raise Block(f"Governed duplicate deletion failed: {progress['error']}") from error
 
-        total_deleted = int(progress.get("deleted", 0)) + int(result.get("deleted", 0))
+        deleted_now = int(result.get("deleted", 0))
+        total_deleted = int(progress.get("deleted", 0)) + deleted_now
         progress["deleted"] = total_deleted
+        tracker.update_batch(
+            "delete_duplicate_batches",
+            f"Deleted {total_deleted} duplicate fixtures ({deleted_now} this cycle).",
+            completed_units=total_deleted,
+            force_flush=True,
+        )
         report = {
             "serving_sha": running.get("sha"),
             "cycle": result,
@@ -1946,11 +2304,31 @@ class Worker:
         from football.product.opta_power_rankings_sync import reconcile_opta_identities
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
+        tracker.start_stage(
+            "discover_duplicates",
+            "Consolidating confirmed duplicate canonical teams and competitions and reconciling Opta.",
+        )
         try:
             with self.connect(read_only=False, statement_timeout="300s", lock_timeout="10s") as db:
                 summaries = run_canonical_consolidation(db, batch_size=100, dry_run=False)
+                tracker.complete_stage("discover_duplicates")
+                tracker.start_stage(
+                    "consolidate_teams",
+                    f"Consolidated {summaries['teams'].consolidated} canonical teams.",
+                )
+                tracker.complete_stage("consolidate_teams", verified=(summaries["teams"].failed == 0))
+                tracker.start_stage(
+                    "consolidate_competitions",
+                    f"Consolidated {summaries['competitions'].consolidated} canonical competitions.",
+                )
+                tracker.complete_stage(
+                    "consolidate_competitions", verified=(summaries["competitions"].failed == 0)
+                )
+                tracker.start_stage("reconcile_opta", "Reconciling Opta power rankings identities.")
                 opta_recon = reconcile_opta_identities(db)
                 db.commit()
+                tracker.complete_stage("reconcile_opta")
         except Exception as error:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]
             self.save(key, progress)
@@ -1960,6 +2338,16 @@ class Worker:
         comps_done = (
             int(progress.get("competitions_consolidated", 0))
             + summaries["competitions"].consolidated
+        )
+        failed_units = int(summaries["teams"].failed) + int(summaries["competitions"].failed)
+        total_consolidated = teams_done + comps_done
+        tracker.update_batch(
+            "verify_consolidation",
+            f"Consolidated {teams_done} teams and {comps_done} competitions ({failed_units} failed).",
+            completed_units=total_consolidated,
+            total_units=max(1, total_consolidated + failed_units),
+            failed_delta=failed_units,
+            force_flush=True,
         )
         progress["teams_consolidated"] = teams_done
         progress["competitions_consolidated"] = comps_done
@@ -2065,7 +2453,13 @@ class Worker:
         from football.providers.sources.soccerway import SoccerwaySource
 
         key = operation["id"]
+        tracker = self.tracker(operation, progress)
         limit = operations.HANDLERS[operations.STANDINGS_RECOVERY_HANDLER].batch_limit
+        tracker.start_stage(
+            "recover_cross_provider_standings",
+            f"Recovering standings across Soccerway, API-Football, and football-data.org (batch limit {limit}).",
+            indeterminate_reason="Eligible competitions are discovered and recovered in bounded batches.",
+        )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 sw_client: SoccerwayClient | None = None
@@ -2111,6 +2505,16 @@ class Worker:
         totals["failed"] = int(totals.get("failed", 0)) + int(summary.get("failed", 0))
         progress["last_batch"] = summary
         progress["serving_sha"] = running.get("sha")
+        tracker.update_batch(
+            "recover_cross_provider_standings",
+            f"Standings recovery batch {totals['batches']}: recovered={totals['recovered']}, "
+            f"attempted={totals['attempted']}, failed={totals['failed']}.",
+            completed_units=totals["recovered"],
+            failed_delta=int(summary.get("failed", 0)),
+            skipped_delta=int(summary.get("rejected", 0)),
+            skipped_reason="rejected_snapshot" if int(summary.get("rejected", 0)) > 0 else None,
+            force_flush=True,
+        )
         if int(summary.get("attempted", 0)) == 0 or int(summary.get("recovered", 0)) == 0:
             return bool(
                 self.complete(
@@ -2131,6 +2535,11 @@ class Worker:
     ) -> bool:
         from football.product import global_reconciliation
 
+        tracker = self.tracker(operation, progress)
+        tracker.start_stage(
+            "reconcile_matchdays",
+            "Reconciling candidate matchdays with date corrections and duplicate consolidations.",
+        )
         audit = self.directory / "operation-evidence" / operation["id"]
         audit.mkdir(mode=0o700, parents=True, exist_ok=True)
         checkpoint_path = audit / "checkpoint.json"
@@ -2142,13 +2551,23 @@ class Worker:
                 batch_days=limit,
                 apply=True,
             )
+        completed_days = int(result["completed_days"])
+        remaining_days = int(result["remaining_days"])
         progress["reconciliation"] = {
             "status": result["status"],
-            "completed_days": result["completed_days"],
-            "remaining_days": result["remaining_days"],
+            "completed_days": completed_days,
+            "remaining_days": remaining_days,
             "totals": result["totals"],
             "serving_sha": running["sha"],
         }
+        tracker.update_batch(
+            "reconcile_matchdays",
+            f"Reconciled {completed_days} matchdays ({remaining_days} remaining).",
+            completed_units=completed_days,
+            total_units=completed_days + remaining_days if (completed_days + remaining_days) > 0 else 1,
+            remaining_units=remaining_days,
+            force_flush=True,
+        )
         return result["status"] == "COMPLETED"
 
     def reconcile_external_fixtures(
@@ -2877,8 +3296,28 @@ class Worker:
         sweep["summary"] = self.sweep_report(sweep, unresolved, queue)
         if finished:
             write_private(directory / "duplicate-reassessment.json", sweep)
+        tracker = self.tracker(operation, progress)
+        days_summary = sweep["summary"].get("days") or {}
+        days_done = int(days_summary.get("done", 0))
+        days_sched = int(days_summary.get("scheduled", 0))
+        days_left = int(days_summary.get("left", 0))
+        days_failed = int(days_summary.get("failed", 0))
+        tracker.update_batch(
+            "sweep_duplicate_days",
+            f"Swept {days_done} of {days_sched} candidate days ({days_left} left, {days_failed} failed).",
+            completed_units=days_done,
+            total_units=days_sched if days_sched > 0 else None,
+            remaining_units=days_left,
+            failed_delta=0,
+            force_flush=True,
+        )
         if not queue:
             due = parse_time(sweep["history_started_at"]) + DUPLICATE_RESWEEP_AFTER
+            tracker.record_cycle_complete(
+                self.now(),
+                next_scheduled_at=iso(due),
+                detail=f"{self.sweep_summary(sweep)} Next full sweep {iso(due)}.",
+            )
             progress.update(
                 status="WAITING_FOR_PREREQUISITES",
                 reason=f"{self.sweep_summary(sweep)} Next full sweep {iso(due)}.",
@@ -3918,7 +4357,36 @@ class Worker:
         else:
             progress.pop("observation_error", None)
             if run is not None:
-                progress["stages"] = self.stage_summary(run)
+                stages = self.stage_summary(run)
+                progress["stages"] = stages
+                if "progress" in progress and stages:
+                    done_stages = sum(1 for s in stages.values() if s.get("status") == "COMPLETED")
+                    running_stage = next(
+                        (name for name, s in stages.items() if s.get("status") == "RUNNING"),
+                        None,
+                    )
+                    op = (getattr(self.agent, "state", None) or {}).get("operations", {}).get(key) or {
+                        "id": key,
+                        "lifecycle": progress.get("lifecycle", "TEMPORARY"),
+                    }
+                    ProgressTracker(op, progress, clock=self.now).update_batch(
+                        "monitor_ledger_stages",
+                        f"Detached job {job['job_id']} running ({done_stages}/{len(stages)} stages done"
+                        + (f", active: {running_stage}" if running_stage else "")
+                        + ").",
+                        completed_units=done_stages,
+                        total_units=len(stages),
+                        remaining_units=max(0, len(stages) - done_stages),
+                    )
+        if token := (progress.get("scheduling") or {}).get("execution_token"):
+            op = (getattr(self.agent, "state", None) or {}).get("operations", {}).get(key) or {
+                "id": key,
+                "lifecycle": progress.get("lifecycle", "TEMPORARY"),
+            }
+            if self.scheduler.verify_lease(op, token):
+                progress["scheduling"]["lease_expires_at"] = iso(
+                    self.now() + timedelta(seconds=DEFAULT_LEASE_SECONDS)
+                )
         progress.pop("retry_attempts", None)
         progress.pop("retry_token", None)
         self.save(key, progress)
@@ -4140,6 +4608,11 @@ class Worker:
             reason=None,
             next_attempt_at=None,
         )
+        op = (getattr(self.agent, "state", None) or {}).get("operations", {}).get(key) or {
+            "id": key,
+            "lifecycle": progress.get("lifecycle", "TEMPORARY"),
+        }
+        ProgressTracker(op, progress, clock=self.now).mark_verified_complete(self.now(), result)
         self.save(key, progress)
         return True
 
@@ -4463,6 +4936,16 @@ class Worker:
         with self.connect() as db:
             _, remaining = contextual_backfill_plan(db, parse_time(activation["cutoff"]), limit=1)
         self.record_batch(key, progress, batch, counts, remaining, time.monotonic() - started)
+        if "progress" in progress:
+            proc = int(progress.get("processed", 0))
+            rem = int(remaining) if isinstance(remaining, int) else 0
+            self.tracker(operation, progress).update_batch(
+                "backfill_contextual_cohort",
+                f"Processed {proc} predictions ({rem} remaining in cohort).",
+                completed_units=proc,
+                total_units=proc + rem if (proc + rem) > 0 else 1,
+                remaining_units=rem,
+            )
         if counts["DEFERRED"]:
             self.schedule_retry(progress, "One or more prediction locks were busy.")
         elif remaining:

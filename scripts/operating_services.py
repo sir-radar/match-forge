@@ -240,10 +240,33 @@ def operation_summary(state: dict[str, Any], directory: Path) -> list[str]:
             status = {"status": "PENDING", "reason": "No worker has checked it yet."}
         except (OSError, ValueError):
             status = {"status": "BLOCKED", "reason": "Checkpoint unreadable."}
+        op_def = (state.get("operations") or {}).get(key) or {}
+        lifecycle = status.get("lifecycle") or op_def.get("lifecycle")
+        lifecycle_tag = f"[{lifecycle}] " if lifecycle in {"PERMANENT", "TEMPORARY"} else ""
         reason = status.get("reason") or ""
         lines.append(
-            f"  operation {key}: {status.get('status')}" + (f" — {reason}" if reason else "")
+            f"  operation {key}: {lifecycle_tag}{status.get('status')}"
+            + (f" — {reason}" if reason else "")
         )
+        if isinstance(prog := status.get("progress"), dict):
+            pct = prog.get("progress_percent")
+            pct_str = f"{pct}%" if isinstance(pct, (int, float)) else "indeterminate"
+            done = prog.get("completed_units", 0)
+            total = prog.get("total_units")
+            rem = prog.get("remaining_units")
+            counts = f"{done}/{total}" if isinstance(total, int) else f"{done} done"
+            if isinstance(rem, int):
+                counts += f", {rem} remaining"
+            stage = prog.get("current_stage") or "execute"
+            activity = prog.get("current_activity") or ""
+            lines.append(f"    progress: {pct_str} ({counts}) · stage={stage}" + (f" · {activity}" if activity else ""))
+        if isinstance(sched := status.get("scheduling"), dict) and sched.get("blocking_operations"):
+            lines.append(
+                f"    waiting on: {', '.join(sched['blocking_operations'])} "
+                f"({', '.join(sched.get('conflicting_resources') or ())})"
+            )
+        if isinstance(stall := status.get("stall_assessment"), dict) and stall.get("state") not in {None, "HEALTHY"}:
+            lines.append(f"    attention [{stall['state']}]: {stall.get('reason')}")
         if (yields := status.get("cutover_yields")) and yields.get("breaches"):
             lines.append(
                 f"    gave way to releases late {yields['breaches']} time(s);"

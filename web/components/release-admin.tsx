@@ -136,13 +136,49 @@ const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
 const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
 const REQUEST_LABELS = { PAUSE_REQUESTED: "pausing", RESUME_REQUESTED: "resuming" } as const;
 
+export function LifecycleBadge({ lifecycle }: { lifecycle?: "PERMANENT" | "TEMPORARY" }) {
+  if (!lifecycle) return null;
+  const isPermanent = lifecycle === "PERMANENT";
+  return <span
+    data-lifecycle={lifecycle}
+    className={isPermanent
+      ? "inline-block rounded border border-red-600/50 bg-red-600/15 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:text-red-300"
+      : "inline-block rounded border border-emerald-600/50 bg-emerald-600/15 px-1.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"}
+  >
+    {lifecycle}
+  </span>;
+}
+
+function OperationProgressBar({ operation }: { operation: ReleaseOperation }) {
+  const prog = operation.progress;
+  if (!prog) return null;
+  const pct = prog.progress_percent;
+  if (typeof pct === "number") {
+    return <div className="my-1 flex items-center gap-2">
+      <div className="h-2 flex-1 overflow-hidden rounded bg-mf-high" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${operation.id} progress`}>
+        <div className="h-full bg-mf-accent" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
+      </div>
+      <span className="text-xs font-medium tabular-nums">{pct}%</span>
+    </div>;
+  }
+  return prog.indeterminate_reason ? <p className="text-xs text-mf-muted">Progress: indeterminate — {prog.indeterminate_reason}</p> : null;
+}
+
 // What an owner reads first, without opening the details: progress, the last problem and what happens next.
 function OperationOverview({ operation }: { operation: ReleaseOperation }) {
   const progress = operationProgress(operation, date);
   const next = operationNextStep(operation, date);
   const failure = operation.failure;
+  const univ = operation.progress;
+  const stall = operation.stall_assessment;
   return <div className="mt-1 space-y-1 text-sm">
+    {univ?.current_activity && <p>{univ.current_activity}</p>}
+    <OperationProgressBar operation={operation} />
     {progress && <p>{progress}</p>}
+    {univ?.next_stage && <p className="text-xs text-mf-muted">Next stage: <code>{univ.next_stage}</code></p>}
+    {stall && stall.state !== "HEALTHY" && stall.reason && <p className="text-xs font-medium text-mf-error">
+      Attention ({stall.state}): {stall.reason}
+    </p>}
     {failure && <div className="border-l-2 border-mf-error pl-2">
       <p><strong>{ATTENTION_OPERATIONS.has(operation.status) ? "Problem" : "Last problem"}</strong> · {date(failure.at)}{failure.stage && ` · stage ${failure.stage}`}</p>
       <p>{failure.summary}</p>
@@ -157,12 +193,29 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
   const { backup_evidence: backup, retry_token: token } = operation;
   const reasonLabel = SETTLED_OPERATIONS.has(operation.status) ? "Decision"
     : ATTENTION_OPERATIONS.has(operation.status) || operation.status.startsWith("WAITING") ? "Blocker" : "Detail";
+  const stageDetails = operation.progress?.stage_details;
+  const recentEvents = operation.progress?.recent_events;
+  const resources = operation.resources;
+  const sched = operation.scheduling;
   return <div>
     <details>
-    <summary className="cursor-pointer font-semibold">{operation.purpose} · {operationLabel(operation.status)}
-      {operation.pause_request && ` (${REQUEST_LABELS[operation.pause_request]})`}</summary>
+    <summary className="cursor-pointer font-semibold">
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <LifecycleBadge lifecycle={operation.lifecycle} />
+        <span>{operation.purpose} · {operationLabel(operation.status)}{operation.pause_request && ` (${REQUEST_LABELS[operation.pause_request]})`}</span>
+      </span>
+    </summary>
     <dl className="mt-2 break-words">
       <dt>Operation</dt><dd><code>{operation.id}</code> ({operation.handler})</dd>
+      {operation.lifecycle && <><dt>Lifecycle</dt><dd><LifecycleBadge lifecycle={operation.lifecycle} /></dd></>}
+      {operation.completion_condition && <><dt>Completion condition</dt><dd>{operation.completion_condition}</dd></>}
+      {resources && <><dt>Resource claims</dt><dd>
+        read: {resources.read.length ? resources.read.join(", ") : "none"} · write: {resources.write.length ? resources.write.join(", ") : "none"}
+      </dd></>}
+      {sched?.blocking_operations && sched.blocking_operations.length > 0 && <>
+        <dt>Blocked by</dt><dd>{sched.blocking_operations.join(", ")} ({(sched.conflicting_resources ?? []).join(", ")})</dd>
+      </>}
+      {sched?.waiting_since && <><dt>Waiting since</dt><dd>{date(sched.waiting_since)}</dd></>}
       <dt>Origin</dt><dd>PR #{operation.source_pr} · <code>{shortSha(operation.merge_sha)}</code></dd>
       <dt>Target</dt><dd>{operation.environment} · {operation.database}</dd>
       <dt>Started</dt><dd>{date(operation.started_at)}</dd>
@@ -187,6 +240,10 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
       {!operation.verification && operation.verification_requirement && <><dt>Required verification</dt><dd>{operation.verification_requirement}</dd></>}
       {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
       <CommandEvidence operation={operation} />
+      {stageDetails && Object.keys(stageDetails).length > 0 && <><dt>Stage breakdown</dt><dd><ol>{Object.entries(stageDetails).map(([name, st]) =>
+        <li key={name}><code>{name}</code> · {STAGE_LABELS[st.status] ?? st.status} · {count(st.completed_units)} done{st.total_units !== undefined && st.total_units !== null ? ` / ${count(st.total_units)}` : ""}{st.failed_units > 0 ? ` · ${count(st.failed_units)} failed` : ""}{st.skipped_units > 0 ? ` · ${count(st.skipped_units)} skipped` : ""}{st.verified ? " · verified" : ""}{st.error ? ` · ${st.error}` : ""}</li>)}</ol></dd></>}
+      {recentEvents && recentEvents.length > 0 && <><dt>Recent events</dt><dd><ul>{recentEvents.slice(-5).map((ev, i) =>
+        <li key={`${ev.at}-${i}`}>{date(ev.at)} · {ev.kind}: {ev.message}</li>)}</ul></dd></>}
       {operation.duplicate_sweep?.summary && <DuplicateSweep summary={operation.duplicate_sweep.summary} />}
     </dl>
     </details>

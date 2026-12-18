@@ -1309,6 +1309,11 @@
       "kind": "operational",
       "writer": "matchforge_worker"
     },
+    "release_operation_resource_claims": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
     "resolution_case_dispositions": {
       "domain": "identity",
       "kind": "identity_decision",
