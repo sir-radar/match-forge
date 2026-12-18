@@ -32,6 +32,38 @@ from football.providers.soccervital import (
 NOW = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
 
 
+def test_classify_event_penalty_formats_and_false_positives() -> None:
+    events_html = """
+    <table>
+      <tr><td>12´</td><td><img src="g.gif" /> Mattia Zaccagni (Penalty)</td><td></td></tr>
+      <tr><td>22´</td><td><img src="g.gif" /> Alex Smith (pen)</td><td></td></tr>
+      <tr><td>31´</td><td><img src="g.gif" /> Sam Lee (pen.)</td><td></td></tr>
+      <tr><td>44´</td><td><img src="g.gif" /> Dan Cole (p)</td><td></td></tr>
+      <tr><td>50´</td><td><img src="g.gif" /> J. Spencer</td><td></td></tr>
+      <tr><td>55´</td><td><img src="g.gif" /> T. Pennington</td><td></td></tr>
+      <tr><td>60´</td><td><img src="g.gif" /> C. Peña</td><td></td></tr>
+      <tr><td>67´</td><td><img src="pm.gif" /> R. Kane (Penalty)</td><td></td></tr>
+      <tr><td>72´</td><td><img src="og.gif" /> B. Jones (og)</td><td></td></tr>
+      <tr><td>80´</td><td><img src="yc.gif" /> P. Silva (Penalty)</td><td></td></tr>
+    </table>
+    """
+    events = parse_match_events_html(events_html)
+    assert [
+        (e.minute, e.event_type, e.own_goal, e.penalty, e.missed_penalty, e.player) for e in events
+    ] == [
+        (12, "GOAL", False, True, False, "Mattia Zaccagni (Penalty)"),
+        (22, "GOAL", False, True, False, "Alex Smith (pen)"),
+        (31, "GOAL", False, True, False, "Sam Lee (pen.)"),
+        (44, "GOAL", False, True, False, "Dan Cole (p)"),
+        (50, "GOAL", False, False, False, "J. Spencer"),
+        (55, "GOAL", False, False, False, "T. Pennington"),
+        (60, "GOAL", False, False, False, "C. Peña"),
+        (67, "MISSED_PENALTY", False, True, True, "R. Kane (Penalty)"),
+        (72, "GOAL", True, False, False, "B. Jones (og)"),
+        (80, "YELLOW_CARD", False, False, False, "P. Silva (Penalty)"),
+    ]
+
+
 def test_soccervital_capabilities_keep_unavailable_categories_unsupported() -> None:
     assert "FINAL_RESULTS" in SOCCERVITAL_CAPABILITIES["SUPPORTED"]
     assert "TIMED_EVENTS" in SOCCERVITAL_CAPABILITIES["SUPPORTED"]

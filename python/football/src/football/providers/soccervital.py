@@ -27,6 +27,7 @@ class _RequestBudgetProtocol(Protocol):
     def before_request(self) -> None: ...
     def record_http_error(self, error: HTTPError) -> None: ...
 
+
 SOCCERVITAL_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "SUPPORTED": (
         "LIVE_SCORES",
@@ -73,6 +74,7 @@ _DETAIL_ID_RE = re.compile(r"-m([A-Za-z0-9_-]+)$")
 _PREDICTION_ID_RE = re.compile(r"-([A-Za-z0-9_]+)\.html$")
 _STATIC_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SUB_RE = re.compile(r"^(.+?)\s+for\s+(.+?)$", re.IGNORECASE)
+_PENALTY_TEXT_RE = re.compile(r"\((?:pen(?:alty)?\.?|p)\)", re.IGNORECASE)
 _LOADSCORE_RE = re.compile(r"loadscorenew\.php\?([^\"'\s<>]+)", re.IGNORECASE)
 _LOADSCORE_TEAM_RE = re.compile(
     r"loadscorenew\.php\?[^\"'<>\n]*?\bteam=([A-Za-z0-9_-]+)", re.IGNORECASE
@@ -984,15 +986,15 @@ def _classify_event(src: str, alt: str, actor_text: str) -> tuple[str | None, bo
         return "MISSED_PENALTY", False, True, True
     if "og.gif" in token or "own goal" in f"{token} {text_lower}" or "(og)" in text_lower:
         return "GOAL", True, False, False
+    is_goal_icon = "g.gif" in token or "goal" in token
     if (
         "pg.gif" in token
         or "pen.gif" in token
         or "penalty" in token
-        or "(p)" in text_lower
-        or "(pen)" in text_lower
+        or (is_goal_icon and _PENALTY_TEXT_RE.search(actor_text) is not None)
     ):
         return "GOAL", False, True, False
-    if "g.gif" in token or "goal" in token:
+    if is_goal_icon:
         return "GOAL", False, False, False
     if "yrc.gif" in token or "yellow-red" in token or "second yellow" in token:
         return "RED_CARD", False, False, False

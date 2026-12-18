@@ -49,6 +49,46 @@ from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 
 
+def relink_provider_resource_observations(
+    connection: Any,
+    provider_code: str,
+    provider_match_id: str,
+    fixture_id: UUID,
+    mapping_at: datetime,
+    *,
+    only_unlinked: bool = False,
+) -> int:
+    """Link existing resource observations for a mapped provider match to its canonical fixture.
+
+    When ``only_unlinked`` is True, existing non-NULL canonical associations are preserved.
+    """
+    where_clause = (
+        "provider_code = %s AND provider_match_id = %s AND canonical_fixture_id IS NULL"
+        if only_unlinked
+        else "provider_code = %s AND provider_match_id = %s"
+        " AND canonical_fixture_id IS DISTINCT FROM %s"
+    )
+    params: tuple[Any, ...] = (
+        (fixture_id, mapping_at, provider_code, provider_match_id)
+        if only_unlinked
+        else (fixture_id, mapping_at, provider_code, provider_match_id, fixture_id)
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""UPDATE football.product_provider_resource_observations
+                   SET canonical_fixture_id = %s,
+                       known_at = CASE WHEN point_in_time_eligibility = 'UNKNOWN'
+                           THEN GREATEST(COALESCE(known_at, observed_at), %s)
+                           ELSE known_at END,
+                       point_in_time_eligibility = CASE
+                           WHEN point_in_time_eligibility = 'UNKNOWN' THEN 'ELIGIBLE'
+                           ELSE point_in_time_eligibility END
+                 WHERE {where_clause}""",
+            params,
+        )
+        return int(cursor.rowcount)
+
+
 class OperationalStoreMixin(OperationalProviderSyncBase):
     """Persist provider responses, observations, mapping decisions and live updates."""
 
@@ -718,6 +758,10 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     point_in_time_eligibility, development_only, payload, last_fetched_at
                 ) VALUES (%s, %s, %s, %s, %s, 'AVAILABLE', %s, %s, %s, %s, %s, true, %s, %s)
                 ON CONFLICT (semantic_sha256) DO UPDATE SET
+                    canonical_fixture_id = COALESCE(
+                        football.product_provider_resource_observations.canonical_fixture_id,
+                        EXCLUDED.canonical_fixture_id
+                    ),
                     last_fetched_at = GREATEST(
                         football.product_provider_resource_observations.last_fetched_at,
                         EXCLUDED.last_fetched_at

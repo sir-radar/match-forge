@@ -1844,6 +1844,7 @@ class Worker:
             ),
             operations.STANDINGS_RECOVERY_HANDLER: self.recover_standings_batch,
             operations.CANONICAL_CONSOLIDATION_HANDLER: (self.canonical_identity_consolidation),
+            operations.REPAIR_SOCCERVITAL_EVENTS_HANDLER: self.repair_soccervital_events,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1855,6 +1856,101 @@ class Worker:
         if handler == operations.EXTERNAL_FIXTURE_HANDLER:
             return self.reconcile_external_fixtures(operation, activation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
+
+    def repair_soccervital_events(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: Any,
+    ) -> dict[str, Any]:
+        """Temporary bounded-step repair for SoccerVital event associations and penalty flags."""
+        from football.product.soccervital_event_repair import (
+            apply_association_repair_batch,
+            apply_penalty_repair_batch,
+            preview_association_repair,
+            preview_penalty_repair,
+        )
+
+        key = operation["id"]
+        tracker = self.tracker(operation, progress)
+        limit = operations.HANDLERS[operations.REPAIR_SOCCERVITAL_EVENTS_HANDLER].batch_limit
+        try:
+            with self.connect(read_only=False, statement_timeout="60s", lock_timeout="5s") as db:
+                if "initial_inventory" not in progress:
+                    tracker.start_stage(
+                        "dry_run_inventory",
+                        "Computing dry-run inventory for SoccerVital event associations and penalties.",
+                    )
+                    assoc_preview = preview_association_repair(db)
+                    pen_preview = preview_penalty_repair(db)
+                    progress["initial_inventory"] = {
+                        "associations": assoc_preview,
+                        "penalties": pen_preview,
+                    }
+                    progress["lifecycle"] = "TEMPORARY"
+                    progress["total_associations"] = assoc_preview[
+                        "eligible_unique_auto_accepted_matches"
+                    ]
+                    progress["completed_associations"] = 0
+                    progress["total_penalties"] = pen_preview["affected_rows"]
+                    progress["completed_penalties"] = 0
+                    self.save(key, progress)
+
+                assoc_done = False
+                pen_done = False
+                tracker.start_stage(
+                    "repair_associations",
+                    f"Relinking eligible AUTO_ACCEPTED SoccerVital event matches (batch limit {limit}).",
+                    total=progress.get("total_associations"),
+                    completed=progress.get("completed_associations", 0),
+                )
+                assoc_result = apply_association_repair_batch(db, batch_size=limit)
+                progress["completed_associations"] = progress.get("completed_associations", 0) + (
+                    assoc_result["processed_matches"]
+                )
+                progress["last_association_batch"] = assoc_result
+                assoc_done = assoc_result["remaining_matches"] == 0
+                self.save(key, progress)
+
+                if assoc_done:
+                    tracker.start_stage(
+                        "repair_penalties",
+                        f"Fixing historical SoccerVital scored-penalty flags (batch limit {limit}).",
+                        total=progress.get("total_penalties"),
+                        completed=progress.get("completed_penalties", 0),
+                    )
+                    pen_result = apply_penalty_repair_batch(db, batch_size=limit)
+                    progress["completed_penalties"] = progress.get("completed_penalties", 0) + (
+                        pen_result["processed_rows"]
+                    )
+                    progress["last_penalty_batch"] = pen_result
+                    pen_done = pen_result["remaining_rows"] == 0
+                    self.save(key, progress)
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(f"SoccerVital event repair failed: {progress['error']}") from error
+
+        if not (assoc_done and pen_done):
+            return {
+                "status": "RETRY",
+                "reason": "SoccerVital event repair batch completed; more candidates remain.",
+                "lifecycle": "TEMPORARY",
+                "associations_remaining": assoc_result["remaining_matches"],
+                "penalties_remaining": (
+                    progress.get("last_penalty_batch", {}).get("remaining_rows")
+                    if assoc_done
+                    else progress.get("total_penalties")
+                ),
+            }
+        tracker.complete_stage("verify_complete", "All eligible SoccerVital event repairs complete.")
+        return {
+            "status": "COMPLETED",
+            "lifecycle": "TEMPORARY",
+            "initial_inventory": progress.get("initial_inventory"),
+            "completed_associations": progress.get("completed_associations", 0),
+            "completed_penalties": progress.get("completed_penalties", 0),
+        }
 
     def verify_api_football_deployment(
         self,
