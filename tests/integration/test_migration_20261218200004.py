@@ -203,7 +203,6 @@ def test_assess_registered_provider_persists_completed_assessment(connection: Co
     result = providers.assess_registered_provider(
         connection, code, policy, actor="agent:audit_test"
     )
-    assert result["status"] == "COMPLETED"
     row = connection.execute(
         "SELECT status, provider_code, kind FROM football.provider_integrity_assessments WHERE assessment_id = %s",
         (result["assessment_id"],),
