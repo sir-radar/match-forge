@@ -161,13 +161,16 @@ func (store *PostgresProductStore) FixtureDayRevision(ctx context.Context, scope
 		return "", err
 	}
 	policyVersion := 1
+	auditEventID := ""
 	err = store.pool.QueryRow(ctx, `
-		SELECT COALESCE((SELECT version FROM football.market_threshold_global_settings WHERE singleton = true), 1)
-	`).Scan(&policyVersion)
+		SELECT
+			COALESCE((SELECT version FROM football.market_threshold_global_settings WHERE singleton = true), 1),
+			COALESCE((SELECT event_id::text FROM football.market_threshold_audit_events ORDER BY created_at DESC, event_id DESC LIMIT 1), '')
+	`).Scan(&policyVersion, &auditEventID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	return checkpoint + "|" + relation + "|" + strconv.Itoa(policyVersion), nil
+	return checkpoint + "|" + relation + "|" + strconv.Itoa(policyVersion) + "|" + auditEventID, nil
 }
 
 // FixtureSnapshot reads fixtures and the committed event checkpoint for scopes
@@ -180,9 +183,6 @@ func (store *PostgresProductStore) FixtureSnapshot(ctx context.Context, filters 
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	// Avoid ~240ms LLVM JIT compilation overhead on high-volume fixture-day queries.
-	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
-		return nil, "", err
-	}
 	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
 		return nil, "", err
 	}

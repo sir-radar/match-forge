@@ -286,4 +286,52 @@ describe("useFixtureDay", () => {
     expect(result.current.loadedDate).toBe("2026-11-10");
     expect(result.current.data).toEqual([]);
   });
+
+  it("retries immediately on online event after snapshot failure", async () => {
+    fixtureDay
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(day([fixture("recovered", 1)]));
+
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await flush(1);
+    await flush(250);
+    await flush(500);
+    await flush(1);
+
+    expect(result.current.error).toBe("offline");
+    expect(fixtureDay).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(fixtureDay).toHaveBeenCalledTimes(4);
+    expect(result.current.error).toBeNull();
+    expect(result.current.loadedDate).toBe("2026-11-15");
+    expect(result.current.data![0].fixtures[0].id).toBe("recovered");
+  });
+
+  it("does not interrupt in-progress foreground retry backoff with background refresh", async () => {
+    fixtureDay
+      .mockRejectedValueOnce(Object.assign(new Error("upstream 503"), { status: 503 }))
+      .mockResolvedValueOnce(day([fixture("f-ok", 1)]));
+
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await flush(1);
+    expect(fixtureDay).toHaveBeenCalledTimes(1);
+
+    // Trigger background refresh while retry timer (250ms) is pending.
+    await act(async () => { result.current.refresh(); });
+    expect(fixtureDay).toHaveBeenCalledTimes(1);
+
+    await flush(250);
+    await settle();
+    expect(fixtureDay).toHaveBeenCalledTimes(2);
+    expect(result.current.loadedDate).toBe("2026-11-15");
+    expect(result.current.data![0].fixtures[0].id).toBe("f-ok");
+  });
 });

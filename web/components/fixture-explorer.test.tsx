@@ -1036,4 +1036,34 @@ describe("FixtureExplorer", () => {
     expect(indicators[1]).toHaveTextContent("5");
     expect(indicators[1]).toHaveAttribute("aria-label", "5th in league standings");
   });
+
+  it("syncs ?date= in URL on date navigation and labels retained previous date clearly on failure", async () => {
+    const original = globalThis.fetch;
+    let failTarget = false;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1/fixtures?")) {
+        if (failTarget && url.includes("date=2026-09-28")) {
+          return Promise.resolve(new Response(JSON.stringify({ error: "database unavailable" }), { status: 503 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          groups: [{
+            competition: { id: "comp-1", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: false, h2h: false, forecast: false, xg: false, team_stats: false }, availability_status: "NO_FORECAST", sources: {} },
+            fixtures: [{ id: "f-29", kickoff_at: "2026-09-29T14:00:00Z", status: "SCHEDULED", lifecycle_state: "UPCOMING", result_score_basis: "UNKNOWN", home: { id: "h1", name: "Arsenal", crest_url: null }, away: { id: "a1", name: "Chelsea", crest_url: null }, home_score: null, away_score: null, venue: null, round: null, forecast_availability: "NOT_ENOUGH_HISTORY", forecast: null }],
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return original(input, options);
+    }));
+
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("1 matching fixture of 1");
+
+    failTarget = true;
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(window.location.search).toContain("date=2026-09-28");
+
+    await screen.findByText(/Could not load fixtures for 2026-09-28:.*Showing previously loaded fixtures for 2026-09-29/);
+    expect(screen.getByText(/1 matching fixture of 1 \(showing 2026-09-29\)/)).toBeInTheDocument();
+  });
 });

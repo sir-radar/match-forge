@@ -152,6 +152,9 @@ func (cache *readCache) remember(policy cachePolicy, key string, entry cacheEntr
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	if existing, found := cache.local[key]; found && existing.ComputedAt.After(entry.ComputedAt) {
+		return
+	}
 	if _, found := cache.local[key]; !found && len(cache.local) >= maxLocalEntries {
 		oldest := ""
 		for candidate, held := range cache.local {
@@ -194,7 +197,11 @@ func (cache *readCache) load(ctx context.Context, key string) (cacheEntry, bool)
 func (cache *readCache) start(policy cachePolicy, key, revision string,
 	compute func(context.Context) (json.RawMessage, error),
 ) <-chan singleflight.Result {
-	return cache.flight.DoChan(key, func() (any, error) {
+	flightKey := key
+	if policy.StrictRevision {
+		flightKey = key + "\x00" + revision
+	}
+	return cache.flight.DoChan(flightKey, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), policy.Timeout)
 		defer cancel()
 		started := time.Now()
@@ -228,6 +235,14 @@ func (cache *readCache) wait(ctx context.Context, results <-chan singleflight.Re
 func (cache *readCache) store(policy cachePolicy, key string, entry cacheEntry) {
 	if cache.client == nil {
 		return
+	}
+	if policy.StrictRevision {
+		cache.mu.Lock()
+		existing, found := cache.local[key]
+		cache.mu.Unlock()
+		if found && existing.ComputedAt.After(entry.ComputedAt) {
+			return
+		}
 	}
 	raw, err := json.Marshal(entry)
 	if err != nil {

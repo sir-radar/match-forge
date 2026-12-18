@@ -40,7 +40,17 @@ import { DismissAllNotificationsButton } from "@/components/operation-feedback";
 export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const [date, setDate] = useState(initialDate);
   const [dateError, setDateError] = useState<string | null>(null);
-  const selectDate = (value: string) => { if (!validDay(value)) { setDateError("Choose a valid fixture date."); return; } setDateError(null); setDate(value); setExpanded(null); };
+  const selectDate = (value: string) => {
+    if (!validDay(value)) { setDateError("Choose a valid fixture date."); return; }
+    setDateError(null);
+    setDate(value);
+    setExpanded(null);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("date", value);
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  };
   const [baseFilters, setBaseFilters] = useState(DEFAULT_FIXTURE_FILTERS);
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
@@ -58,14 +68,15 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
     setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation", "high_probability_markets"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
-  const awaitingFixtureIds = useMemo(() => selectAwaitingResultFixtureIds(fixtures.data ?? []), [fixtures.data]);
-  const fixtureNames = useMemo(() => buildFixtureNameMap(fixtures.data ?? []), [fixtures.data]);
+  const currentDateData = fixtures.loadedDate === date ? fixtures.data : null;
+  const awaitingFixtureIds = useMemo(() => selectAwaitingResultFixtureIds(currentDateData ?? []), [currentDateData]);
+  const fixtureNames = useMemo(() => buildFixtureNameMap(currentDateData ?? []), [currentDateData]);
   const scoreRefresh = useScoreRefresh(date, fixtures.refresh, awaitingFixtureIds, fixtureNames);
   const highProbSettlement = useHighProbabilitySettlement(fixtures.refresh);
   // Other affected days reload from the server when selected; this one reloads now.
   const duplicateResolution = useDuplicateResolution(date, fixtures.refresh);
   const dateCorrection = useFixtureDateCorrection(date, fixtures.refresh);
-  const competitionIntegrity = useCompetitionIntegrity(date, fixtures.refresh, fixtures.data ?? undefined);
+  const competitionIntegrity = useCompetitionIntegrity(date, fixtures.refresh, currentDateData ?? undefined);
   const allFeedbackKeys = useMemo(
     () => [
       ...(scoreRefresh.feedbackKey ? [scoreRefresh.feedbackKey] : []),
@@ -93,7 +104,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
       <h1 className="sr-only">MatchForge fixtures</h1>
       <section className="fixture-workbench" aria-label="Football fixtures">
         <div className="environment-strip"><span>Environment: <b>Production pre-match</b></span><i /> <span>Forecasts: immutable published records</span></div>
-        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} highProbSettlement={highProbSettlement} duplicateResolution={duplicateResolution} dateCorrection={dateCorrection} />
+        <FixtureToolbar date={date} loadedDate={fixtures.loadedDate} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} highProbSettlement={highProbSettlement} duplicateResolution={duplicateResolution} dateCorrection={dateCorrection} />
         <DismissAllNotificationsButton keys={allFeedbackKeys} />
         <ScoreRefreshStatus control={scoreRefresh} />
         <HighProbabilitySettlementStatus control={highProbSettlement} />
@@ -141,13 +152,18 @@ function FixtureCount({ date, groups, state }: { date: string; groups: FixtureGr
     ? "Loading fixture count…"
     : showingPreviousDate && state.refreshing
       ? `Loading fixtures for ${date}… (showing ${state.loadedDate})`
-      : `${count} matching ${count === 1 ? "fixture" : "fixtures"} of ${fixtureCount(state.data)}`;
+      : showingPreviousDate
+        ? `${count} matching ${count === 1 ? "fixture" : "fixtures"} of ${fixtureCount(state.data)} (showing ${state.loadedDate})`
+        : `${count} matching ${count === 1 ? "fixture" : "fixtures"} of ${fixtureCount(state.data)}`;
   return <p className="fixture-count"><span role="status">{label}{!showingPreviousDate && state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
 }
 
-function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, highProbSettlement, duplicateResolution, dateCorrection }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; highProbSettlement: HighProbabilitySettlementControl; duplicateResolution: DuplicateResolutionControl; dateCorrection: FixtureDateCorrectionControl }) {
+function FixtureToolbar({ date, loadedDate, count, moveDate, setDate, scoreRefresh, highProbSettlement, duplicateResolution, dateCorrection }: { date: string; loadedDate: string | null; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; highProbSettlement: HighProbabilitySettlementControl; duplicateResolution: DuplicateResolutionControl; dateCorrection: FixtureDateCorrectionControl }) {
+  const subtitle = loadedDate !== null && loadedDate !== date
+    ? `${count} matching fixtures · showing ${dayLabel(loadedDate)}`
+    : `${count} matching fixtures · ${dayLabel(date)}`;
   return <div className="fixture-toolbar">
-    <div className="fixture-title"><Icon name="calendar" /><div><h2>Football Fixtures</h2><small>{count} matching fixtures · {dayLabel(date)}</small></div></div>
+    <div className="fixture-title"><Icon name="calendar" /><div><h2>Football Fixtures</h2><small>{subtitle}</small></div></div>
     <div className="date-bar">
       <button aria-label="Previous day" onClick={() => moveDate(-1)}><Icon name="chevron-left" /><span>Prev Day</span></button>
       <label><span className="sr-only">Selected date</span><input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>

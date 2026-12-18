@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -196,5 +197,71 @@ func TestFixtureDayLagosMidnightBoundary(t *testing.T) {
 	wantEnd := time.Date(2026, 12, 12, 23, 0, 0, 0, time.UTC)
 	if !filters.Start.Equal(wantStart) || !filters.End.Equal(wantEnd) {
 		t.Fatalf("Lagos matchday bounds = [%s, %s), want [%s, %s)", filters.Start, filters.End, wantStart, wantEnd)
+	}
+}
+
+func TestReadCacheStrictRevisionDoesNotCoalesceOrOverwriteNewerRevision(t *testing.T) {
+	cache := newReadCache(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	policy := cachePolicy{
+		Name:           "fixture-day-test",
+		Version:        1,
+		MaxAge:         time.Minute,
+		MaxBytes:       1 << 20,
+		Timeout:        5 * time.Second,
+		StrictRevision: true,
+	}
+
+	r1Started := make(chan struct{})
+	releaseR1 := make(chan struct{})
+	r1Done := make(chan cacheResult, 1)
+	r1Err := make(chan error, 1)
+
+	go func() {
+		res, err := cache.Read(context.Background(), policy, "r1", []string{"2026-12-12"}, func(context.Context) (json.RawMessage, error) {
+			close(r1Started)
+			<-releaseR1
+			return json.RawMessage(`{"rev":"r1"}`), nil
+		})
+		r1Err <- err
+		r1Done <- res
+	}()
+
+	<-r1Started
+
+	// Concurrent r2 must not coalesce onto the in-flight r1 computation.
+	res2, err := cache.Read(context.Background(), policy, "r2", []string{"2026-12-12"}, func(context.Context) (json.RawMessage, error) {
+		return json.RawMessage(`{"rev":"r2"}`), nil
+	})
+	if err != nil {
+		t.Fatalf("r2 Read failed: %v", err)
+	}
+	if string(res2.Value) != `{"rev":"r2"}` {
+		t.Fatalf("r2 Read = %s, want r2", res2.Value)
+	}
+
+	// Now let slower r1 finish; it must not overwrite the newer r2 entry.
+	close(releaseR1)
+	if err := <-r1Err; err != nil {
+		t.Fatalf("r1 Read failed: %v", err)
+	}
+	res1 := <-r1Done
+	if string(res1.Value) != `{"rev":"r1"}` {
+		t.Fatalf("r1 Read = %s, want r1", res1.Value)
+	}
+
+	// Subsequent r2 read must still hit r2 from cache without recomputing.
+	var recomputed atomic.Bool
+	res2Again, err := cache.Read(context.Background(), policy, "r2", []string{"2026-12-12"}, func(context.Context) (json.RawMessage, error) {
+		recomputed.Store(true)
+		return json.RawMessage(`{"rev":"r2-recomputed"}`), nil
+	})
+	if err != nil {
+		t.Fatalf("r2 second Read failed: %v", err)
+	}
+	if recomputed.Load() {
+		t.Fatalf("expected r2 to remain cached and not be overwritten by slower r1")
+	}
+	if !res2Again.Cached || string(res2Again.Value) != `{"rev":"r2"}` {
+		t.Fatalf("r2 second Read = cached:%v val:%s, want cached r2", res2Again.Cached, res2Again.Value)
 	}
 }
