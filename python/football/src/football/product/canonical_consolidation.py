@@ -46,7 +46,7 @@ _WOMEN_MARKERS = (
     " wfc",
 )
 _CLUB_PREFIX_RE = re.compile(
-    r"^(ss|ssc|us|uc|ac|as|ssd|asd|usd|rcd|rc|cd|ud|sd|ca|ad|cf|sc|fk|sk|bk|if|ik|nk|gnk|hnk|pfc|fc)\s+"
+    r"^(ss|ssc|us|uc|ac|as|ssd|asd|usd|rcd|rc|cd|ud|sd|ca|ad|cf|sc|fk|sk|bk|if|ik|nk|gnk|hnk|pfc|fc)\s+"  # noqa: E501
 )
 _CLUB_SUFFIX_RE = re.compile(r"\s+(fc|cf|sc|ac|ss|afc|bfc|cfc)$")
 _YEAR_TOKEN_RE = re.compile(r"\b(18|19|20)\d{2}\b")
@@ -76,9 +76,7 @@ class ConsolidationSummary:
 
 def _fold_name(name: str) -> str:
     decomposed = unicodedata.normalize("NFKD", name.casefold())
-    return " ".join(
-        "".join(ch for ch in decomposed if not unicodedata.combining(ch)).split()
-    )
+    return " ".join("".join(ch for ch in decomposed if not unicodedata.combining(ch)).split())
 
 
 def _classify_gender(name: str, obs_genders: str | None) -> str:
@@ -126,6 +124,79 @@ def _score_team_row(row: tuple[Any, ...], governed_survivors: set[UUID]) -> tupl
     )
 
 
+def _resolve_root_map(mapping: dict[UUID, UUID], item_id: UUID) -> UUID:
+    seen: set[UUID] = set()
+    cur = item_id
+    while cur in mapping and cur not in seen:
+        seen.add(cur)
+        cur = mapping[cur]
+    return cur
+
+
+def _fetch_self_play_pairs(
+    conn: psycopg.Connection, candidate_ids: Sequence[UUID]
+) -> set[tuple[UUID, UUID]]:
+    pairs: set[tuple[UUID, UUID]] = set()
+    if not candidate_ids:
+        return pairs
+    for h, a in conn.execute(
+        """
+        SELECT DISTINCT home_team_id, away_team_id
+        FROM football.product_fixtures
+        WHERE home_team_id = ANY(%s) AND away_team_id = ANY(%s)
+        """,
+        (list(candidate_ids), list(candidate_ids)),
+    ).fetchall():
+        pairs.add((h, a))
+        pairs.add((a, h))
+    return pairs
+
+
+def _collect_group_team_candidates(
+    conn: psycopg.Connection,
+    groups: dict[tuple[Any, ...], list[tuple[Any, ...]]],
+    *,
+    governed_survivors: set[UUID],
+    already_queued: set[UUID],
+    reason: str,
+    name_key: str,
+    gender_idx: int,
+    cat_idx: int,
+) -> list[ConsolidationCandidate]:
+    multi = [grp for grp in groups.values() if len(grp) > 1 and _safe_affix_group(grp)]
+    self_play = _fetch_self_play_pairs(conn, [r[0] for grp in multi for r in grp])
+    out: list[ConsolidationCandidate] = []
+    for key, grp in sorted(groups.items(), key=lambda kv: str(kv[0])):
+        if len(grp) <= 1 or not _safe_affix_group(grp):
+            continue
+        ids = [r[0] for r in grp]
+        if any((a, b) in self_play for i, a in enumerate(ids) for b in ids[i + 1 :]):
+            continue
+        survivor = max(grp, key=lambda r: _score_team_row(r, governed_survivors))
+        survivor_id = survivor[0]
+        for row in grp:
+            if row[0] == survivor_id or row[0] in already_queued:
+                continue
+            already_queued.add(row[0])
+            out.append(
+                ConsolidationCandidate(
+                    entity_type="TEAM",
+                    deleted_canonical_id=row[0],
+                    surviving_canonical_id=survivor_id,
+                    reason=reason,
+                    evidence={
+                        name_key: key[0],
+                        "country": key[1],
+                        "gender": key[gender_idx],
+                        "category": list(key[cat_idx]),
+                        "deleted_name": row[2],
+                        "survivor_name": survivor[2],
+                    },
+                )
+            )
+    return out
+
+
 def discover_duplicate_teams(conn: psycopg.Connection) -> list[ConsolidationCandidate]:
     """Discover all confirmed duplicate canonical teams without mutating the DB."""
     governed_rows = conn.execute(
@@ -141,46 +212,37 @@ def discover_duplicate_teams(conn: psycopg.Connection) -> list[ConsolidationCand
     ).fetchall()
     governed_map = {row[0]: row[1] for row in governed_rows}
     governed_survivors = set(governed_map.values())
-
-    existing_team_ids = {
-        row[0] for row in conn.execute("SELECT id FROM football.teams").fetchall()
-    }
-
-    def resolve_governed_root(tid: UUID) -> UUID:
-        seen: set[UUID] = set()
-        cur = tid
-        while cur in governed_map and cur not in seen:
-            seen.add(cur)
-            cur = governed_map[cur]
-        return cur
+    existing_team_ids = {row[0] for row in conn.execute("SELECT id FROM football.teams").fetchall()}
 
     candidates: list[ConsolidationCandidate] = []
     already_queued: set[UUID] = set()
-
     for absorbed_id in sorted(governed_map, key=str):
-        if absorbed_id not in existing_team_ids:
-            continue
-        root_id = resolve_governed_root(absorbed_id)
-        if root_id == absorbed_id or root_id not in existing_team_ids:
-            continue
-        already_queued.add(absorbed_id)
-        candidates.append(
-            ConsolidationCandidate(
-                entity_type="TEAM",
-                deleted_canonical_id=absorbed_id,
-                surviving_canonical_id=root_id,
-                reason="GOVERNED_PRODUCT_TEAM_MERGE",
-                evidence={"source": "product_team_merge_decisions"},
+        root_id = _resolve_root_map(governed_map, absorbed_id)
+        if (
+            absorbed_id in existing_team_ids
+            and root_id != absorbed_id
+            and root_id in existing_team_ids
+        ):
+            already_queued.add(absorbed_id)
+            candidates.append(
+                ConsolidationCandidate(
+                    entity_type="TEAM",
+                    deleted_canonical_id=absorbed_id,
+                    surviving_canonical_id=root_id,
+                    reason="GOVERNED_PRODUCT_TEAM_MERGE",
+                    evidence={"source": "product_team_merge_decisions"},
+                )
             )
-        )
 
     unmerged_rows = conn.execute(
         """
         SELECT t.id, t.entity_kind, pt.name,
-               COALESCE(NULLIF(btrim(pt.origin_country), ''), NULLIF(btrim(pt.country), ''), '<NONE>') AS country,
+               COALESCE(NULLIF(btrim(pt.origin_country), ''),
+                        NULLIF(btrim(pt.country), ''), '<NONE>') AS country,
                (SELECT string_agg(DISTINCT upper(o.gender), ',')
                 FROM football.team_observations o
-                WHERE o.team_id = t.id AND o.gender IS NOT NULL AND btrim(o.gender) <> '') AS obs_genders,
+                WHERE o.team_id = t.id AND o.gender IS NOT NULL
+                  AND btrim(o.gender) <> '') AS obs_genders,
                (SELECT count(*) FROM football.product_fixtures f
                 WHERE f.home_team_id = t.id OR f.away_team_id = t.id) AS fix_cnt,
                (SELECT count(*) FROM football.team_provider_mappings m
@@ -197,117 +259,76 @@ def discover_duplicate_teams(conn: psycopg.Connection) -> list[ConsolidationCand
         (list(already_queued),),
     ).fetchall()
 
-    # Tier B: normalized name + country + entity_kind + gender + category
     norm_groups: dict[tuple[Any, ...], list[tuple[Any, ...]]] = defaultdict(list)
     for row in unmerged_rows:
-        tid, kind, name, country, obs_g, *_ = row
-        if country in _EXCLUDED_COUNTRIES or kind != "club":
-            continue
-        g = _classify_gender(name, obs_g)
-        cat = tuple(sorted(team_category(name)))
-        norm = normalize_team_name(name)
-        if norm:
-            norm_groups[(norm, country, kind, g, cat)].append(row)
-
-    # Check self-play across all candidate groups in one query
-    multi_groups = [grp for grp in norm_groups.values() if len(grp) > 1]
-    all_cand_ids = [r[0] for grp in multi_groups for r in grp]
-    self_play_pairs: set[tuple[UUID, UUID]] = set()
-    if all_cand_ids:
-        for h, a in conn.execute(
-            """
-            SELECT DISTINCT home_team_id, away_team_id
-            FROM football.product_fixtures
-            WHERE home_team_id = ANY(%s) AND away_team_id = ANY(%s)
-            """,
-            (all_cand_ids, all_cand_ids),
-        ).fetchall():
-            self_play_pairs.add((h, a))
-            self_play_pairs.add((a, h))
-
-    def has_self_play(grp: Sequence[tuple[Any, ...]]) -> bool:
-        ids = [r[0] for r in grp]
-        return any((a, b) in self_play_pairs for i, a in enumerate(ids) for b in ids[i + 1 :])
-
-    for key, grp in sorted(norm_groups.items(), key=lambda kv: str(kv[0])):
-        if len(grp) <= 1 or not _safe_affix_group(grp) or has_self_play(grp):
-            continue
-        survivor = max(grp, key=lambda r: _score_team_row(r, governed_survivors))
-        survivor_id = survivor[0]
-        for row in grp:
-            if row[0] == survivor_id or row[0] in already_queued:
-                continue
-            already_queued.add(row[0])
-            candidates.append(
-                ConsolidationCandidate(
-                    entity_type="TEAM",
-                    deleted_canonical_id=row[0],
-                    surviving_canonical_id=survivor_id,
-                    reason="CONFIRMED_NORMALIZED_TEAM_DUPLICATE",
-                    evidence={
-                        "norm_name": key[0],
-                        "country": key[1],
-                        "gender": key[3],
-                        "category": list(key[4]),
-                        "deleted_name": row[2],
-                        "survivor_name": survivor[2],
-                    },
+        _tid, kind, name, country, obs_g, *_ = row
+        if (
+            country not in _EXCLUDED_COUNTRIES
+            and kind == "club"
+            and (norm := normalize_team_name(name))
+        ):
+            norm_groups[
+                (
+                    norm,
+                    country,
+                    kind,
+                    _classify_gender(name, obs_g),
+                    tuple(sorted(team_category(name))),
                 )
-            )
+            ].append(row)
 
-    # Tier C: safe affix-variant groups among remaining unqueued clubs (e.g. Como / Como 1907, Lazio / SS Lazio)
+    candidates.extend(
+        _collect_group_team_candidates(
+            conn,
+            norm_groups,
+            governed_survivors=governed_survivors,
+            already_queued=already_queued,
+            reason="CONFIRMED_NORMALIZED_TEAM_DUPLICATE",
+            name_key="norm_name",
+            gender_idx=3,
+            cat_idx=4,
+        )
+    )
+
     affix_groups: dict[tuple[Any, ...], list[tuple[Any, ...]]] = defaultdict(list)
     for row in unmerged_rows:
         tid, kind, name, country, obs_g, *_ = row
         if tid in already_queued or country in _EXCLUDED_COUNTRIES or kind != "club":
             continue
-        g = _classify_gender(name, obs_g)
-        cat = tuple(sorted(team_category(name)))
         _, _, base = _extract_prefix_and_year(normalize_team_name(name))
         if base and len(base) >= 4:
-            affix_groups[(base, country, g, cat)].append(row)
+            affix_groups[
+                (base, country, _classify_gender(name, obs_g), tuple(sorted(team_category(name))))
+            ].append(row)
 
-    affix_multi = [grp for grp in affix_groups.values() if len(grp) > 1 and _safe_affix_group(grp)]
-    affix_ids = [r[0] for grp in affix_multi for r in grp]
-    if affix_ids:
-        for h, a in conn.execute(
-            """
-            SELECT DISTINCT home_team_id, away_team_id
-            FROM football.product_fixtures
-            WHERE home_team_id = ANY(%s) AND away_team_id = ANY(%s)
-            """,
-            (affix_ids, affix_ids),
-        ).fetchall():
-            self_play_pairs.add((h, a))
-            self_play_pairs.add((a, h))
-
-    for key, grp in sorted(affix_groups.items(), key=lambda kv: str(kv[0])):
-        if len(grp) <= 1 or not _safe_affix_group(grp) or has_self_play(grp):
-            continue
-        survivor = max(grp, key=lambda r: _score_team_row(r, governed_survivors))
-        survivor_id = survivor[0]
-        for row in grp:
-            if row[0] == survivor_id or row[0] in already_queued:
-                continue
-            already_queued.add(row[0])
-            candidates.append(
-                ConsolidationCandidate(
-                    entity_type="TEAM",
-                    deleted_canonical_id=row[0],
-                    surviving_canonical_id=survivor_id,
-                    reason="CONFIRMED_AFFIX_VARIANT_TEAM_DUPLICATE",
-                    evidence={
-                        "base_name": key[0],
-                        "country": key[1],
-                        "gender": key[2],
-                        "category": list(key[3]),
-                        "deleted_name": row[2],
-                        "survivor_name": survivor[2],
-                    },
-                )
-            )
-
+    candidates.extend(
+        _collect_group_team_candidates(
+            conn,
+            affix_groups,
+            governed_survivors=governed_survivors,
+            already_queued=already_queued,
+            reason="CONFIRMED_AFFIX_VARIANT_TEAM_DUPLICATE",
+            name_key="base_name",
+            gender_idx=2,
+            cat_idx=3,
+        )
+    )
     return candidates
+
+
+def _score_comp(row: tuple[Any, ...]) -> tuple[Any, ...]:
+    cid, name, _country, division, ctype, avail, _g, fix_cnt, map_cnt, mappings = row
+    live_cnt = sum(1 for m in (mappings or []) if m.split(":", 1)[0] in _LIVE_PROVIDERS)
+    return (
+        1 if avail == "FORECAST_AVAILABLE" else 0,
+        live_cnt,
+        int(map_cnt or 0),
+        int(fix_cnt or 0),
+        1 if division is not None else 0,
+        1 if ctype and ctype != "UNKNOWN" else 0,
+        -len(name),
+        str(cid),
+    )
 
 
 def discover_duplicate_competitions(conn: psycopg.Connection) -> list[ConsolidationCandidate]:
@@ -324,34 +345,21 @@ def discover_duplicate_competitions(conn: psycopg.Connection) -> list[Consolidat
     existing_comp_ids = {
         row[0] for row in conn.execute("SELECT id FROM football.competitions").fetchall()
     }
-
-    def resolve_root(cid: UUID) -> UUID:
-        seen: set[UUID] = set()
-        cur = cid
-        while cur in redirects and cur not in seen:
-            seen.add(cur)
-            cur = redirects[cur]
-        return cur
-
     candidates: list[ConsolidationCandidate] = []
     already_queued: set[UUID] = set()
-
     for copy_id in sorted(redirects, key=str):
-        if copy_id not in existing_comp_ids:
-            continue
-        root_id = resolve_root(copy_id)
-        if root_id == copy_id or root_id not in existing_comp_ids:
-            continue
-        already_queued.add(copy_id)
-        candidates.append(
-            ConsolidationCandidate(
-                entity_type="COMPETITION",
-                deleted_canonical_id=copy_id,
-                surviving_canonical_id=root_id,
-                reason="GOVERNED_COMPETITION_REDIRECT",
-                evidence={"source": "competition_identity_redirects"},
+        root_id = _resolve_root_map(redirects, copy_id)
+        if copy_id in existing_comp_ids and root_id != copy_id and root_id in existing_comp_ids:
+            already_queued.add(copy_id)
+            candidates.append(
+                ConsolidationCandidate(
+                    entity_type="COMPETITION",
+                    deleted_canonical_id=copy_id,
+                    surviving_canonical_id=root_id,
+                    reason="GOVERNED_COMPETITION_REDIRECT",
+                    evidence={"source": "competition_identity_redirects"},
+                )
             )
-        )
 
     rows = conn.execute(
         """
@@ -360,8 +368,10 @@ def discover_duplicate_competitions(conn: psycopg.Connection) -> list[Consolidat
                pc.division, pc.competition_type, pc.availability_status,
                (SELECT string_agg(DISTINCT upper(co.gender), ',')
                 FROM football.competition_observations co
-                WHERE co.competition_id = c.id AND co.gender IS NOT NULL AND btrim(co.gender) <> '') AS obs_genders,
-               (SELECT count(*) FROM football.product_fixtures f WHERE f.competition_id = c.id) AS fix_cnt,
+                WHERE co.competition_id = c.id AND co.gender IS NOT NULL
+                  AND btrim(co.gender) <> '') AS obs_genders,
+               (SELECT count(*) FROM football.product_fixtures f
+                WHERE f.competition_id = c.id) AS fix_cnt,
                (SELECT count(*) FROM football.competition_provider_mappings m
                 WHERE m.competition_id = c.id AND m.valid_to IS NULL) AS map_cnt,
                (SELECT array_agg(p.code || ':' || m.provider_competition_id)
@@ -375,20 +385,6 @@ def discover_duplicate_competitions(conn: psycopg.Connection) -> list[Consolidat
         (list(already_queued),),
     ).fetchall()
 
-    def score_comp(row: tuple[Any, ...]) -> tuple[Any, ...]:
-        cid, name, _country, division, ctype, avail, _g, fix_cnt, map_cnt, mappings = row
-        live_cnt = sum(1 for m in (mappings or []) if m.split(":", 1)[0] in _LIVE_PROVIDERS)
-        return (
-            1 if avail == "FORECAST_AVAILABLE" else 0,
-            live_cnt,
-            int(map_cnt or 0),
-            int(fix_cnt or 0),
-            1 if division is not None else 0,
-            1 if ctype and ctype != "UNKNOWN" else 0,
-            -len(name),
-            str(cid),
-        )
-
     exact_groups: dict[tuple[Any, ...], list[tuple[Any, ...]]] = defaultdict(list)
     by_id: dict[UUID, tuple[Any, ...]] = {}
     for row in rows:
@@ -401,7 +397,7 @@ def discover_duplicate_competitions(conn: psycopg.Connection) -> list[Consolidat
     for key, grp in sorted(exact_groups.items(), key=lambda kv: str(kv[0])):
         if len(grp) <= 1:
             continue
-        survivor = max(grp, key=score_comp)
+        survivor = max(grp, key=_score_comp)
         survivor_id = survivor[0]
         for row in grp:
             if row[0] == survivor_id or row[0] in already_queued:
@@ -423,7 +419,7 @@ def discover_duplicate_competitions(conn: psycopg.Connection) -> list[Consolidat
                 )
             )
 
-    # Known verified competition variant: "English Premier League" -> "Premier League" (England, division 1)
+    # Known verified competition variant: "English Premier League" -> "Premier League" (England, division 1)  # noqa: E501
     epl_dup = UUID("bafcbc4e-8538-58af-912d-ae2df0d9a2ec")
     epl_root = UUID("2b741f00-2715-554b-9c74-e0274694f9cc")
     if epl_dup in by_id and epl_root in by_id and epl_dup not in already_queued:
@@ -445,12 +441,11 @@ def discover_duplicate_competitions(conn: psycopg.Connection) -> list[Consolidat
     return candidates
 
 
-def _preserve_team_alias(
-    conn: psycopg.Connection, absorbed_id: UUID, survivor_id: UUID
-) -> int:
+def _preserve_team_alias(conn: psycopg.Connection, absorbed_id: UUID, survivor_id: UUID) -> int:
     row = conn.execute(
         """
-        SELECT pt.name, COALESCE(NULLIF(btrim(pt.origin_country), ''), NULLIF(btrim(pt.country), ''))
+        SELECT pt.name,
+               COALESCE(NULLIF(btrim(pt.origin_country), ''), NULLIF(btrim(pt.country), ''))
         FROM football.product_teams pt WHERE pt.team_id = %s
         """,
         (absorbed_id,),
@@ -620,22 +615,46 @@ def _transfer_team_dependencies(
     # 4. Strength & Opta rankings
     count_exec(
         "club_strength_observations",
-        "UPDATE football.club_strength_observations SET canonical_team_id = %s WHERE canonical_team_id = %s",
+        "UPDATE football.club_strength_observations SET canonical_team_id = %s WHERE canonical_team_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
         "club_strength_observations",
     )
     count_exec(
         "opta_men_club_rankings",
-        "UPDATE football.opta_men_club_rankings SET canonical_team_id = %s WHERE canonical_team_id = %s",
+        "UPDATE football.opta_men_club_rankings SET canonical_team_id = %s WHERE canonical_team_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
         "opta_men_club_rankings",
     )
     count_exec(
         "opta_women_club_rankings",
-        "UPDATE football.opta_women_club_rankings SET canonical_team_id = %s WHERE canonical_team_id = %s",
+        "UPDATE football.opta_women_club_rankings SET canonical_team_id = %s WHERE canonical_team_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
         "opta_women_club_rankings",
     )
+
+    _transfer_team_match_tables(conn, absorbed_id, survivor_id, non_empty, refs)
+
+    # 6. Product fixtures, history, standings, observations, rivalries, recommendations
+    _transfer_team_product_tables(conn, absorbed_id, survivor_id, non_empty, refs)
+    return refs, aliases_transferred, mappings_transferred
+
+
+def _transfer_team_match_tables(
+    conn: psycopg.Connection,
+    absorbed_id: UUID,
+    survivor_id: UUID,
+    non_empty: set[str] | None,
+    refs: dict[str, int],
+) -> None:
+    def has_tbl(tbl: str) -> bool:
+        return non_empty is None or tbl in non_empty
+
+    def count_exec(label: str, sql: str, params: tuple[Any, ...], tbl: str | None = None) -> None:
+        if tbl is not None and not has_tbl(tbl):
+            return
+        cur = conn.execute(sql, params)
+        if cur.rowcount:
+            refs[label] = refs.get(label, 0) + cur.rowcount
 
     # 5. Match & event observations / participations / Elo
     count_exec(
@@ -646,7 +665,7 @@ def _transfer_team_dependencies(
     )
     count_exec(
         "event_observations_possession",
-        "UPDATE football.event_observations SET possession_team_id = %s WHERE possession_team_id = %s",
+        "UPDATE football.event_observations SET possession_team_id = %s WHERE possession_team_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
         "event_observations",
     )
@@ -699,11 +718,28 @@ def _transfer_team_dependencies(
         )
         count_exec(
             "team_elo_history_opponent",
-            "UPDATE football.team_elo_history SET opponent_team_id = %s WHERE opponent_team_id = %s",
+            "UPDATE football.team_elo_history SET opponent_team_id = %s WHERE opponent_team_id = %s",  # noqa: E501
             (survivor_id, absorbed_id),
         )
 
-    # 6. Product fixtures, history, standings, observations, rivalries, recommendations
+
+def _transfer_team_product_tables(
+    conn: psycopg.Connection,
+    absorbed_id: UUID,
+    survivor_id: UUID,
+    non_empty: set[str] | None,
+    refs: dict[str, int],
+) -> None:
+    def has_tbl(tbl: str) -> bool:
+        return non_empty is None or tbl in non_empty
+
+    def count_exec(label: str, sql: str, params: tuple[Any, ...], tbl: str | None = None) -> None:
+        if tbl is not None and not has_tbl(tbl):
+            return
+        cur = conn.execute(sql, params)
+        if cur.rowcount:
+            refs[label] = refs.get(label, 0) + cur.rowcount
+
     count_exec(
         "product_fixtures_home",
         "UPDATE football.product_fixtures SET home_team_id = %s WHERE home_team_id = %s",
@@ -759,9 +795,88 @@ def _transfer_team_dependencies(
         )
         count_exec(
             "product_standings_snapshot_entries",
-            "UPDATE football.product_standings_snapshot_entries SET team_id = %s WHERE team_id = %s",
+            "UPDATE football.product_standings_snapshot_entries SET team_id = %s WHERE team_id = %s",  # noqa: E501
             (survivor_id, absorbed_id),
         )
+    _transfer_team_obs_and_rivalries(conn, absorbed_id, survivor_id, has_tbl, count_exec)
+
+    _transfer_team_non_fk_tables(conn, absorbed_id, survivor_id, count_exec)
+
+
+def _transfer_team_non_fk_tables(
+    conn: psycopg.Connection,
+    absorbed_id: UUID,
+    survivor_id: UUID,
+    count_exec: Any,
+) -> None:
+    # Non-FK tables
+    count_exec(
+        "daily_recommendation_items_home",
+        "UPDATE football.daily_recommendation_items SET home_team_id = %s WHERE home_team_id = %s",
+        (survivor_id, absorbed_id),
+        "daily_recommendation_items",
+    )
+    count_exec(
+        "daily_recommendation_items_away",
+        "UPDATE football.daily_recommendation_items SET away_team_id = %s WHERE away_team_id = %s",
+        (survivor_id, absorbed_id),
+        "daily_recommendation_items",
+    )
+    count_exec(
+        "match_corner_labels_home",
+        "UPDATE football.match_corner_labels SET home_team_id = %s WHERE home_team_id = %s",
+        (survivor_id, absorbed_id),
+        "match_corner_labels",
+    )
+    count_exec(
+        "match_corner_labels_away",
+        "UPDATE football.match_corner_labels SET away_team_id = %s WHERE away_team_id = %s",
+        (survivor_id, absorbed_id),
+        "match_corner_labels",
+    )
+    count_exec(
+        "product_match_history_decisions_home",
+        "UPDATE football.product_match_history_decisions SET home_team_id = %s WHERE home_team_id = %s",  # noqa: E501
+        (survivor_id, absorbed_id),
+        "product_match_history_decisions",
+    )
+    count_exec(
+        "product_match_history_decisions_away",
+        "UPDATE football.product_match_history_decisions SET away_team_id = %s WHERE away_team_id = %s",  # noqa: E501
+        (survivor_id, absorbed_id),
+        "product_match_history_decisions",
+    )
+    count_exec(
+        "product_team_reconciliation_outcomes",
+        """
+        UPDATE football.product_team_reconciliation_outcomes
+        SET survivor_team_id = CASE WHEN survivor_team_id = %s THEN %s ELSE survivor_team_id END,
+            absorbed_team_id = CASE WHEN absorbed_team_id = %s THEN %s ELSE absorbed_team_id END,
+            team_ids = array_replace(team_ids, %s, %s)
+        WHERE survivor_team_id = %s OR absorbed_team_id = %s OR %s = ANY(team_ids)
+        """,
+        (
+            absorbed_id,
+            survivor_id,
+            absorbed_id,
+            survivor_id,
+            absorbed_id,
+            survivor_id,
+            absorbed_id,
+            absorbed_id,
+            absorbed_id,
+        ),
+        "product_team_reconciliation_outcomes",
+    )
+
+
+def _transfer_team_obs_and_rivalries(
+    conn: psycopg.Connection,
+    absorbed_id: UUID,
+    survivor_id: UUID,
+    has_tbl: Any,
+    count_exec: Any,
+) -> None:
     if has_tbl("product_availability_observations"):
         conn.execute(
             """
@@ -860,68 +975,6 @@ def _transfer_team_dependencies(
             (survivor_id, absorbed_id),
         )
 
-    # Non-FK tables
-    count_exec(
-        "daily_recommendation_items_home",
-        "UPDATE football.daily_recommendation_items SET home_team_id = %s WHERE home_team_id = %s",
-        (survivor_id, absorbed_id),
-        "daily_recommendation_items",
-    )
-    count_exec(
-        "daily_recommendation_items_away",
-        "UPDATE football.daily_recommendation_items SET away_team_id = %s WHERE away_team_id = %s",
-        (survivor_id, absorbed_id),
-        "daily_recommendation_items",
-    )
-    count_exec(
-        "match_corner_labels_home",
-        "UPDATE football.match_corner_labels SET home_team_id = %s WHERE home_team_id = %s",
-        (survivor_id, absorbed_id),
-        "match_corner_labels",
-    )
-    count_exec(
-        "match_corner_labels_away",
-        "UPDATE football.match_corner_labels SET away_team_id = %s WHERE away_team_id = %s",
-        (survivor_id, absorbed_id),
-        "match_corner_labels",
-    )
-    count_exec(
-        "product_match_history_decisions_home",
-        "UPDATE football.product_match_history_decisions SET home_team_id = %s WHERE home_team_id = %s",
-        (survivor_id, absorbed_id),
-        "product_match_history_decisions",
-    )
-    count_exec(
-        "product_match_history_decisions_away",
-        "UPDATE football.product_match_history_decisions SET away_team_id = %s WHERE away_team_id = %s",
-        (survivor_id, absorbed_id),
-        "product_match_history_decisions",
-    )
-    count_exec(
-        "product_team_reconciliation_outcomes",
-        """
-        UPDATE football.product_team_reconciliation_outcomes
-        SET survivor_team_id = CASE WHEN survivor_team_id = %s THEN %s ELSE survivor_team_id END,
-            absorbed_team_id = CASE WHEN absorbed_team_id = %s THEN %s ELSE absorbed_team_id END,
-            team_ids = array_replace(team_ids, %s, %s)
-        WHERE survivor_team_id = %s OR absorbed_team_id = %s OR %s = ANY(team_ids)
-        """,
-        (
-            absorbed_id,
-            survivor_id,
-            absorbed_id,
-            survivor_id,
-            absorbed_id,
-            survivor_id,
-            absorbed_id,
-            absorbed_id,
-            absorbed_id,
-        ),
-        "product_team_reconciliation_outcomes",
-    )
-
-    return refs, aliases_transferred, mappings_transferred
-
 
 def _transfer_competition_dependencies(
     conn: psycopg.Connection, absorbed_id: UUID, survivor_id: UUID
@@ -935,7 +988,7 @@ def _transfer_competition_dependencies(
             refs[label] = refs.get(label, 0) + cur.rowcount
 
     mappings_transferred = conn.execute(
-        "UPDATE football.competition_provider_mappings SET competition_id = %s WHERE competition_id = %s",
+        "UPDATE football.competition_provider_mappings SET competition_id = %s WHERE competition_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
     ).rowcount
     if mappings_transferred:
@@ -990,7 +1043,10 @@ def _transfer_competition_dependencies(
                     competition_id, alias_name, normalized_name, country_key, language,
                     alias_kind, provider_code, confidence, provenance, evidence,
                     active, recorded_by
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, 'canonical-consolidation-v1')
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    true, 'canonical-consolidation-v1'
+                )
                 """,
                 (
                     survivor_id,
@@ -1019,14 +1075,17 @@ def _transfer_competition_dependencies(
     if comp_names and _fold_name(comp_names[0]) != _fold_name(comp_names[2]):
         ckey = country_slug(comp_names[1]) or _fold_name(comp_names[1]) or "global"
         norm_comp = normalize_team_name(comp_names[0]) or _fold_name(comp_names[0])
-        if norm_comp and not conn.execute(
-            """
+        if (
+            norm_comp
+            and not conn.execute(
+                """
             SELECT 1 FROM football.canonical_competition_aliases
             WHERE country_key = %s AND normalized_name = %s
               AND COALESCE(provider_code, '') = '' AND active
             """,
-            (ckey, norm_comp),
-        ).fetchone():
+                (ckey, norm_comp),
+            ).fetchone()
+        ):
             conn.execute(
                 """
                 INSERT INTO football.canonical_competition_aliases (
@@ -1098,12 +1157,12 @@ def _transfer_competition_dependencies(
 
     count_exec(
         "competition_fixture_moves_from",
-        "UPDATE football.competition_fixture_moves SET from_competition_id = %s WHERE from_competition_id = %s",
+        "UPDATE football.competition_fixture_moves SET from_competition_id = %s WHERE from_competition_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
     )
     count_exec(
         "competition_fixture_moves_to",
-        "UPDATE football.competition_fixture_moves SET to_competition_id = %s WHERE to_competition_id = %s",
+        "UPDATE football.competition_fixture_moves SET to_competition_id = %s WHERE to_competition_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
     )
 
@@ -1120,7 +1179,7 @@ def _transfer_competition_dependencies(
     )
     count_exec(
         "product_context_capabilities",
-        "UPDATE football.product_context_capabilities SET competition_id = %s WHERE competition_id = %s",
+        "UPDATE football.product_context_capabilities SET competition_id = %s WHERE competition_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
     )
 
@@ -1128,13 +1187,16 @@ def _transfer_competition_dependencies(
         """
         DELETE FROM football.derived_standings_pending a
         WHERE a.competition_id = %s
-          AND EXISTS (SELECT 1 FROM football.derived_standings_pending s WHERE s.competition_id = %s)
+          AND EXISTS (
+              SELECT 1 FROM football.derived_standings_pending s
+              WHERE s.competition_id = %s
+          )
         """,
         (absorbed_id, survivor_id),
     )
     count_exec(
         "derived_standings_pending",
-        "UPDATE football.derived_standings_pending SET competition_id = %s WHERE competition_id = %s",
+        "UPDATE football.derived_standings_pending SET competition_id = %s WHERE competition_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
     )
 
@@ -1146,7 +1208,8 @@ def _transfer_competition_dependencies(
               SELECT 1 FROM football.product_standings s
               WHERE s.competition_id = %s
                 AND (s.team_id = a.team_id
-                     OR (s.stage = a.stage AND s.group_name = a.group_name AND s."position" = a."position"))
+                     OR (s.stage = a.stage AND s.group_name = a.group_name
+                         AND s."position" = a."position"))
           )
         """,
         (absorbed_id, survivor_id),
@@ -1165,11 +1228,15 @@ def _transfer_competition_dependencies(
               SELECT 1 FROM football.product_standings_snapshots s
               WHERE s.competition_id = %s
                 AND (
-                    (s.season_label = a.season_label AND s.stage = a.stage AND s.group_name = a.group_name
-                     AND s.source_provider_code = a.source_provider_code AND s.source_kind = a.source_kind
+                    (s.season_label = a.season_label AND s.stage = a.stage
+                     AND s.group_name = a.group_name
+                     AND s.source_provider_code = a.source_provider_code
+                     AND s.source_kind = a.source_kind
                      AND s.captured_at = a.captured_at AND s.content_sha256 = a.content_sha256)
-                    OR (a.source_snapshot_id IS NOT NULL AND s.source_snapshot_id = a.source_snapshot_id
-                        AND s.season_label = a.season_label AND s.stage = a.stage AND s.group_name = a.group_name)
+                    OR (a.source_snapshot_id IS NOT NULL
+                        AND s.source_snapshot_id = a.source_snapshot_id
+                        AND s.season_label = a.season_label AND s.stage = a.stage
+                        AND s.group_name = a.group_name)
                 )
           )
         """,
@@ -1177,7 +1244,7 @@ def _transfer_competition_dependencies(
     )
     count_exec(
         "product_standings_snapshots",
-        "UPDATE football.product_standings_snapshots SET competition_id = %s WHERE competition_id = %s",
+        "UPDATE football.product_standings_snapshots SET competition_id = %s WHERE competition_id = %s",  # noqa: E501
         (survivor_id, absorbed_id),
     )
 
@@ -1244,7 +1311,7 @@ def consolidate_candidates(
     already_done = {
         row[0]
         for row in conn.execute(
-            "SELECT deleted_canonical_id FROM football.canonical_identity_consolidations WHERE entity_type = %s",
+            "SELECT deleted_canonical_id FROM football.canonical_identity_consolidations WHERE entity_type = %s",  # noqa: E501
             (entity_type,),
         ).fetchall()
     }
@@ -1279,7 +1346,9 @@ def consolidate_candidates(
             try:
                 with conn.transaction():
                     # Re-check existence (idempotent if deleted in an earlier chunk)
-                    table_main = "football.teams" if entity_type == "TEAM" else "football.competitions"
+                    table_main = (
+                        "football.teams" if entity_type == "TEAM" else "football.competitions"
+                    )
                     table_prod = (
                         "football.product_teams"
                         if entity_type == "TEAM"

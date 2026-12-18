@@ -119,8 +119,7 @@ def evaluate_opta_and_statsultra_variants_by_gender(
             "gender": gender,
             "status": "INSUFFICIENT_EVIDENCE",
             "reason": (
-                f"Only {total_fixtures} fixtures available; "
-                f"minimum {min_eval_matches} required."
+                f"Only {total_fixtures} fixtures available; minimum {min_eval_matches} required."
             ),
             "total_fixtures": total_fixtures,
             "eval_fixtures": 0,
@@ -222,9 +221,7 @@ def evaluate_opta_and_statsultra_variants_by_gender(
         }
 
     overall_status = (
-        "SUCCEEDED"
-        if len(eval_fixtures) >= min_eval_matches
-        else "INSUFFICIENT_EVIDENCE"
+        "SUCCEEDED" if len(eval_fixtures) >= min_eval_matches else "INSUFFICIENT_EVIDENCE"
     )
     return {
         "gender": gender,

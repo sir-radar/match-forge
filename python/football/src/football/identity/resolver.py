@@ -281,9 +281,7 @@ class IdentityResolver:
                 self._teams[(team, at)] = root
         return {team: self._teams[(team, at)] for team in ids}
 
-    def _apply_consolidation_redirects(
-        self, entity_type: str, resolved: dict[UUID, UUID]
-    ) -> None:
+    def _apply_consolidation_redirects(self, entity_type: str, resolved: dict[UUID, UUID]) -> None:
         if not resolved:
             return
         has_table = self._execute(
@@ -291,7 +289,20 @@ class IdentityResolver:
         ).fetchone()
         if not has_table or not has_table[0]:
             return
-        pending = set(resolved.values())
+        redirects = self._fetch_consolidation_map(entity_type, set(resolved.values()))
+        if not redirects:
+            return
+        for key, cur in list(resolved.items()):
+            seen: set[UUID] = set()
+            while cur in redirects and cur not in seen:
+                seen.add(cur)
+                cur = redirects[cur]
+            resolved[key] = cur
+
+    def _fetch_consolidation_map(
+        self, entity_type: str, initial_ids: set[UUID]
+    ) -> dict[UUID, UUID]:
+        pending = set(initial_ids)
         redirects: dict[UUID, UUID] = {}
         while pending:
             rows = self._execute(
@@ -304,20 +315,14 @@ class IdentityResolver:
             ).fetchall()
             if not rows:
                 break
-            new_targets: set[UUID] = set()
-            for deleted_id, survivor_id in rows:
-                if deleted_id not in redirects:
-                    redirects[deleted_id] = survivor_id
-                    if survivor_id not in redirects:
-                        new_targets.add(survivor_id)
-            pending = new_targets
-        if redirects:
-            for key, cur in list(resolved.items()):
-                seen: set[UUID] = set()
-                while cur in redirects and cur not in seen:
-                    seen.add(cur)
-                    cur = redirects[cur]
-                resolved[key] = cur
+            pending = {
+                survivor_id
+                for deleted_id, survivor_id in rows
+                if deleted_id not in redirects and not redirects.setdefault(deleted_id, survivor_id)
+            }
+            # Include any newly discovered survivor_ids not yet followed
+            pending = {sid for _, sid in rows if sid not in redirects}
+        return redirects
 
     def team_names(self, team_ids: Iterable[UUID]) -> dict[UUID, frozenset[str]]:
         """The names each team is known by, normalized (``normalize_team_name``).

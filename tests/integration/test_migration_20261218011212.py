@@ -48,11 +48,16 @@ def test_canonical_identity_consolidation_audit_migration() -> None:
             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
             WHERE c.contype = 'f'
               AND (
-                  (c.conrelid = 'football.product_team_merge_decisions'::regclass AND a.attname IN ('absorbed_team_id', 'survivor_team_id'))
-                  OR (c.conrelid = 'football.team_identity_admissions'::regclass AND a.attname IN ('team_id', 'target_team_id'))
-                  OR (c.conrelid = 'football.competition_identity_redirects'::regclass AND a.attname = 'competition_id')
-                  OR (c.conrelid = 'football.competition_retirements'::regclass AND a.attname = 'competition_id')
-                  OR (c.conrelid = 'football.canonical_competition_aliases'::regclass AND a.attname = 'competition_id')
+                  (c.conrelid = 'football.product_team_merge_decisions'::regclass
+                   AND a.attname IN ('absorbed_team_id', 'survivor_team_id'))
+                  OR (c.conrelid = 'football.team_identity_admissions'::regclass
+                      AND a.attname IN ('team_id', 'target_team_id'))
+                  OR (c.conrelid = 'football.competition_identity_redirects'::regclass
+                      AND a.attname = 'competition_id')
+                  OR (c.conrelid = 'football.competition_retirements'::regclass
+                      AND a.attname = 'competition_id')
+                  OR (c.conrelid = 'football.canonical_competition_aliases'::regclass
+                      AND a.attname = 'competition_id')
               )
             """
         ).fetchall()

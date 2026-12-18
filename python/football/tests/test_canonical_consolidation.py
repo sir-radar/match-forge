@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
-from contextlib import nullcontext
 from datetime import UTC, date, datetime
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -19,8 +18,6 @@ from football.product.canonical_consolidation import (
     ConsolidationCandidate,
     _safe_affix_group,
     consolidate_candidates,
-    discover_duplicate_competitions,
-    discover_duplicate_teams,
 )
 
 
@@ -75,7 +72,20 @@ def test_opta_loaders_exclude_unmatched_and_ambiguous_even_with_stale_id() -> No
 
     league_conn = _FakeConn(
         "opta_women_league_rankings",
-        [(comp_id, date(2026, 12, 17), datetime.now(UTC), datetime.now(UTC), 84.2, 88.0, 90.1, 1, 12, "source_reported")],
+        [
+            (
+                comp_id,
+                date(2026, 12, 17),
+                datetime.now(UTC),
+                datetime.now(UTC),
+                84.2,
+                88.0,
+                90.1,
+                1,
+                12,
+                "source_reported",
+            )
+        ],
     )
     leagues = load_opta_league_observations(league_conn, gender="WOMEN")
     assert comp_id in leagues
