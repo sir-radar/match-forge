@@ -83,6 +83,17 @@ export type ProviderRemediationItem = {
   completed_at?: string | null;
 };
 
+export type ProviderReinstatementResponse = {
+  provider: string;
+  control_seq: number;
+  requirements: Array<{
+    key: string;
+    met: boolean;
+    count?: number;
+    open?: number;
+  }>;
+};
+
 export async function postProviderIntegrity(path: string, body: object): Promise<Record<string, unknown>> {
   const response = await fetch(`/admin/api/${path}`, {
     method: "POST",

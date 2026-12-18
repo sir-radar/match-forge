@@ -205,6 +205,7 @@ class ProviderDecision:
     origin: str = "OPERATION"
     policy_version: str | None = None
     incident_id: str | None = None
+    owner_confirmation_id: str | None = None
 
     def validate(self) -> None:
         """Refuse a malformed decision before it reaches the ledger, which checks again."""
@@ -274,6 +275,7 @@ class ProviderDecision:
             "assessment_id",
             "policy_version",
             "incident_id",
+            "owner_confirmation_id",
         ):
             if (value := getattr(self, key)) is not None:
                 decision[key] = value
