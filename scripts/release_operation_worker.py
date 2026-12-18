@@ -311,6 +311,7 @@ class Worker:
         self._waiting_since: datetime | None = None
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
         self._save_lock = threading.Lock()
+        self._active_operation_keys: set[str] = set()
         self.scheduler = OperationScheduler(
             self.directory, db_connect=self._scheduler_db_connect, clock=lambda: self.now()
         )
@@ -761,21 +762,41 @@ class Worker:
         return self.cutover_waiting() or self.is_pause_requested(key)
 
     def write_active_operation(self, key: str) -> None:
-        """Record which operation this worker process is currently executing."""
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(
-            self.directory / operations.ACTIVE_OPERATION_FILE,
-            {
-                "operation_id": key,
-                "pid": os.getpid(),
-                "started_at": iso(self.now()),
-            },
-        )
+        """Record which operation(s) this worker process is currently executing."""
+        with self._save_lock:
+            self._active_operation_keys.add(key)
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private(
+                self.directory / operations.ACTIVE_OPERATION_FILE,
+                {
+                    "operation_id": key,
+                    "operation_ids": sorted(self._active_operation_keys),
+                    "pid": os.getpid(),
+                    "started_at": iso(self.now()),
+                },
+            )
 
-    def clear_active_operation(self) -> None:
-        """Remove the active-operation marker for this worker."""
-        with contextlib.suppress(OSError):
-            (self.directory / operations.ACTIVE_OPERATION_FILE).unlink(missing_ok=True)
+    def clear_active_operation(self, key: str | None = None) -> None:
+        """Remove the active-operation marker for this worker when all active steps finish."""
+        with self._save_lock:
+            if key is not None:
+                self._active_operation_keys.discard(key)
+            else:
+                self._active_operation_keys.clear()
+            if self._active_operation_keys:
+                remaining_key = sorted(self._active_operation_keys)[0]
+                write_private(
+                    self.directory / operations.ACTIVE_OPERATION_FILE,
+                    {
+                        "operation_id": remaining_key,
+                        "operation_ids": sorted(self._active_operation_keys),
+                        "pid": os.getpid(),
+                        "started_at": iso(self.now()),
+                    },
+                )
+            else:
+                with contextlib.suppress(OSError):
+                    (self.directory / operations.ACTIVE_OPERATION_FILE).unlink(missing_ok=True)
 
     def stop_paused_job(self, job: dict[str, Any], progress: dict[str, Any]) -> None:
         """Stop a detached job for a paused operation, escalating after stop grace."""
@@ -1083,7 +1104,7 @@ class Worker:
             try:
                 done = self.execute(operation, activation, progress, running)
             finally:
-                self.clear_active_operation()
+                self.clear_active_operation(key)
             # Measured, not assumed from the declared batch size (Admin, #929).
             spent = round(time.monotonic() - step_started, 1)
             longest = max(spent, float((progress.get("step_seconds") or {}).get("max", 0)))
