@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // A calculated table says its rules are unverified; a provider table is
@@ -75,5 +76,50 @@ func TestDatabaseStandingsServeTheMergedTeamAndRestoreItOnReversal(t *testing.T)
 	decide("REVERSED", &merge)
 	if row := first(); row.TeamID != listed || row.Points != 3 {
 		t.Fatalf("reversed row = %+v, want listed team %s", row, listed)
+	}
+}
+
+func TestDatabaseStandingsAtFallsBackToSnapshotAndResolvesCompetitionRoot(t *testing.T) {
+	pool := servingDatabasePool(t)
+	store := NewPostgresProductStore(pool)
+	ctx := context.Background()
+	competition, home, away, _ := seedServingFixtureIdentities(t, pool, "Standings snapshot fallback")
+
+	var redirected string
+	if err := pool.QueryRow(ctx, `INSERT INTO football.competitions DEFAULT VALUES RETURNING id::text`).Scan(&redirected); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, pool, `INSERT INTO football.product_competitions(competition_id,name,country,continent,division,competition_type,season_label,availability_status,source_roles,updated_at)
+		VALUES($1,'Redirected','England','Europe','1','LEAGUE','2026','SOURCE_DATA_INCOMPLETE','{}'::jsonb,now())`, redirected)
+	mustExec(t, pool, `INSERT INTO football.competition_identity_redirects(competition_id,root_competition_id,rule,evidence,evidence_sha256)
+		VALUES($1,$2,'crosswalk_successor_v1','{}',repeat('c',64))`, redirected, competition)
+
+	kickoff := time.Now().UTC().Add(-2 * time.Hour)
+	for position, team := range []string{home, away} {
+		mustExec(t, pool, `INSERT INTO football.product_standings (competition_id,team_id,position,played,won,drawn,lost,
+			goals_for,goals_against,goal_difference,points,source_provider_code,updated_at)
+			VALUES ($1,$2,$3,5,3,1,1,9,4,5,10,'soccerway',$4)`, competition, team, position+1, kickoff.Add(time.Hour))
+	}
+
+	var snapshotID string
+	err := pool.QueryRow(ctx, `INSERT INTO football.product_standings_snapshots
+		(competition_id,season_label,stage,group_name,source_provider_code,source_kind,captured_at,validation_status,team_count,content_sha256)
+		VALUES ($1,'2026','','','soccerway','PROVIDER_OBSERVED',$2,'COMPLETE',2,repeat('d',64))
+		RETURNING snapshot_id::text`, competition, kickoff.Add(-30*time.Minute)).Scan(&snapshotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for position, team := range []string{home, away} {
+		mustExec(t, pool, `INSERT INTO football.product_standings_snapshot_entries
+			(snapshot_id,team_id,position,played,won,drawn,lost,goals_for,goals_against,goal_difference,points)
+			VALUES ($1,$2,$3,4,2,1,1,7,4,3,7)`, snapshotID, team, position+1)
+	}
+
+	rows, err := store.standingsAt(ctx, redirected, kickoff)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("standingsAt(redirected, kickoff) = %+v, %v", rows, err)
+	}
+	if rows[0].Played != 4 || rows[0].Points != 7 {
+		t.Fatalf("expected pre-kickoff snapshot row (played=4, points=7), got %+v", rows[0])
 	}
 }

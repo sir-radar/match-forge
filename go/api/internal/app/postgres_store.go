@@ -547,14 +547,23 @@ func attachEventTeams(events []LiveEvent, homeID, awayID, provider string) {
 }
 
 func (store *PostgresProductStore) FixtureContext(ctx context.Context, fixtureID string) (MatchContext, error) {
-	var competitionID string
+	var resolvedFixtureID, competitionID string
 	var kickoffAt, knowledgeCutoff time.Time
 	var payload []byte
 	var digest *string
-	err := store.pool.QueryRow(ctx, `SELECT f.competition_id::text,
-        f.kickoff_at,
-        LEAST(f.kickoff_at,statement_timestamp()),report.record_bytes,report.record_sha256
-        FROM football.product_fixtures f
+	err := store.pool.QueryRow(ctx, `
+        WITH resolved AS (
+            SELECT COALESCE(
+                (SELECT s.successor_fixture_id FROM football.product_fixture_successors s WHERE s.member_fixture_id = $1::uuid),
+                $1::uuid
+            ) AS fixture_id
+        )
+        SELECT f.fixture_id::text,
+               football.product_competition_root(f.competition_id)::text,
+               f.kickoff_at,
+               LEAST(f.kickoff_at,statement_timestamp()),report.record_bytes,report.record_sha256
+        FROM resolved res
+        JOIN football.product_fixtures f ON f.fixture_id = res.fixture_id
         CROSS JOIN LATERAL (SELECT football.public_context_source_v2(f.fixture_id) AS value) source
         LEFT JOIN LATERAL (
             -- A form-policy-v1 report for the current source wins. Until one is
@@ -567,8 +576,8 @@ func (store *PostgresProductStore) FixtureContext(ctx context.Context, fixtureID
                   encode(sha256(convert_to(football.public_context_source(f.fixture_id)::text,'UTF8')),'hex'))
             ORDER BY r.source_fingerprint=encode(sha256(convert_to(source.value::text,'UTF8')),'hex') DESC,
                      r.source_observed_at DESC,r.registered_at DESC,r.input_sha256 LIMIT 1
-        ) report ON true WHERE f.fixture_id=$1::uuid`, fixtureID).Scan(
-		&competitionID, &kickoffAt, &knowledgeCutoff, &payload, &digest)
+        ) report ON true`, fixtureID).Scan(
+		&resolvedFixtureID, &competitionID, &kickoffAt, &knowledgeCutoff, &payload, &digest)
 	if err != nil {
 		return MatchContext{}, productQueryError(err)
 	}
@@ -576,7 +585,7 @@ func (store *PostgresProductStore) FixtureContext(ctx context.Context, fixtureID
 	if err := decodeReadReport(payload, digest, &item); err != nil {
 		return item, err
 	}
-	if item.FixtureID != fixtureID {
+	if item.FixtureID != resolvedFixtureID {
 		return MatchContext{}, errors.New("stored context report identity mismatch")
 	}
 	standings, err := store.standingsAt(ctx, competitionID, kickoffAt)
@@ -877,7 +886,7 @@ func (store *PostgresProductStore) standingsAt(
 			-- so a merge shows the club once and a reversal restores the team it named.
 			JOIN football.product_teams t
 			  ON t.team_id = football.product_team_merge_at(s.team_id, statement_timestamp())
-			WHERE s.competition_id::text = $1 AND s.updated_at < $2
+			WHERE s.competition_id = football.product_competition_root($1::uuid) AND s.updated_at < $2
 			ORDER BY s.stage,
 			         s.group_name,
 			         football.product_team_merge_at(s.team_id, statement_timestamp()),
@@ -892,6 +901,55 @@ func (store *PostgresProductStore) standingsAt(
 	if err != nil {
 		return nil, err
 	}
+	items, err := scanStandingRows(rows)
+	if err != nil || len(items) > 0 {
+		return items, err
+	}
+	// When product_standings has been refreshed past cutoff (e.g. a FINISHED fixture),
+	// fall back to the latest COMPLETE snapshot captured at or before cutoff.
+	snapRows, err := store.pool.Query(ctx, `
+		WITH latest_snaps AS (
+			SELECT DISTINCT ON (sn.stage, sn.group_name)
+			       sn.snapshot_id, sn.stage, sn.group_name, sn.source_provider_code
+			FROM football.product_standings_snapshots sn
+			WHERE sn.competition_id = football.product_competition_root($1::uuid)
+			  AND sn.validation_status = 'COMPLETE'
+			  AND sn.captured_at <= $2
+			ORDER BY sn.stage,
+			         sn.group_name,
+			         (sn.source_provider_code <> 'matchforge_results') DESC,
+			         sn.captured_at DESC,
+			         sn.snapshot_id DESC
+		),
+		dedup AS (
+			SELECT DISTINCT ON (ls.stage, ls.group_name, football.product_team_merge_at(e.team_id, statement_timestamp()))
+			       e.position,
+			       t.team_id::text AS team_id,
+			       t.name,
+			       e.played, e.won, e.drawn, e.lost,
+			       e.goals_for, e.goals_against, e.goal_difference, e.points,
+			       ls.source_provider_code,
+			       ls.stage, ls.group_name
+			FROM latest_snaps ls
+			JOIN football.product_standings_snapshot_entries e ON e.snapshot_id = ls.snapshot_id
+			JOIN football.product_teams t
+			  ON t.team_id = football.product_team_merge_at(e.team_id, statement_timestamp())
+			ORDER BY ls.stage,
+			         ls.group_name,
+			         football.product_team_merge_at(e.team_id, statement_timestamp()),
+			         e.position ASC
+		)
+		SELECT position, team_id, name, played, won, drawn, lost,
+		       goals_for, goals_against, goal_difference, points, source_provider_code
+		FROM dedup
+		ORDER BY stage, group_name, position`, competitionID, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	return scanStandingRows(snapRows)
+}
+
+func scanStandingRows(rows pgx.Rows) ([]StandingRow, error) {
 	defer rows.Close()
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (StandingRow, error) {
 		var item StandingRow

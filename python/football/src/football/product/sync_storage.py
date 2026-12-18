@@ -176,10 +176,16 @@ class ProductStorageMixin(ProductIdentityMixin):
                             WHEN football.product_competitions.metadata_status = 'VERIFIED'
                                 AND lower(football.product_competitions.country) <> 'unknown'
                             THEN football.product_competitions.country
+                            WHEN lower(EXCLUDED.country) = 'unknown'
+                                AND lower(COALESCE(football.product_competitions.country, 'unknown')) <> 'unknown'
+                            THEN football.product_competitions.country
                             ELSE EXCLUDED.country END,
                         continent = CASE
                             WHEN football.product_competitions.metadata_status = 'VERIFIED'
                                 AND lower(football.product_competitions.continent) <> 'unknown'
+                            THEN football.product_competitions.continent
+                            WHEN lower(EXCLUDED.continent) = 'unknown'
+                                AND lower(COALESCE(football.product_competitions.continent, 'unknown')) <> 'unknown'
                             THEN football.product_competitions.continent
                             ELSE EXCLUDED.continent END,
                         geographic_scope = COALESCE(

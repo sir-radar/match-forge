@@ -1009,7 +1009,17 @@ def validate_snapshot_promotion(
         if _played_regression_detected(prev_played, new_played, overlap_ids):
             return _reject("PLAYED_REGRESSION")
 
-    if expected_team_ids and not table.group_name and len(expected_team_ids) >= 6:
+    has_prev_continuity = (
+        prev_count >= 6
+        and bool(prev_ids)
+        and len(overlap_ids) >= max(2, int(len(prev_ids) * 0.75))
+    )
+    if (
+        expected_team_ids
+        and not table.group_name
+        and len(expected_team_ids) >= 6
+        and not has_prev_continuity
+    ):
         min_expected = max(2, int(len(expected_team_ids) * 0.5))
         if (
             len(new_team_ids) < min_expected
