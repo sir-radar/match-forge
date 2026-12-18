@@ -47,12 +47,13 @@ type readCache struct {
 // half of MaxAge, so a key that is read keeps a value even while its revision
 // stays the same; entries older than MaxAge are never served.
 type cachePolicy struct {
-	Name     string
-	Version  int
-	MinAge   time.Duration
-	MaxAge   time.Duration
-	MaxBytes int
-	Timeout  time.Duration
+	Name           string
+	Version        int
+	MinAge         time.Duration
+	MaxAge         time.Duration
+	MaxBytes       int
+	Timeout        time.Duration
+	StrictRevision bool
 }
 
 type cacheEntry struct {
@@ -116,7 +117,7 @@ func (cache *readCache) Read(ctx context.Context, policy cachePolicy, revision s
 	key := cache.prefix + policy.key(parts...)
 	if entry, ok := cache.newest(ctx, key); ok {
 		age := time.Since(entry.ComputedAt)
-		if age >= 0 && age < policy.MaxAge {
+		if age >= 0 && age < policy.MaxAge && (!policy.StrictRevision || entry.Revision == revision) {
 			result := cacheResult{Value: entry.Value, ComputedAt: entry.ComputedAt, Cached: true}
 			if age < policy.MinAge || (entry.Revision == revision && age < policy.MaxAge/2) {
 				cache.stats.hits.Add(1)

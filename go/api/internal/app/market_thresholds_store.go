@@ -5,11 +5,67 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const defaultInterpretationCacheMaxEntries = 4096
+
+// interpretationReportCache caches immutable parsed INTERPRETATION payloads
+// keyed by input_sha256 so repeated fixture-day loads do not re-fetch and
+// unmarshal ~111 KB report_bytes per forecast.
+type interpretationReportCache struct {
+	mu         sync.RWMutex
+	maxEntries int
+	entries    map[string]*projectedInterpretationReport
+	order      []string
+}
+
+func newInterpretationReportCache(maxEntries int) *interpretationReportCache {
+	if maxEntries <= 0 {
+		maxEntries = defaultInterpretationCacheMaxEntries
+	}
+	return &interpretationReportCache{
+		maxEntries: maxEntries,
+		entries:    make(map[string]*projectedInterpretationReport),
+	}
+}
+
+func (c *interpretationReportCache) get(sha string) (*projectedInterpretationReport, bool) {
+	if c == nil || sha == "" {
+		return nil, false
+	}
+	c.mu.RLock()
+	report, ok := c.entries[sha]
+	c.mu.RUnlock()
+	return report, ok
+}
+
+func (c *interpretationReportCache) set(sha string, report *projectedInterpretationReport) {
+	if c == nil || sha == "" || report == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[sha]; exists {
+		c.entries[sha] = report
+		return
+	}
+	if len(c.order) >= c.maxEntries {
+		evict := c.order[0]
+		c.order = c.order[1:]
+		delete(c.entries, evict)
+	}
+	c.entries[sha] = report
+	c.order = append(c.order, sha)
+}
+
+func (store *PostgresProductStore) getInterpCache() *interpretationReportCache {
+	return store.interpCache
+}
 
 func (store *PostgresProductStore) loadThresholdPolicyAndCatalogue(
 	ctx context.Context,
@@ -162,10 +218,10 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 		       e.created_at,
 		       e.forecast_horizon,
 		       e.probabilities,
-		       report.record_bytes
+		       COALESCE(report.input_sha256, '')
 		FROM eligible e
 		LEFT JOIN LATERAL (
-			SELECT r.record_bytes
+			SELECT r.input_sha256
 			FROM football.product_read_reports r
 			WHERE r.report_kind = 'INTERPRETATION'
 			  AND r.scope_id = e.forecast_id
@@ -180,8 +236,16 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 	}
 	defer rows.Close()
 
+	cache := store.getInterpCache()
+	var order []eligibleForecastRecord
+	var reportSHAs []string
+	var missingSHAs []string
+	missingSeen := make(map[string]struct{})
+	parsedBySHA := make(map[string]*projectedInterpretationReport)
+
 	for rows.Next() {
 		var rec eligibleForecastRecord
+		var reportSHA string
 		if err := rows.Scan(
 			&rec.FixtureID,
 			&rec.ForecastID,
@@ -190,14 +254,57 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 			&rec.CreatedAt,
 			&rec.ForecastHorizon,
 			&rec.ProbabilitiesJSON,
-			&rec.Interpretation,
+			&reportSHA,
 		); err != nil {
 			return nil, err
 		}
-		result[rec.FixtureID] = append(result[rec.FixtureID], rec)
+		if reportSHA != "" {
+			if cached, ok := cache.get(reportSHA); ok {
+				rec.ParsedInterpretation = cached
+			} else if _, seen := missingSeen[reportSHA]; !seen {
+				missingSeen[reportSHA] = struct{}{}
+				missingSHAs = append(missingSHAs, reportSHA)
+			}
+		}
+		order = append(order, rec)
+		reportSHAs = append(reportSHAs, reportSHA)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+
+	if len(missingSHAs) > 0 {
+		reportRows, err := querier.Query(ctx, `
+			SELECT input_sha256, record_bytes
+			FROM football.product_read_reports
+			WHERE input_sha256 = ANY($1::text[])
+		`, missingSHAs)
+		if err != nil {
+			return nil, productQueryError(err)
+		}
+		defer reportRows.Close()
+		for reportRows.Next() {
+			var sha string
+			var raw []byte
+			if err := reportRows.Scan(&sha, &raw); err != nil {
+				return nil, err
+			}
+			var parsed projectedInterpretationReport
+			if err := json.Unmarshal(raw, &parsed); err == nil {
+				parsedBySHA[sha] = &parsed
+				cache.set(sha, &parsed)
+			}
+		}
+		if err := reportRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	for i := range order {
+		if order[i].ParsedInterpretation == nil && reportSHAs[i] != "" {
+			order[i].ParsedInterpretation = parsedBySHA[reportSHAs[i]]
+		}
+		result[order[i].FixtureID] = append(result[order[i].FixtureID], order[i])
 	}
 	return result, nil
 }

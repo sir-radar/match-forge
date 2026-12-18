@@ -103,10 +103,10 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
         <StatusFilters groups={statusGroups} value={filters.status} onChange={(status) => setFilters({ ...filters, status })} />
         <FixtureFilters filters={filters} setFilters={setFilters} competitions={competitions.data ?? []} reset={reset} />
         {competitions.error && <ResourceError message={`Competition filters unavailable: ${competitions.error}`} retry={competitions.retry} />}
-        <FixtureCount groups={groups} state={fixtures} />
+        <FixtureCount date={date} groups={groups} state={fixtures} />
         <DuplicateWorkbenchLauncher />
         <div className="engine-strip"><Icon name="monitoring" /><b>Probability engine</b><i>Real published MatchForge forecast data · no bookmaker odds</i></div>
-        <FixtureResults state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} changes={changes} now={now} competitionIntegrity={competitionIntegrity} />
+        <FixtureResults date={date} state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} changes={changes} now={now} competitionIntegrity={competitionIntegrity} />
       </section>
     </div>
     </DuplicateSelectionProvider>
@@ -134,10 +134,15 @@ function useMinuteClock() {
   return now;
 }
 
-function FixtureCount({ groups, state }: { groups: FixtureGroup[]; state: FixtureDayState }) {
+function FixtureCount({ date, groups, state }: { date: string; groups: FixtureGroup[]; state: FixtureDayState }) {
   const count = fixtureCount(groups);
-  const label = state.data === null ? "Loading fixture count…" : `${count} matching ${count === 1 ? "fixture" : "fixtures"} of ${fixtureCount(state.data)}`;
-  return <p className="fixture-count"><span role="status">{label}{state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
+  const showingPreviousDate = state.loadedDate !== null && state.loadedDate !== date;
+  const label = state.data === null
+    ? "Loading fixture count…"
+    : showingPreviousDate && state.refreshing
+      ? `Loading fixtures for ${date}… (showing ${state.loadedDate})`
+      : `${count} matching ${count === 1 ? "fixture" : "fixtures"} of ${fixtureCount(state.data)}`;
+  return <p className="fixture-count"><span role="status">{label}{!showingPreviousDate && state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
 }
 
 function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, highProbSettlement, duplicateResolution, dateCorrection }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; highProbSettlement: HighProbabilitySettlementControl; duplicateResolution: DuplicateResolutionControl; dateCorrection: FixtureDateCorrectionControl }) {
@@ -192,11 +197,16 @@ function possibleFixtureDuplicates(groups: FixtureGroup[]) {
   return possibleDuplicates;
 }
 
-function FixtureResults({ state, expanded, setExpanded, groups, changes, now, competitionIntegrity }: { state: FixtureDayState; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number; competitionIntegrity: CompetitionIntegrityControls }) {
+function FixtureResults({ date, state, expanded, setExpanded, groups, changes, now, competitionIntegrity }: { date: string; state: FixtureDayState; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number; competitionIntegrity: CompetitionIntegrityControls }) {
   const possibleDuplicates = useMemo(() => possibleFixtureDuplicates(state.data ?? []), [state.data]);
   if (state.loading) return <ResourceLoading label="Loading fixtures" />;
   if (state.error && state.data === null) return <ResourceError message={state.error} retry={state.retry} />;
-  const refreshError = state.error && <ResourceError message={`Showing previously loaded fixtures. Refresh failed: ${state.error}`} retry={state.retry} />;
+  const staleDateBanner = state.error
+    ? state.loadedDate && state.loadedDate !== date
+      ? `Could not load fixtures for ${date}: ${state.error}. Showing previously loaded fixtures for ${state.loadedDate}.`
+      : `Showing previously loaded fixtures. Refresh failed: ${state.error}`
+    : null;
+  const refreshError = staleDateBanner && <ResourceError message={staleDateBanner} retry={state.retry} />;
   if (!groups.length) return <>{refreshError}<EmptyState title="No fixtures found" detail="No fixtures match the selected date and filters. Lower the minimum probability, change the result or use Reset Filters." /></>;
   return <>
     {refreshError}

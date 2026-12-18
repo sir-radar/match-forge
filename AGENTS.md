@@ -45,7 +45,7 @@ Every normal PR adds one uniquely named declaration at `infrastructure/release/o
 
 For any frontend work under `./web`, follow `docs/frontend-engineering.md` before making changes. The matching `./web/ui-designs/**/*.html` files are the authoritative UI design references; images and screenshots are secondary, subject to explicit owner requirements and approved functional contracts.
 
-For backend work (Python data/modelling, Rust simulation, Go serving/operations, SQL migrations, persistence, and background jobs), follow `docs/backend-engineering.md` before making changes. The root guide and approved architecture, contracts, and phase gates remain authoritative.
+For backend work (Python data/modelling, Rust simulation, Go serving/operations, SQL migrations, persistence, and background jobs), follow `docs/backend-engineering.md` before making changes (including its [Fixture read-path reliability contract](docs/backend-engineering.md#fixture-read-path-reliability-contract) for `GET /v1/fixtures` changes). The root guide and approved architecture, contracts, and phase gates remain authoritative.
 
 Resolve implementation conflicts in this order unless the repository owner explicitly changes the priority:
 

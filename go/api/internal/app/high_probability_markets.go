@@ -221,14 +221,15 @@ func validateThresholdPct(raw *float64) (float64, error) {
 }
 
 type eligibleForecastRecord struct {
-	FixtureID         string
-	ForecastID        string
-	ModelID           string
-	ModelVersion      string
-	CreatedAt         time.Time
-	ForecastHorizon   string
-	ProbabilitiesJSON []byte
-	Interpretation    []byte
+	FixtureID            string
+	ForecastID           string
+	ModelID              string
+	ModelVersion         string
+	CreatedAt            time.Time
+	ForecastHorizon      string
+	ProbabilitiesJSON    []byte
+	Interpretation       []byte
+	ParsedInterpretation *projectedInterpretationReport
 }
 
 type projectedInterpretationReport struct {
@@ -494,75 +495,86 @@ func disambiguateSelection(
 	return selKey, selLabel
 }
 
+func extractReportCandidateSelections(
+	report *projectedInterpretationReport,
+	catalogue map[string]MarketCatalogueEntry,
+	homeName, awayName string,
+) []candidateMarketSelection {
+	out := make([]candidateMarketSelection, 0, len(report.Markets)*2)
+	for _, market := range report.Markets {
+		if market.MarketID == "TOTAL_GOALS" || strings.HasPrefix(market.MarketID, "TOTAL_GOALS_") {
+			for _, sel := range market.Selections {
+				if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
+					continue
+				}
+				resolvedID, defaultName, selKey, selLabel, ok := resolveTotalGoalsCandidate(market, sel)
+				if !ok {
+					continue
+				}
+				catEntry, enabled := isProductionEnabledMarket(catalogue, resolvedID)
+				if !enabled {
+					continue
+				}
+				marketName := canonicalHighProbMarketName(resolvedID, catEntry.DisplayName, defaultName)
+				category := "GOALS"
+				if catEntry.Category != "" {
+					category = catEntry.Category
+				}
+				out = append(out, candidateMarketSelection{
+					MarketID:       resolvedID,
+					MarketName:     marketName,
+					Category:       category,
+					SelectionKey:   selKey,
+					SelectionLabel: selLabel,
+					Probability:    *sel.Probability,
+				})
+			}
+			continue
+		}
+
+		catEntry, ok := isProductionEnabledMarket(catalogue, market.MarketID)
+		if !ok {
+			continue
+		}
+		marketName := canonicalHighProbMarketName(
+			market.MarketID,
+			catEntry.DisplayName,
+			substituteTeamPlaceholders(market.Label, homeName, awayName),
+		)
+		category := market.Group
+		if catEntry.Category != "" {
+			category = catEntry.Category
+		}
+		for _, sel := range market.Selections {
+			if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
+				continue
+			}
+			selKey, selLabel := disambiguateSelection(market, sel, homeName, awayName)
+			out = append(out, candidateMarketSelection{
+				MarketID:       market.MarketID,
+				MarketName:     marketName,
+				Category:       category,
+				SelectionKey:   selKey,
+				SelectionLabel: selLabel,
+				Probability:    *sel.Probability,
+			})
+		}
+	}
+	return out
+}
+
 func extractCandidateSelections(
 	record eligibleForecastRecord,
 	catalogue map[string]MarketCatalogueEntry,
 	homeName, awayName string,
 ) []candidateMarketSelection {
+	if record.ParsedInterpretation != nil && len(record.ParsedInterpretation.Markets) > 0 {
+		return extractReportCandidateSelections(record.ParsedInterpretation, catalogue, homeName, awayName)
+	}
 	if len(record.Interpretation) > 0 {
 		var report projectedInterpretationReport
 		if err := json.Unmarshal(record.Interpretation, &report); err == nil && len(report.Markets) > 0 {
-			out := make([]candidateMarketSelection, 0, len(report.Markets)*2)
-			for _, market := range report.Markets {
-				if market.MarketID == "TOTAL_GOALS" || strings.HasPrefix(market.MarketID, "TOTAL_GOALS_") {
-					for _, sel := range market.Selections {
-						if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
-							continue
-						}
-						resolvedID, defaultName, selKey, selLabel, ok := resolveTotalGoalsCandidate(market, sel)
-						if !ok {
-							continue
-						}
-						catEntry, enabled := isProductionEnabledMarket(catalogue, resolvedID)
-						if !enabled {
-							continue
-						}
-						marketName := canonicalHighProbMarketName(resolvedID, catEntry.DisplayName, defaultName)
-						category := "GOALS"
-						if catEntry.Category != "" {
-							category = catEntry.Category
-						}
-						out = append(out, candidateMarketSelection{
-							MarketID:       resolvedID,
-							MarketName:     marketName,
-							Category:       category,
-							SelectionKey:   selKey,
-							SelectionLabel: selLabel,
-							Probability:    *sel.Probability,
-						})
-					}
-					continue
-				}
-
-				catEntry, ok := isProductionEnabledMarket(catalogue, market.MarketID)
-				if !ok {
-					continue
-				}
-				marketName := canonicalHighProbMarketName(
-					market.MarketID,
-					catEntry.DisplayName,
-					substituteTeamPlaceholders(market.Label, homeName, awayName),
-				)
-				category := market.Group
-				if catEntry.Category != "" {
-					category = catEntry.Category
-				}
-				for _, sel := range market.Selections {
-					if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
-						continue
-					}
-					selKey, selLabel := disambiguateSelection(market, sel, homeName, awayName)
-					out = append(out, candidateMarketSelection{
-						MarketID:       market.MarketID,
-						MarketName:     marketName,
-						Category:       category,
-						SelectionKey:   selKey,
-						SelectionLabel: selLabel,
-						Probability:    *sel.Probability,
-					})
-				}
-			}
-			return out
+			return extractReportCandidateSelections(&report, catalogue, homeName, awayName)
 		}
 	}
 

@@ -605,17 +605,29 @@ func loadObservedStandingsSnapshots(
 	minWindowStart, maxKickoff time.Time,
 ) (map[string][]*standingSnapshot, error) {
 	rows, err := querier.Query(ctx, `
+		WITH current_merges AS (
+			SELECT absorbed_team_id, survivor_team_id
+			FROM (
+				SELECT DISTINCT ON (absorbed_team_id) absorbed_team_id, survivor_team_id, disposition
+				FROM football.product_team_merge_decisions
+				WHERE decided_at <= statement_timestamp()
+				ORDER BY absorbed_team_id, decided_at DESC, decision_id DESC
+			) latest
+			WHERE disposition = 'MERGED'
+		)
 		SELECT s.snapshot_id::text,
 		       s.competition_id::text,
 		       s.season_label,
 		       s.stage,
 		       s.group_name,
 		       s.captured_at,
-		       football.product_team_merge_at(e.team_id, statement_timestamp())::text,
+		       COALESCE(cm.survivor_team_id, e.team_id)::text,
 		       e.position
 		FROM football.product_standings_snapshots s
 		JOIN football.product_standings_snapshot_entries e
 		  ON e.snapshot_id = s.snapshot_id
+		LEFT JOIN current_merges cm
+		  ON cm.absorbed_team_id = e.team_id
 		WHERE s.competition_id = ANY($1::uuid[])
 		  AND s.source_kind = $2
 		  AND s.validation_status = 'COMPLETE'
@@ -663,10 +675,22 @@ func loadLegacyStandingsFallback(
 	compIDs []string,
 ) (*standingTableIndex, error) {
 	rows, err := querier.Query(ctx, `
+		WITH current_merges AS (
+			SELECT absorbed_team_id, survivor_team_id
+			FROM (
+				SELECT DISTINCT ON (absorbed_team_id) absorbed_team_id, survivor_team_id, disposition
+				FROM football.product_team_merge_decisions
+				WHERE decided_at <= statement_timestamp()
+				ORDER BY absorbed_team_id, decided_at DESC, decision_id DESC
+			) latest
+			WHERE disposition = 'MERGED'
+		)
 		SELECT s.competition_id::text,
-		       football.product_team_merge_at(s.team_id, statement_timestamp())::text,
+		       COALESCE(cm.survivor_team_id, s.team_id)::text,
 		       s.position, s.stage, s.group_name, s.season_label, s.updated_at
 		FROM football.product_standings s
+		LEFT JOIN current_merges cm
+		  ON cm.absorbed_team_id = s.team_id
 		WHERE s.competition_id = ANY($1::uuid[])
 		  AND s.source_provider_code <> $2
 		  AND s.position > 0

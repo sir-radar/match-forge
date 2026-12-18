@@ -13,10 +13,19 @@ import { checkpointOffset } from "@/lib/live-events";
 
 const REFETCH_DELAY = 250;
 const MAX_TARGETED = 100;
-const REQUEST_TIMEOUT = 10_000;
+const REQUEST_TIMEOUT = 15_000;
 const MAX_RETRY_DELAY = 30_000;
+const SNAPSHOT_RETRY_DELAYS = [250, 500] as const;
 
-type DayState = { date: string; groups: FixtureGroup[] | null; checkpoint: string | null; loading: boolean; refreshing: boolean; error: string | null };
+type DayState = {
+  date: string;
+  loadedDate: string | null;
+  groups: FixtureGroup[] | null;
+  checkpoint: string | null;
+  loading: boolean;
+  refreshing: boolean;
+  error: string | null;
+};
 
 type FixtureChangeListener = (event: ProductEvent) => void;
 
@@ -61,20 +70,30 @@ function patchFreshness(groups: FixtureGroup[], event: ProductEvent, deadline: s
 }
 
 export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListener, onSnapshotRecovery?: () => void) {
-  const [state, setState] = useState<DayState>({ date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null });
+  const [state, setState] = useState<DayState>({ date, loadedDate: null, groups: null, checkpoint: null, loading: true, refreshing: false, error: null });
   const versions = useRef(new Map<string, number>());
   const offsets = useRef(new Map<string, number>());
   const pending = useRef(new Set<string>());
   const targeted = useRef<{ controller: AbortController; ids: Set<string> } | null>(null);
   const snapshot = useRef<AbortController | null>(null);
   const snapshotDue = useRef(false);
+  const snapshotRetries = useRef(0);
+  const snapshotRetryTimer = useRef<number | null>(null);
   const failures = useRef(0);
   const timer = useRef<number | null>(null);
   const listener = useRef(onFixtureChange);
   const snapshotRecovered = useRef(onSnapshotRecovery);
   const flushLater = useRef<() => void>(() => undefined);
   const loadLater = useRef<() => void>(() => undefined);
+  const retryLoadLater = useRef<() => void>(() => undefined);
   const liveStatus = useLiveStatus();
+
+  const clearSnapshotRetry = useCallback(() => {
+    if (snapshotRetryTimer.current !== null) {
+      window.clearTimeout(snapshotRetryTimer.current);
+      snapshotRetryTimer.current = null;
+    }
+  }, []);
 
   const scheduleTargeted = useCallback((delay: number) => {
     timer.current ??= window.setTimeout(() => flushLater.current(), delay);
@@ -89,6 +108,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
       snapshotDue.current ||= afterCurrent;
       return;
     }
+    clearSnapshotRetry();
     snapshotDue.current = false;
     snapshot.current?.abort();
     if (targeted.current) {
@@ -102,23 +122,45 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
       if (snapshot.current !== controller) return;
       setState((previous) => previous.date === date
         ? { ...previous, loading: previous.groups === null, refreshing: previous.groups !== null && !background, error: null }
-        : { date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null });
+        : {
+            date,
+            loadedDate: previous.loadedDate,
+            groups: previous.groups,
+            checkpoint: null,
+            loading: previous.groups === null,
+            refreshing: previous.groups !== null,
+            error: null,
+          });
     });
     api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE }), requestSignal(controller))
       .then((day: FixtureDay) => {
         if (snapshot.current !== controller || controller.signal.aborted) return;
+        snapshotRetries.current = 0;
         const offset = checkpointOffset(day.checkpoint, fixtureDayScope(date) ?? "");
         const unconfirmed = new Set([...offsets.current].filter(([, eventOffset]) => offset !== null && eventOffset > offset).map(([id]) => id));
         setState((previous) => ({
-          date, checkpoint: previous.date === date && previous.checkpoint ? previous.checkpoint : day.checkpoint,
-          groups: previous.date === date && previous.groups ? mergeFixtures(previous.groups, day.groups, idsOf(previous.groups, unconfirmed)) : day.groups,
-          loading: false, refreshing: false, error: null,
+          date,
+          loadedDate: date,
+          checkpoint: previous.loadedDate === date && previous.checkpoint ? previous.checkpoint : day.checkpoint,
+          groups: previous.loadedDate === date && previous.groups ? mergeFixtures(previous.groups, day.groups, idsOf(previous.groups, unconfirmed)) : day.groups,
+          loading: false,
+          refreshing: false,
+          error: null,
         }));
         if (background) snapshotRecovered.current?.();
       })
       .catch((error: unknown) => {
         if (snapshot.current !== controller || controller.signal.aborted) return;
-        setState((previous) => ({ ...previous, loading: false, refreshing: false, error: error instanceof Error ? error.message : "Request failed" }));
+        if (!background && snapshotRetries.current < SNAPSHOT_RETRY_DELAYS.length && isTransientSnapshotError(error)) {
+          const delay = SNAPSHOT_RETRY_DELAYS[snapshotRetries.current];
+          snapshotRetries.current += 1;
+          snapshotRetryTimer.current = window.setTimeout(() => {
+            snapshotRetryTimer.current = null;
+            retryLoadLater.current();
+          }, delay);
+          return;
+        }
+        setState((previous) => ({ ...previous, loading: false, refreshing: false, error: formatFixtureRequestError(error) }));
       })
       .finally(() => {
         if (snapshot.current !== controller) return;
@@ -126,17 +168,22 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
         if (snapshotDue.current) loadLater.current();
         else if (pending.current.size > 0) scheduleTargeted(REFETCH_DELAY);
       });
-  }, [date, scheduleTargeted]);
+  }, [clearSnapshotRetry, date, scheduleTargeted]);
 
-  useEffect(() => { loadLater.current = () => load(true); }, [load]);
+  useEffect(() => {
+    loadLater.current = () => load(true);
+    retryLoadLater.current = () => load(false);
+  }, [load]);
 
   useEffect(() => {
     versions.current = new Map();
     offsets.current = new Map();
     pending.current = new Set();
     failures.current = 0;
+    snapshotRetries.current = 0;
     load(false);
     return () => {
+      clearSnapshotRetry();
       snapshot.current?.abort();
       targeted.current?.controller.abort();
       snapshot.current = null;
@@ -145,7 +192,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
       if (timer.current !== null) window.clearTimeout(timer.current);
       timer.current = null;
     };
-  }, [load]);
+  }, [clearSnapshotRetry, load]);
 
   const flush = useCallback(() => {
     timer.current = null;
@@ -205,7 +252,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   }, [scheduleTargeted]);
 
   const scope = fixtureDayScope(date);
-  useLiveScope(state.date === date && state.checkpoint ? scope : null, state.checkpoint, {
+  useLiveScope(state.date === date && state.loadedDate === date && state.checkpoint ? scope : null, state.checkpoint, {
     onChange: (event) => {
       if (event.entity_type !== "fixture") return;
       if ((versions.current.get(event.entity_id) ?? 0) >= event.version) return;
@@ -229,7 +276,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     onResume: () => { load(true, true); },
   });
 
-  const hasUnsettled = state.date === date && state.groups?.some((group) => group.fixtures.some((fixture) => {
+  const hasUnsettled = state.date === date && state.loadedDate === date && state.groups?.some((group) => group.fixtures.some((fixture) => {
     if (["LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status)) return true;
     if (fixture.status !== "SCHEDULED") return false;
     const untilKickoff = Date.parse(fixture.kickoff_at) - Date.now();
@@ -245,10 +292,33 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     return () => window.clearInterval(timer);
   }, [hasUnsettled, load, safetyInterval, state.error]);
 
-  const retry = useCallback(() => { load(false); }, [load]);
+  const retry = useCallback(() => {
+    snapshotRetries.current = SNAPSHOT_RETRY_DELAYS.length;
+    clearSnapshotRetry();
+    load(false);
+  }, [clearSnapshotRetry, load]);
   const refresh = useCallback(() => { load(true); }, [load]);
-  const current = state.date === date ? state : { date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null };
-  return { data: current.groups, loading: current.loading, refreshing: current.refreshing, error: current.error, live: current.checkpoint !== null, retry, refresh };
+  const current = state.date === date
+    ? state
+    : {
+        date,
+        loadedDate: state.loadedDate,
+        groups: state.groups,
+        checkpoint: null,
+        loading: state.groups === null,
+        refreshing: state.groups !== null,
+        error: null,
+      };
+  return {
+    data: current.groups,
+    loadedDate: current.loadedDate,
+    loading: current.loading,
+    refreshing: current.refreshing,
+    error: current.error,
+    live: current.checkpoint !== null && current.loadedDate === date,
+    retry,
+    refresh,
+  };
 }
 
 function idsOf(groups: FixtureGroup[], excluded: Set<string>): Set<string> {
@@ -262,6 +332,28 @@ function freshnessTimes(event: ProductEvent): [string, string] | null {
 
 function dateValue(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function isTransientSnapshotError(error: unknown): boolean {
+  const name = typeof error === "object" && error !== null && "name" in error ? (error as { name?: unknown }).name : undefined;
+  if (name === "AbortError") return false;
+  const status = typeof error === "object" && error !== null && "status" in error ? (error as { status?: unknown }).status : undefined;
+  if (typeof status === "number") {
+    return status === 408 || status === 429 || status >= 500;
+  }
+  return true;
+}
+
+function formatFixtureRequestError(error: unknown): string {
+  if (typeof error === "object" && error !== null) {
+    const name = "name" in error ? (error as { name?: unknown }).name : undefined;
+    const message = "message" in error ? (error as { message?: unknown }).message : undefined;
+    if (name === "TimeoutError" || (typeof message === "string" && /timed out/i.test(message))) {
+      return "Fixture request timed out. Please retry.";
+    }
+    if (typeof message === "string" && message.length > 0) return message;
+  }
+  return "Request failed";
 }
 
 function requestSignal(controller: AbortController): AbortSignal {

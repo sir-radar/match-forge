@@ -67,3 +67,13 @@
 - Use established structured logs, metrics, and tracing with request/job correlation where supported. Record useful failures and provenance without leaking secrets or creating unbounded high-volume logs.
 - Before delivery, verify the applicable contracts, migrations, type/lint/static checks, unit/integration tests, concurrency/idempotency behavior, and required phase gates using the root `AGENTS.md` validation policy.
 - Confirm no duplicated business logic, speculative dependency, bypassed security check, hidden fallback, non-deterministic test, or unapproved cross-language responsibility was introduced. Report meaningful trade-offs and any unresolved limitations.
+
+### Fixture read-path reliability contract
+
+Date navigation on the Fixtures page (`GET /v1/fixtures`) is a core product operation and must remain fast, bounded, and independent of external provider or background sync workloads:
+
+- Ordinary fixture reads must serve strictly from MatchForge's local read models (`football.product_visible_fixtures` / `football.fixture_visible_read_model`) and never wait on external provider network calls, recommendation generation, or sync runs.
+- Historical matches (finished, postponed, cancelled, or no longer returned by active providers) must remain retrievable under their canonical identity and `Africa/Lagos` match-day boundaries.
+- Queries on the fixture-day path must remain date-bounded, indexed, and constant in query count (no per-fixture N+1 queries, no uncached large JSONB/report blob reads, and no un-gated lateral scans).
+- New enrichments must not silently expand payload size, request fan-out, or DB CPU; measure query plans and response times on representative high-volume match days before and after any change to the fixture-loading path.
+- Response caching (`readCache` with `StrictRevision: true`) must key by date, timezone, and all active filters, and invalidate immediately when the `fixtures:<date>` checkpoint, serving route, or threshold policy changes.
