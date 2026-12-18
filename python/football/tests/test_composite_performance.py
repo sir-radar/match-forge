@@ -223,8 +223,10 @@ def test_single_fixture_many_selections_counts_as_one_observation() -> None:
     assert res.hp_raw_rate == pytest.approx((0.75 + 0.50) / 2.0)
 
 
-def test_db_refresh_fixture_summary_edge_cases_and_resumable_backfill() -> None:
-    """Controlled DB test (rolled back) covering all settlement states, dedup, retries & backfill."""
+def test_db_refresh_fixture_summary_edge_cases_and_resumable_backfill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Controlled DB test covering all settlement states, dedup, retries & mid-backfill resume."""
     db_url = os.environ.get("TEST_DATABASE_URL", "")
     if not db_url:
         pytest.skip("requires disposable superuser TEST_DATABASE_URL (make integration)")
@@ -397,12 +399,39 @@ def test_db_refresh_fixture_summary_edge_cases_and_resumable_backfill() -> None:
                 ).fetchone()
                 assert s1_retry == (5, 3, 2, 0, pytest.approx(3.0), pytest.approx(0.60))
 
-                # Delete summary row and verify idempotent chunked backfill
+                # Delete summary rows and commit synthetic data so backfill transactions see it.
                 cur.execute(
                     "DELETE FROM football.high_probability_fixture_summaries WHERE fixture_id = ANY(%s)",
                     ([fixture_id, fixture_id_2],),
                 )
-            # Re-run backfill inside same transaction-safe connection
+            conn.commit()
+
+            # Simulate an interruption on the 2nd fixture during chunked backfill (batch_size=1).
+            from football.product import high_probability_settlement as hps
+
+            real_refresh = hps._refresh_fixture_summary
+            call_count = 0
+
+            def _interrupt_on_second(cursor: object, fid: object) -> None:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 2:
+                    raise RuntimeError("simulated mid-backfill interruption")
+                real_refresh(cursor, fid)  # type: ignore[arg-type]
+
+            monkeypatch.setattr(hps, "_refresh_fixture_summary", _interrupt_on_second)
+            with pytest.raises(RuntimeError, match="simulated mid-backfill interruption"):
+                backfill_high_probability_fixture_summaries(conn, batch_size=1)
+
+            # Partial progress from batch 1 survived without corruption.
+            partial_count = conn.execute(
+                "SELECT COUNT(*) FROM football.high_probability_fixture_summaries WHERE fixture_id = ANY(%s)",
+                ([fixture_id, fixture_id_2],),
+            ).fetchone()
+            assert partial_count == (1,)
+
+            # Retry / resume cleanly without the injected failure -> idempotent completion.
+            monkeypatch.setattr(hps, "_refresh_fixture_summary", real_refresh)
             stats1 = backfill_high_probability_fixture_summaries(conn, batch_size=1)
             stats2 = backfill_high_probability_fixture_summaries(conn, batch_size=1)
             assert stats1["fixtures_refreshed"] >= 2
@@ -412,9 +441,23 @@ def test_db_refresh_fixture_summary_edge_cases_and_resumable_backfill() -> None:
                 (fixture_id,),
             ).fetchone()
             assert after == (5, pytest.approx(0.60))
+            after_2 = conn.execute(
+                "SELECT settled_selections, void_selections, fixture_score FROM football.high_probability_fixture_summaries WHERE fixture_id = %s",
+                (fixture_id_2,),
+            ).fetchone()
+            assert after_2 == (0, 1, None)
         finally:
             conn.rollback()
             with conn.transaction(), conn.cursor() as cleanup:
+                cleanup.execute("SET LOCAL session_replication_role = replica")
+                cleanup.execute(
+                    "DELETE FROM football.high_probability_fixture_summaries WHERE fixture_id = ANY(%s)",
+                    ([fixture_id, fixture_id_2],),
+                )
+                cleanup.execute(
+                    "DELETE FROM football.high_probability_prediction_settlements WHERE fixture_id = ANY(%s)",
+                    ([fixture_id, fixture_id_2],),
+                )
                 cleanup.execute(
                     "DELETE FROM football.product_fixtures WHERE fixture_id = ANY(%s)",
                     ([fixture_id, fixture_id_2],),
