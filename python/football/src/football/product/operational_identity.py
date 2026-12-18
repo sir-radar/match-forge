@@ -1606,6 +1606,17 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         survivor = None if home_id == away_id else deleted_fixture(self.connection, fixture_id)
         if home_id == away_id or survivor:
             return survivor
+        norm_geo_scope, norm_geo_continent = normalize_geography(geographic_scope)
+        resolved_country = (
+            norm_geo_scope
+            or (normalized_comp.country if normalized_comp.country != "Unknown" else None)
+            or "Unknown"
+        )
+        resolved_continent = (
+            norm_geo_continent
+            or (normalized_comp.continent if normalized_comp.continent != "Unknown" else None)
+            or "Unknown"
+        )
         with self.connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
@@ -1617,12 +1628,26 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                        competition_type, season_label, fixtures_available,
                        results_available, availability_status, source_roles, updated_at,
                        metadata_status, geographic_scope
-                   ) VALUES (%s, %s, 'Unknown', 'Unknown', NULL, 'UNKNOWN', %s, true, %s,
+                   ) VALUES (%s, %s, %s, %s, NULL, 'UNKNOWN', %s, true, %s,
                        'SOURCE_DATA_INCOMPLETE', %s::jsonb, %s, 'PROVISIONAL', %s)
                    ON CONFLICT (competition_id) DO UPDATE SET
                        name = CASE WHEN football.product_competitions.metadata_status = 'VERIFIED'
                            THEN football.product_competitions.name
                            ELSE EXCLUDED.name END,
+                       country = CASE
+                           WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                               AND lower(football.product_competitions.country) <> 'unknown'
+                           THEN football.product_competitions.country
+                           WHEN lower(EXCLUDED.country) <> 'unknown'
+                           THEN EXCLUDED.country
+                           ELSE football.product_competitions.country END,
+                       continent = CASE
+                           WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                               AND lower(football.product_competitions.continent) <> 'unknown'
+                           THEN football.product_competitions.continent
+                           WHEN lower(EXCLUDED.continent) <> 'unknown'
+                           THEN EXCLUDED.continent
+                           ELSE football.product_competitions.continent END,
                        geographic_scope = COALESCE(
                            football.product_competitions.geographic_scope,
                            EXCLUDED.geographic_scope),
@@ -1632,6 +1657,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (
                     competition_id,
                     normalized_comp.name or row.provider_competition_name,
+                    resolved_country,
+                    resolved_continent,
                     season_label,
                     row.status == "FINISHED" and row.home_score is not None,
                     json.dumps(
