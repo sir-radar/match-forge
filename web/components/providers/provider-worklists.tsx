@@ -9,8 +9,9 @@ import { ProviderSubnav } from "@/components/providers/provider-subnav";
 import {
   postProviderIntegrity,
   type ProviderConflictItem,
+  type ProviderDeletionManifest,
   type ProviderIncidentItem,
-  type ProviderRemediationItem,
+  type ProviderRemediationEvent,
 } from "@/lib/provider-integrity";
 
 export function ProviderConflictsPanel({ conflicts }: { conflicts: ProviderConflictItem[] }) {
@@ -18,37 +19,35 @@ export function ProviderConflictsPanel({ conflicts }: { conflicts: ProviderConfl
     <div className="page sync-admin">
       <header className="page-heading">
         <div>
-          <h1>Provider Conflicts &amp; Findings</h1>
-          <p className="mf-muted text-sm">Open integrity findings, duplicate fixture conflicts, and identity mismatches across providers.</p>
+          <h1>Provider Conflicts &amp; Disputes</h1>
+          <p className="mf-muted text-sm">Fixtures with disagreeing final scores across independent providers.</p>
         </div>
       </header>
       <ProviderSubnav />
       {conflicts.length === 0 ? (
-        <EmptyMessage title="No open conflicts" detail="No open provider integrity findings require review." />
+        <EmptyMessage title="No open conflicts" detail="No disagreeing provider results require review." />
       ) : (
         <div className="overflow-x-auto rounded-sm border">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b bg-[var(--high)]">
-                <th className="px-3 py-2">Provider</th>
-                <th className="px-3 py-2">Category</th>
-                <th className="px-3 py-2">Severity</th>
-                <th className="px-3 py-2">Subject</th>
-                <th className="px-3 py-2">Summary</th>
-                <th className="px-3 py-2">Created</th>
+                <th className="px-3 py-2">Fixture ID</th>
+                <th className="px-3 py-2">Canonical Score</th>
+                <th className="px-3 py-2">Disagreeing Finals</th>
               </tr>
             </thead>
             <tbody>
               {conflicts.map((item) => (
-                <tr key={item.finding_id} className="border-b last:border-b-0">
+                <tr key={item.fixture_id} className="border-b last:border-b-0">
+                  <td className="px-3 py-2 font-mono">{item.fixture_id}</td>
                   <td className="px-3 py-2 font-mono">
-                    <Link className="underline" href={`/admin/providers/${encodeURIComponent(item.provider_code)}`}>{item.provider_code}</Link>
+                    {item.home_score ?? "?"}–{item.away_score ?? "?"}
                   </td>
-                  <td className="px-3 py-2 font-mono">{item.category}</td>
-                  <td className="px-3 py-2">{item.severity}</td>
-                  <td className="px-3 py-2 font-mono">{item.subject_kind}:{item.subject_id}</td>
-                  <td className="px-3 py-2">{item.summary}</td>
-                  <td className="px-3 py-2">{item.created_at}</td>
+                  <td className="px-3 py-2 font-mono">
+                    {typeof item.disagreeing_finals === "string"
+                      ? item.disagreeing_finals
+                      : JSON.stringify(item.disagreeing_finals ?? [])}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -70,17 +69,17 @@ export function ProviderIncidentsPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function resolveIncident(id: string) {
+  async function transitionIncident(id: string, kind: "ACKNOWLEDGED" | "INVESTIGATING" | "CONTAINED") {
     setBusyId(id);
     setError(null);
     try {
       await postProviderIntegrity(`provider-incidents/${encodeURIComponent(id)}/actions`, {
-        kind: "RESOLVE",
-        reason: "Resolved via Provider Integrity Admin",
+        kind,
+        reason: `Marked ${kind} via Provider Integrity Admin`,
       });
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to resolve incident");
+      setError(err instanceof Error ? err.message : `Failed to mark incident ${kind}`);
     } finally {
       setBusyId(null);
     }
@@ -92,7 +91,7 @@ export function ProviderIncidentsPanel({
         <header className="page-heading">
           <div>
             <h1>Provider Integrity Incidents</h1>
-            <p className="mf-muted text-sm">Detected provider integrity incidents, containment status, and owner-approved resolution.</p>
+            <p className="mf-muted text-sm">Detected provider integrity incidents, containment status, and owner actions.</p>
           </div>
         </header>
         <ProviderSubnav />
@@ -106,10 +105,11 @@ export function ProviderIncidentsPanel({
               <thead>
                 <tr className="border-b bg-[var(--high)]">
                   <th className="px-3 py-2">Provider</th>
-                  <th className="px-3 py-2">Category</th>
+                  <th className="px-3 py-2">Root Cause</th>
+                  <th className="px-3 py-2">Scope</th>
                   <th className="px-3 py-2">Severity</th>
                   <th className="px-3 py-2">State</th>
-                  <th className="px-3 py-2">Summary</th>
+                  <th className="px-3 py-2">Opened</th>
                   <th className="px-3 py-2">Action</th>
                 </tr>
               </thead>
@@ -119,20 +119,45 @@ export function ProviderIncidentsPanel({
                     <td className="px-3 py-2 font-mono">
                       <Link className="underline" href={`/admin/providers/${encodeURIComponent(item.provider_code)}`}>{item.provider_code}</Link>
                     </td>
-                    <td className="px-3 py-2 font-mono">{item.category}</td>
+                    <td className="px-3 py-2 font-mono">{item.root_cause_key}</td>
+                    <td className="px-3 py-2 font-mono">{item.scope_kind}:{item.scope_value}</td>
                     <td className="px-3 py-2">{item.severity}</td>
                     <td className="px-3 py-2 font-mono">{item.current_state}</td>
-                    <td className="px-3 py-2">{item.summary}</td>
+                    <td className="px-3 py-2">{item.opened_at}</td>
                     <td className="px-3 py-2">
                       {item.current_state !== "RESOLVED" ? (
-                        <button
-                          type="button"
-                          disabled={busyId === item.incident_id}
-                          onClick={() => void resolveIncident(item.incident_id)}
-                          className="rounded-sm border px-2 py-1 text-[11px] disabled:opacity-50"
-                        >
-                          Resolve
-                        </button>
+                        <div className="flex flex-wrap gap-1">
+                          {!item.acknowledged_at ? (
+                            <button
+                              type="button"
+                              disabled={busyId === item.incident_id}
+                              onClick={() => void transitionIncident(item.incident_id, "ACKNOWLEDGED")}
+                              className="rounded-sm border px-2 py-1 text-[11px] disabled:opacity-50"
+                            >
+                              Acknowledge
+                            </button>
+                          ) : null}
+                          {item.current_state === "DETECTED" || item.current_state === "REOPENED" ? (
+                            <button
+                              type="button"
+                              disabled={busyId === item.incident_id}
+                              onClick={() => void transitionIncident(item.incident_id, "INVESTIGATING")}
+                              className="rounded-sm border px-2 py-1 text-[11px] disabled:opacity-50"
+                            >
+                              Investigate
+                            </button>
+                          ) : null}
+                          {item.current_state !== "CONTAINED" && item.current_state !== "VERIFYING" ? (
+                            <button
+                              type="button"
+                              disabled={busyId === item.incident_id}
+                              onClick={() => void transitionIncident(item.incident_id, "CONTAINED")}
+                              className="rounded-sm border px-2 py-1 text-[11px] disabled:opacity-50"
+                            >
+                              Contain
+                            </button>
+                          ) : null}
+                        </div>
                       ) : (
                         <span className="mf-muted">Resolved</span>
                       )}
@@ -148,46 +173,87 @@ export function ProviderIncidentsPanel({
   );
 }
 
-export function ProviderRemediationPanel({ cases }: { cases: ProviderRemediationItem[] }) {
+export function ProviderRemediationPanel({
+  events,
+  manifests,
+}: {
+  events: ProviderRemediationEvent[];
+  manifests: ProviderDeletionManifest[];
+}) {
   return (
     <div className="page sync-admin">
       <header className="page-heading">
         <div>
-          <h1>Provider Remediation Cases</h1>
-          <p className="mf-muted text-sm">Governed remediation cases and deletion tracking across providers.</p>
+          <h1>Provider Remediation &amp; Deletion Manifests</h1>
+          <p className="mf-muted text-sm">Governed remediation event receipts and fixture deletion manifests across providers.</p>
         </div>
       </header>
       <ProviderSubnav />
-      {cases.length === 0 ? (
-        <EmptyMessage title="No remediation cases" detail="No governed remediation cases have been opened." />
-      ) : (
-        <div className="overflow-x-auto rounded-sm border">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b bg-[var(--high)]">
-                <th className="px-3 py-2">Provider</th>
-                <th className="px-3 py-2">Action</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-3 py-2">Reason</th>
-                <th className="px-3 py-2">Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cases.map((item) => (
-                <tr key={item.case_id} className="border-b last:border-b-0">
-                  <td className="px-3 py-2 font-mono">
-                    <Link className="underline" href={`/admin/providers/${encodeURIComponent(item.provider_code)}`}>{item.provider_code}</Link>
-                  </td>
-                  <td className="px-3 py-2 font-mono">{item.action_kind}</td>
-                  <td className="px-3 py-2">{item.status}</td>
-                  <td className="px-3 py-2">{item.reason}</td>
-                  <td className="px-3 py-2">{item.created_at}</td>
+      <section aria-labelledby="remediation-events-heading" className="my-4">
+        <h2 id="remediation-events-heading" className="mb-2 text-base font-semibold">Remediation Events ({events.length})</h2>
+        {events.length === 0 ? (
+          <EmptyMessage title="No remediation events" detail="No governed remediation events have been recorded." />
+        ) : (
+          <div className="overflow-x-auto rounded-sm border">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b bg-[var(--high)]">
+                  <th className="px-3 py-2">Provider</th>
+                  <th className="px-3 py-2">Kind</th>
+                  <th className="px-3 py-2">Actor</th>
+                  <th className="px-3 py-2">Reason</th>
+                  <th className="px-3 py-2">Created</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {events.map((item) => (
+                  <tr key={item.event_id} className="border-b last:border-b-0">
+                    <td className="px-3 py-2 font-mono">
+                      <Link className="underline" href={`/admin/providers/${encodeURIComponent(item.provider_code)}`}>{item.provider_code}</Link>
+                    </td>
+                    <td className="px-3 py-2 font-mono">{item.kind}</td>
+                    <td className="px-3 py-2">{item.actor}</td>
+                    <td className="px-3 py-2">{item.reason}</td>
+                    <td className="px-3 py-2">{item.created_at}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section aria-labelledby="deletion-manifests-heading" className="my-4">
+        <h2 id="deletion-manifests-heading" className="mb-2 text-base font-semibold">Deletion Manifests ({manifests.length})</h2>
+        {manifests.length === 0 ? (
+          <EmptyMessage title="No deletion manifests" detail="No fixture deletion manifests have been recorded." />
+        ) : (
+          <div className="overflow-x-auto rounded-sm border">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b bg-[var(--high)]">
+                  <th className="px-3 py-2">Manifest SHA-256</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2">Fixtures</th>
+                  <th className="px-3 py-2">Created</th>
+                  <th className="px-3 py-2">Executed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {manifests.map((m) => (
+                  <tr key={m.manifest_sha256} className="border-b last:border-b-0">
+                    <td className="px-3 py-2 font-mono">{m.manifest_sha256.slice(0, 16)}…</td>
+                    <td className="px-3 py-2">{m.status}</td>
+                    <td className="px-3 py-2">{m.fixture_count}</td>
+                    <td className="px-3 py-2">{m.created_at}</td>
+                    <td className="px-3 py-2">{m.executed_at ?? "Pending"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

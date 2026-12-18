@@ -2,16 +2,19 @@
 
 import Link from "next/link";
 import type { ProviderCoverageResponse } from "@/lib/contracts";
-import type { ProviderOverviewItem } from "@/lib/provider-integrity";
+import type { ProviderIncidentItem, ProviderOverviewItem } from "@/lib/provider-integrity";
 import { ProviderCoverageCenter } from "@/components/provider-coverage/provider-coverage-center";
 import { EmptyMessage } from "@/components/resolution/section-state";
 import { ProviderSubnav } from "@/components/providers/provider-subnav";
 
-type AlertSummary = {
-  open_incidents?: number;
-  open_findings?: number;
-  open_remediation_cases?: number;
-};
+const SEVERITY_RANK: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+
+function highestSeverity(alerts: ProviderIncidentItem[]): string {
+  if (alerts.length === 0) return "NONE";
+  return alerts.reduce((best, item) =>
+    (SEVERITY_RANK[item.severity] ?? 9) < (SEVERITY_RANK[best] ?? 9) ? item.severity : best,
+  alerts[0].severity);
+}
 
 export function ProviderOverviewPanel({
   providers,
@@ -20,10 +23,13 @@ export function ProviderOverviewPanel({
   initialCoverage,
 }: {
   providers: ProviderOverviewItem[];
-  alerts?: AlertSummary;
+  alerts?: ProviderIncidentItem[];
   initialDate?: string;
   initialCoverage?: ProviderCoverageResponse;
 }) {
+  const alertList = alerts ?? [];
+  const criticalCount = alertList.filter((a) => a.severity === "CRITICAL").length;
+
   return (
     <div className="page sync-admin">
       <header className="page-heading">
@@ -37,22 +43,20 @@ export function ProviderOverviewPanel({
 
       <ProviderSubnav />
 
-      {alerts ? (
-        <section aria-label="Integrity alerts" className="my-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-sm border p-3 text-sm">
-            <div className="mf-muted text-xs">Open Incidents</div>
-            <div className="text-lg font-semibold">{alerts.open_incidents ?? 0}</div>
-          </div>
-          <div className="rounded-sm border p-3 text-sm">
-            <div className="mf-muted text-xs">Open Findings</div>
-            <div className="text-lg font-semibold">{alerts.open_findings ?? 0}</div>
-          </div>
-          <div className="rounded-sm border p-3 text-sm">
-            <div className="mf-muted text-xs">Open Remediation Cases</div>
-            <div className="text-lg font-semibold">{alerts.open_remediation_cases ?? 0}</div>
-          </div>
-        </section>
-      ) : null}
+      <section aria-label="Integrity alerts" className="my-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="rounded-sm border p-3 text-sm">
+          <div className="mf-muted text-xs">Open Alerts</div>
+          <div className="text-lg font-semibold">{alertList.length}</div>
+        </div>
+        <div className="rounded-sm border p-3 text-sm">
+          <div className="mf-muted text-xs">Critical Alerts</div>
+          <div className="text-lg font-semibold">{criticalCount}</div>
+        </div>
+        <div className="rounded-sm border p-3 text-sm">
+          <div className="mf-muted text-xs">Highest Severity</div>
+          <div className="text-lg font-semibold font-mono">{highestSeverity(alertList)}</div>
+        </div>
+      </section>
 
       <section aria-labelledby="providers-inventory-heading" className="my-4">
         <h2 id="providers-inventory-heading" className="mb-2 text-base font-semibold">Registered Providers</h2>

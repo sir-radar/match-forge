@@ -1,4 +1,4 @@
-"""Integration tests for migration 20261218163003_provider_integrity_impact_findings."""
+"""Integration tests for migration 20261218200003_provider_integrity_impact_findings."""
 
 from __future__ import annotations
 

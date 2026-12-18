@@ -17,15 +17,19 @@ export type ProvidersOverviewResponse = {
 };
 
 export type ProviderDetailResponse = {
-  provider: {
-    code: string;
-    name: string;
-    source_type: string;
-    control_seq: number;
+  code: string;
+  name: string;
+  source_type: string;
+  control_seq: number;
+  approved_revision: string;
+  effective: {
+    fetch: string;
+    canonical: string;
+    model_input: string;
   };
-  permissions: Record<string, { level?: string; reason?: string }>;
-  controls: Array<{
-    control_id: string;
+  decisions: Array<{
+    decision_id: string;
+    kind: string;
     channel: string;
     scope_kind: string;
     scope_value: string;
@@ -33,54 +37,98 @@ export type ProviderDetailResponse = {
     canonical_level?: string | null;
     model_input_level?: string | null;
     cause: string;
+    origin: string;
+    actor: string;
     reason: string;
-    created_at: string;
+    decided_at: string;
+    control_seq: number;
   }>;
-  assessments: Array<{
-    assessment_id: string;
-    mode: string;
-    status: string;
-    method_version: string;
-    started_at: string;
-    finished_at?: string | null;
-    health?: Record<string, unknown>;
-    coverage?: Record<string, unknown>;
-  }>;
+};
+
+export type ProviderMetricAssessment = {
+  assessment_id: string;
+  kind: string;
+  policy_version: number;
+  population_count?: number | null;
+  outcome_counts?: Record<string, unknown>;
+  flag_counts?: Record<string, unknown>;
+  coverage?: Record<string, unknown>;
+  health?: Record<string, unknown>;
+  finished_at?: string | null;
+};
+
+export type ProviderMetricsResponse = {
+  provider: string;
+  assessments: ProviderMetricAssessment[];
+};
+
+export type ProviderFindingItem = {
+  finding_id: string;
+  assessment_id: string;
+  subject_kind: string;
+  subject_id: string;
+  fixture_id?: string | null;
+  provider_native_id?: string | null;
+  scope_key?: string | null;
+  check_code: string;
+  outcome?: string | null;
+  flags?: string[];
+  field?: string | null;
+  status: string;
+  status_reason?: string | null;
+  root_cause_layer?: string | null;
+  root_cause_key?: string | null;
+  impact_status?: string | null;
+  created_at: string;
+};
+
+export type ProviderConflictItem = {
+  fixture_id: string;
+  home_score?: number | null;
+  away_score?: number | null;
+  disagreeing_finals?: unknown;
 };
 
 export type ProviderIncidentItem = {
   incident_id: string;
   provider_code: string;
-  category: string;
+  root_cause_key: string;
+  scope_kind: string;
+  scope_value: string;
   severity: string;
+  policy_version?: number;
   current_state: string;
-  summary: string;
-  detected_at: string;
-  resolved_at?: string | null;
+  acknowledged_at?: string | null;
+  opened_at: string;
+  updated_at?: string | null;
 };
 
-export type ProviderConflictItem = {
-  finding_id: string;
-  provider_code: string;
-  assessment_id: string;
-  category: string;
-  severity: string;
-  status: string;
-  subject_kind: string;
-  subject_id: string;
-  summary: string;
-  created_at: string;
+export type ProviderAlertsResponse = {
+  alerts: ProviderIncidentItem[];
 };
 
-export type ProviderRemediationItem = {
-  case_id: string;
+export type ProviderRemediationEvent = {
+  event_id: string;
+  incident_id: string;
   provider_code: string;
-  incident_id?: string | null;
-  action_kind: string;
-  status: string;
+  kind: string;
+  actor: string;
   reason: string;
+  evidence?: Record<string, unknown>;
   created_at: string;
-  completed_at?: string | null;
+};
+
+export type ProviderDeletionManifest = {
+  manifest_sha256: string;
+  status: string;
+  fixture_count: number;
+  created_at: string;
+  executed_at?: string | null;
+};
+
+export type ProviderRemediationResponse = {
+  events: ProviderRemediationEvent[];
+  deletion_manifests: ProviderDeletionManifest[];
 };
 
 export type ProviderReinstatementResponse = {

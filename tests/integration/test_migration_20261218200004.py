@@ -1,4 +1,4 @@
-"""Integration tests for migration 20261218163004_provider_integrity_reinstatement."""
+"""Integration tests for migration 20261218200004_provider_integrity_reinstatement."""
 
 from __future__ import annotations
 
@@ -186,3 +186,29 @@ def test_reinstatement_requires_resolved_incidents_trial_and_confirmation(connec
         (reinstated.decision_id,),
     ).fetchone()
     assert state is not None and state[0] == "CONDITIONAL"
+
+
+def test_assess_registered_provider_persists_completed_assessment(connection: Connection[Any]) -> None:
+    from pathlib import Path
+
+    from football.product.provider_integrity import policies, providers
+
+    repo_root = Path(__file__).resolve().parents[2]
+    policy = policies.load_policy(repo_root / policies.POLICY_V1)
+    code = f"provider_{uuid4().hex[:12]}"
+    connection.execute(
+        "INSERT INTO football.providers(code, name, source_type) VALUES (%s, %s, 'http_api')",
+        (code, code),
+    )
+    result = providers.assess_registered_provider(
+        connection, code, policy, actor="agent:audit_test"
+    )
+    assert result["status"] == "COMPLETED"
+    row = connection.execute(
+        "SELECT status, provider_code, kind FROM football.provider_integrity_assessments WHERE assessment_id = %s",
+        (result["assessment_id"],),
+    ).fetchone()
+    assert row is not None
+    assert row[0] == "COMPLETED"
+    assert row[1] == code
+    assert row[2] == "FULL"
