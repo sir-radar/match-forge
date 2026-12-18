@@ -94,6 +94,7 @@ export function RecommendedPage() {
   const [data, setData] = useState<RecommendedDayResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [evaluating, setEvaluating] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const fetchDay = useCallback((targetDate: string, forceRefresh = false, signal?: AbortSignal) => {
@@ -135,6 +136,24 @@ export function RecommendedPage() {
     setError(null);
     void loadDay(date, true);
   }, [date, loadDay]);
+
+  const handleEvaluate = useCallback(async () => {
+    if (evaluating || !validDay(date)) return;
+    setEvaluating(true);
+    setError(null);
+    try {
+      const result = await api.evaluateRecommendedDay({
+        date,
+        timezone: DISPLAY_TIME_ZONE,
+      });
+      setData(result);
+      setCompetitionFilter("ALL");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to evaluate recommendations.");
+    } finally {
+      setEvaluating(false);
+    }
+  }, [date, evaluating]);
 
   useEffect(() => {
     if (!validDay(date)) return;
@@ -208,6 +227,12 @@ export function RecommendedPage() {
   }, [data, competitionFilter, sortMode]);
 
   const providerAlert = data ? providerAlertMessage(data.odds_provider) : null;
+  const snapshotStatus = data?.snapshot_status;
+  const isNotEvaluated = snapshotStatus === "NOT_EVALUATED" || snapshotStatus === "NOT_STARTED";
+  const isGenerating = snapshotStatus === "GENERATING";
+  const isFailed = snapshotStatus === "FAILED";
+  const isPublishedEmpty = snapshotStatus === "PUBLISHED_EMPTY";
+  const isPublished = Boolean(data) && !isNotEvaluated && !isGenerating && !isFailed && !isPublishedEmpty;
 
   return (
     <section className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
@@ -257,14 +282,41 @@ export function RecommendedPage() {
           >
             Today
           </button>
-          <button
-            type="button"
-            disabled={refreshing || loading}
-            onClick={handleRefresh}
-            className="rounded bg-mf-primary px-3 py-1.5 text-xs font-semibold text-mf-on-primary disabled:opacity-50"
-          >
-            {refreshing ? "Refreshing..." : "Refresh odds"}
-          </button>
+          {(isNotEvaluated || isFailed || isGenerating || evaluating) && (
+            <button
+              type="button"
+              data-testid={isFailed ? "retry-evaluation-btn" : "evaluate-recommendations-btn"}
+              disabled={evaluating || isGenerating || loading}
+              onClick={() => void handleEvaluate()}
+              className="rounded bg-mf-primary px-3 py-1.5 text-xs font-semibold text-mf-on-primary disabled:opacity-50"
+            >
+              {evaluating || isGenerating
+                ? "Evaluating..."
+                : isFailed
+                  ? "Retry Evaluation"
+                  : "Evaluate Recommendations"}
+            </button>
+          )}
+          {isGenerating && !evaluating && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadDay(date)}
+              className="rounded border border-mf-high bg-mf-container px-2.5 py-1.5 text-xs font-medium text-mf-ink hover:bg-mf-high disabled:opacity-50"
+            >
+              Check status
+            </button>
+          )}
+          {isPublished && (
+            <button
+              type="button"
+              disabled={refreshing || loading}
+              onClick={handleRefresh}
+              className="rounded bg-mf-primary px-3 py-1.5 text-xs font-semibold text-mf-on-primary disabled:opacity-50"
+            >
+              {refreshing ? "Refreshing..." : "Refresh odds"}
+            </button>
+          )}
         </div>
       </header>
 
@@ -377,7 +429,7 @@ export function RecommendedPage() {
         </div>
       )}
 
-      {loading && !data && <ResourceLoading label="Evaluating qualifying markets and SportyBet NG odds" />}
+      {loading && !data && <ResourceLoading label="Loading saved recommendation snapshot" />}
       {loading && data && (
         <p role="status" className="text-xs text-mf-muted">
           Loading {date}…
@@ -385,22 +437,95 @@ export function RecommendedPage() {
       )}
       {error && <ResourceError message={error} retry={() => void loadDay(date)} />}
 
-      {activeTab === "standard" && data && visibleFixtures.length === 0 && !loading && (
+      {data && isNotEvaluated && !loading && (
+        <div
+          data-testid="snapshot-not-evaluated"
+          className="rounded-xl border border-mf-high bg-mf-container p-6 text-center"
+        >
+          <h2 className="text-base font-semibold text-mf-ink">Not yet evaluated</h2>
+          <p className="mt-1 text-sm text-mf-muted">
+            No recommendation snapshot has been published for {dayLabel(data.date)}. Wait until
+            provider, prediction, and odds ingestion is complete, then click{" "}
+            <span className="font-semibold text-mf-ink">Evaluate Recommendations</span>.
+          </p>
+          <button
+            type="button"
+            disabled={evaluating}
+            onClick={() => void handleEvaluate()}
+            className="mt-4 rounded bg-mf-primary px-4 py-2 text-xs font-semibold text-mf-on-primary disabled:opacity-50"
+          >
+            {evaluating ? "Evaluating..." : "Evaluate Recommendations"}
+          </button>
+        </div>
+      )}
+
+      {data && isGenerating && !loading && (
+        <div
+          data-testid="snapshot-generating"
+          role="status"
+          className="rounded-xl border border-mf-primary/40 bg-mf-container p-5 text-sm text-mf-ink"
+        >
+          <strong className="font-semibold">Evaluation in progress:</strong>{" "}
+          {data.evaluation_started_at
+            ? `Started at ${formatStamp(data.evaluation_started_at)}.`
+            : "Evaluating eligible fixtures and markets."}{" "}
+          Click <span className="font-semibold">Check status</span> to inspect progress without
+          starting a duplicate evaluation.
+        </div>
+      )}
+
+      {data && isFailed && !loading && (
+        <div
+          data-testid="snapshot-failed"
+          role="alert"
+          className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-5 text-sm text-rose-100"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <strong className="font-semibold">Evaluation failed:</strong>{" "}
+              {data.failure_reason || "The previous evaluation could not complete."}
+            </div>
+            <button
+              type="button"
+              disabled={evaluating}
+              onClick={() => void handleEvaluate()}
+              className="rounded bg-mf-primary px-3 py-1.5 text-xs font-semibold text-mf-on-primary disabled:opacity-50"
+            >
+              {evaluating ? "Retrying..." : "Retry Evaluation"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {data && isPublishedEmpty && !loading && (
+        <div data-testid="snapshot-published-empty">
+          <EmptyState
+            title="Evaluated — no eligible recommendations"
+            detail={
+              data.summary.qualifying_fixtures === 0
+                ? `Evaluation for ${dayLabel(data.date)} completed${data.published_at ? ` at ${formatStamp(data.published_at)}` : ""}, and no fixtures met MatchForge's qualifying probability thresholds.`
+                : `Evaluation for ${dayLabel(data.date)} completed${data.published_at ? ` at ${formatStamp(data.published_at)}` : ""}, and no qualifying markets had valid fresh SportyBet NG odds.`
+            }
+          />
+        </div>
+      )}
+
+      {activeTab === "standard" && isPublished && visibleFixtures.length === 0 && !loading && (
         <EmptyState
           title={
-            data.summary.qualifying_fixtures === 0
+            data?.summary.qualifying_fixtures === 0
               ? "No qualifying High Probability Markets"
               : "No SportyBet NG verified recommendations"
           }
           detail={
-            data.summary.qualifying_fixtures === 0
-              ? `No fixtures on ${data.date} currently meet MatchForge's qualifying probability thresholds.`
+            data?.summary.qualifying_fixtures === 0
+              ? `No fixtures on ${data?.date ?? date} currently meet MatchForge's qualifying probability thresholds.`
               : "Qualifying High Probability Markets exist for this date, but no valid fresh SportyBet NG odds could be matched."
           }
         />
       )}
 
-      {activeTab === "one_per_feature" && data && visibleFeaturePicks.length === 0 && !loading && (
+      {activeTab === "one_per_feature" && isPublished && visibleFeaturePicks.length === 0 && !loading && (
         <EmptyState
           title="No feature picks available"
           detail="No recommendation features had an eligible, contradiction-free SportyBet NG verified pick for this selection."
@@ -582,7 +707,7 @@ function SelectionCard({ sel, fixture }: { sel: RecommendedSelection; fixture: F
                   Locked
                 </span>
               )}
-              {lifecycle === "TEMPORARILY_UNAVAILABLE" && (
+              {(lifecycle === "TEMPORARILY_UNAVAILABLE" || lifecycle === "UNAVAILABLE") && (
                 <span
                   data-testid="odds-lifecycle-badge"
                   className="inline-block rounded bg-slate-500/20 px-2 py-0.5 font-mono text-[11px] text-slate-300"

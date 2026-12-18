@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -68,6 +69,25 @@ func (m *memoryDailySnapshotStore) LoadPublishedDailyRecommendationSnapshot(_ co
 		return nil, nil
 	}
 	return cloneSnapshotBundle(b), nil
+}
+
+func (m *memoryDailySnapshotStore) LoadActiveDailyRecommendationSnapshotState(_ context.Context, date, timezone, scope string) (*DailyRecommendationSnapshotBundle, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := m.key(date, timezone, scope)
+	if b, ok := m.bundlesByKey[k]; ok {
+		return cloneSnapshotBundle(b), nil
+	}
+	snap, ok := m.snapshotsByKey[k]
+	if !ok {
+		return nil, nil
+	}
+	snapCopy := *snap
+	return &DailyRecommendationSnapshotBundle{
+		Snapshot:   snapCopy,
+		Items:      []DailyRecommendationItem{},
+		OddsByItem: map[string]DailyRecommendationOddsState{},
+	}, nil
 }
 
 func (m *memoryDailySnapshotStore) ClaimDailyRecommendationGeneration(_ context.Context, date, timezone, scope string, now time.Time, staleTimeout time.Duration) (dailySnapshotClaimResult, error) {
@@ -446,8 +466,18 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	application.oddsRelay = provider
 	application.now = func() time.Time { return clock }
 
-	// 1. First request publishes snapshot.
-	resp1 := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+	// 0. GET /v1/recommended before evaluation must be strictly read-only.
+	preEval1 := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+	preEval2 := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos&refresh=true")
+	if preEval1.SnapshotStatus != SnapshotStatusNotEvaluated || preEval2.SnapshotStatus != SnapshotStatusNotEvaluated {
+		t.Fatalf("expected NOT_EVALUATED before explicit evaluate, got %q / %q", preEval1.SnapshotStatus, preEval2.SnapshotStatus)
+	}
+	if store.dayInputCalls.Load() != 0 || provider.calls.Load() != 0 {
+		t.Fatalf("GET must not evaluate or call odds provider, got dayInputCalls=%d providerCalls=%d", store.dayInputCalls.Load(), provider.calls.Load())
+	}
+
+	// 1. Explicit POST /v1/recommended/evaluate publishes snapshot.
+	resp1 := callEvaluateEndpoint(t, application, "2026-12-17", "Africa/Lagos")
 	if resp1.SnapshotStatus != SnapshotStatusPublished || resp1.SnapshotID == "" {
 		t.Fatalf("expected published snapshot, got status=%q id=%q", resp1.SnapshotStatus, resp1.SnapshotID)
 	}
@@ -576,14 +606,18 @@ func TestDailyRecommendationEmptyFailureAndConcurrentGeneration(t *testing.T) {
 		app.oddsRelay = provider
 		app.now = func() time.Time { return now }
 
-		respFail := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
-		if respFail.SnapshotStatus == SnapshotStatusPublished {
-			t.Fatalf("provider failure must not publish snapshot")
+		respFail := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
+		if respFail.SnapshotStatus != SnapshotStatusFailed {
+			t.Fatalf("provider failure must mark FAILED, got %q", respFail.SnapshotStatus)
+		}
+		getFailed := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+		if getFailed.SnapshotStatus != SnapshotStatusFailed || getFailed.FailureReason == "" {
+			t.Fatalf("expected GET to report FAILED with failure_reason, got %+v", getFailed)
 		}
 
-		// Provider recovers -> next request publishes snapshot.
+		// Provider recovers -> explicit retry via POST publishes snapshot.
 		provider.setSnapshot(snap, nil)
-		respOK := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+		respOK := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
 		if respOK.SnapshotStatus != SnapshotStatusPublished || len(respOK.Fixtures) != 1 {
 			t.Fatalf("expected recovery publish with 1 fixture, got %+v", respOK)
 		}
@@ -597,8 +631,11 @@ func TestDailyRecommendationEmptyFailureAndConcurrentGeneration(t *testing.T) {
 		app.oddsRelay = provider
 		app.now = func() time.Time { return now }
 
-		r1 := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+		r1 := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
 		r2 := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+		if r1.SnapshotStatus != SnapshotStatusPublishedEmpty || r2.SnapshotStatus != SnapshotStatusPublishedEmpty {
+			t.Fatalf("expected PUBLISHED_EMPTY, got r1=%q r2=%q", r1.SnapshotStatus, r2.SnapshotStatus)
+		}
 		if !r1.IsEmptySnapshot || !r2.IsEmptySnapshot {
 			t.Fatalf("expected empty published snapshots, got r1=%v r2=%v", r1.IsEmptySnapshot, r2.IsEmptySnapshot)
 		}
@@ -625,7 +662,7 @@ func TestDailyRecommendationEmptyFailureAndConcurrentGeneration(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				<-start
-				results[idx] = callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+				results[idx] = callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
 			}(i)
 		}
 		close(start)
@@ -708,11 +745,11 @@ func TestDailyRolloverAndCrossSurfaceConsistency(t *testing.T) {
 	app.oddsRelay = provider
 	app.now = func() time.Time { return now }
 
-	r17 := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+	r17 := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
 
 	provider.setSnapshot(snap18, nil)
 	app.now = func() time.Time { return now.Add(10 * time.Minute) } // 00:05 Africa/Lagos on Dec 18
-	r18 := callRecommendedEndpoint(t, app, "/v1/recommended?date=2026-12-18&timezone=Africa/Lagos")
+	r18 := callEvaluateEndpoint(t, app, "2026-12-18", "Africa/Lagos")
 
 	if r17.SnapshotID == r18.SnapshotID {
 		t.Fatalf("expected distinct snapshot IDs across midnight rollover, got %q", r17.SnapshotID)
@@ -736,4 +773,70 @@ func TestDailyRolloverAndCrossSurfaceConsistency(t *testing.T) {
 		t.Fatalf("cross-surface mismatch between standard and feature picks")
 	}
 	_ = errors.New("")
+}
+
+func callEvaluateEndpoint(t *testing.T, application *App, date, timezone string) RecommendedDayResponse {
+	t.Helper()
+	bodyBytes, _ := json.Marshal(map[string]string{"date": date, "timezone": timezone})
+	req := httptest.NewRequest(http.MethodPost, "/v1/recommended/evaluate", strings.NewReader(string(bodyBytes)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/recommended/evaluate status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out RecommendedDayResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode evaluate response: %v", err)
+	}
+	return out
+}
+
+func TestGetRecommendedIsStrictlyReadOnlyAndMissingOddsStateVisible(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	store := newMemoryDailySnapshotStore()
+	input, snap := makeSnapshotLifecycleTestFixture(now)
+	store.dayInputs["2026-12-17"] = input
+	provider := &mutableOddsProvider{snap: snap}
+	application := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
+	application.oddsRelay = provider
+	application.now = func() time.Time { return now }
+
+	// 1. Repeated GETs on unevaluated dates never trigger evaluation or odds calls.
+	for i := 0; i < 3; i++ {
+		r := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+		if r.SnapshotStatus != SnapshotStatusNotEvaluated {
+			t.Fatalf("expected NOT_EVALUATED, got %q", r.SnapshotStatus)
+		}
+	}
+	if store.dayInputCalls.Load() != 0 || provider.calls.Load() != 0 {
+		t.Fatalf("GET triggered evaluation or provider calls: dayInput=%d provider=%d", store.dayInputCalls.Load(), provider.calls.Load())
+	}
+
+	// 2. Explicit evaluation publishes snapshot; then simulate missing odds-state row (OddsStateUnavailable).
+	pub := callEvaluateEndpoint(t, application, "2026-12-17", "Africa/Lagos")
+	if pub.SnapshotStatus != SnapshotStatusPublished || len(pub.Fixtures) != 1 {
+		t.Fatalf("expected published snapshot, got %+v", pub)
+	}
+	store.mu.Lock()
+	b := store.bundlesByKey[store.key("2026-12-17", "Africa/Lagos", dailySnapshotDefaultScope)]
+	for itemID := range b.OddsByItem {
+		note := "Odds state record unavailable."
+		b.OddsByItem[itemID] = DailyRecommendationOddsState{
+			ItemID:             itemID,
+			OddsLifecycleState: OddsStateUnavailable,
+			AvailabilityNote:   &note,
+		}
+	}
+	store.mu.Unlock()
+
+	afterMissingOdds := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+	if len(afterMissingOdds.Fixtures) != 1 || len(afterMissingOdds.Fixtures[0].Selections) != 2 {
+		t.Fatalf("missing odds-state row must not hide recommendation items, got %+v", afterMissingOdds.Fixtures)
+	}
+	sel := afterMissingOdds.Fixtures[0].Selections[0]
+	if sel.OddsLifecycleState != OddsStateUnavailable || sel.DecimalOdds != 0 {
+		t.Fatalf("expected UNAVAILABLE with 0 decimal_odds (no fabricated quote), got %+v", sel)
+	}
 }

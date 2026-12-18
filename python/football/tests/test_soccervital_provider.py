@@ -370,3 +370,206 @@ def test_soccervital_client_enforces_request_budget_and_429() -> None:
         client2.fetch_livescores(live_only=False)
     budget2.before_request.assert_called_once_with()
     budget2.record_http_error.assert_called_once_with(err_429)
+
+
+def test_soccervital_client_retries_521_and_recovers() -> None:
+    from email.message import Message
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from football.providers.soccervital import SoccervitalFetchError
+
+    sleeps: list[float] = []
+    attempts = 0
+
+    def flaky_521(url: str, _body: bytes | None) -> tuple[bytes, str]:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise HTTPError(url, 521, "Web Server Is Down", Message(), BytesIO(b""))
+        return b"<table></table>", "text/html"
+
+    client = SoccervitalClient(
+        fetcher=flaky_521,
+        max_attempts=3,
+        backoff_base_seconds=0.5,
+        backoff_max_seconds=4.0,
+        sleep_fn=sleeps.append,
+        jitter_fn=lambda: 1.0,
+    )
+    resp = client.fetch_livescores(live_only=True)
+    assert resp.raw == b"<table></table>"
+    assert attempts == 3
+    assert sleeps == [0.5, 1.0]
+    assert client.last_retry_attempts == 2
+    assert client.last_http_status == 200
+
+    # Exhausted 521 raises structured PROVIDER_UNAVAILABLE error
+    def always_521(url: str, _body: bytes | None) -> tuple[bytes, str]:
+        raise HTTPError(url, 521, "Web Server Is Down", Message(), BytesIO(b""))
+
+    client_fail = SoccervitalClient(
+        fetcher=always_521,
+        max_attempts=3,
+        backoff_base_seconds=0.25,
+        sleep_fn=lambda _s: None,
+        jitter_fn=lambda: 1.0,
+    )
+    with pytest.raises(SoccervitalFetchError) as exc_info:
+        client_fail.fetch_livescores(live_only=True)
+    assert exc_info.value.http_status == 521
+    assert exc_info.value.category == "PROVIDER_UNAVAILABLE"
+    assert exc_info.value.retry_attempts == 2
+
+
+@pytest.mark.parametrize("status_code", [502, 503, 504])
+def test_soccervital_client_retries_5xx_statuses(status_code: int) -> None:
+    from email.message import Message
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    calls = 0
+
+    def transient_5xx(url: str, _body: bytes | None) -> tuple[bytes, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise HTTPError(url, status_code, "Upstream error", Message(), BytesIO(b""))
+        return b"<table></table>", "text/html"
+
+    client = SoccervitalClient(
+        fetcher=transient_5xx,
+        max_attempts=2,
+        backoff_base_seconds=0.1,
+        sleep_fn=lambda _s: None,
+        jitter_fn=lambda: 1.0,
+    )
+    client.fetch_livescores(live_only=True)
+    assert calls == 2
+
+
+def test_soccervital_client_429_retry_after_and_permanent_4xx() -> None:
+    from email.message import Message
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from football.providers.soccervital import SoccervitalFetchError, SoccervitalRefusedError
+
+    sleeps: list[float] = []
+    calls = 0
+
+    def short_429(url: str, _body: bytes | None) -> tuple[bytes, str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            hdrs = Message()
+            hdrs["Retry-After"] = "1"
+            raise HTTPError(url, 429, "Too Many Requests", hdrs, BytesIO(b""))
+        return b"<table></table>", "text/html"
+
+    client = SoccervitalClient(
+        fetcher=short_429,
+        max_attempts=2,
+        total_deadline_seconds=10.0,
+        sleep_fn=sleeps.append,
+    )
+    client.fetch_livescores(live_only=True)
+    assert calls == 2
+    assert len(sleeps) == 1 and 0.5 <= sleeps[0] <= 1.5
+
+    for permanent_code in (400, 401, 403, 404):
+        seen = 0
+
+        def perm_err(
+            url: str, _body: bytes | None, code: int = permanent_code
+        ) -> tuple[bytes, str]:
+            nonlocal seen
+            seen += 1
+            raise HTTPError(url, code, "Client error", Message(), BytesIO(b""))
+
+        c = SoccervitalClient(fetcher=perm_err, max_attempts=3, sleep_fn=lambda _s: None)
+        with pytest.raises(SoccervitalFetchError) as exc_info:
+            c.fetch_livescores(live_only=True)
+        assert seen == 1
+        assert exc_info.value.http_status == permanent_code
+        if permanent_code in {401, 403}:
+            assert isinstance(exc_info.value, SoccervitalRefusedError)
+            assert exc_info.value.category == "ACCESS_REFUSED"
+        else:
+            assert exc_info.value.category == "CLIENT_ERROR"
+
+
+def test_soccervital_client_dns_tls_timeout_and_cloudflare_html() -> None:
+    import socket
+    import ssl
+    from urllib.error import URLError
+
+    from football.providers.soccervital import SoccervitalFetchError
+
+    # TLS error is not retried
+    tls_calls = 0
+
+    def tls_fail(_url: str, _body: bytes | None) -> tuple[bytes, str]:
+        nonlocal tls_calls
+        tls_calls += 1
+        raise URLError(ssl.SSLCertVerificationError("cert invalid"))
+
+    c_tls = SoccervitalClient(fetcher=tls_fail, max_attempts=3, sleep_fn=lambda _s: None)
+    with pytest.raises(SoccervitalFetchError) as exc_tls:
+        c_tls.fetch_livescores(live_only=True)
+    assert tls_calls == 1
+    assert exc_tls.value.category == "TLS_ERROR"
+
+    # DNS error retries up to max_attempts
+    dns_calls = 0
+
+    def dns_fail(_url: str, _body: bytes | None) -> tuple[bytes, str]:
+        nonlocal dns_calls
+        dns_calls += 1
+        raise URLError(socket.gaierror("Name or service not known"))
+
+    c_dns = SoccervitalClient(
+        fetcher=dns_fail, max_attempts=2, backoff_base_seconds=0.01, sleep_fn=lambda _s: None
+    )
+    with pytest.raises(SoccervitalFetchError) as exc_dns:
+        c_dns.fetch_livescores(live_only=True)
+    assert dns_calls == 2
+    assert exc_dns.value.category == "DNS_ERROR"
+
+    # Timeout retries up to max_attempts
+    to_calls = 0
+
+    def timeout_fail(_url: str, _body: bytes | None) -> tuple[bytes, str]:
+        nonlocal to_calls
+        to_calls += 1
+        raise TimeoutError("timed out")
+
+    c_to = SoccervitalClient(
+        fetcher=timeout_fail, max_attempts=2, backoff_base_seconds=0.01, sleep_fn=lambda _s: None
+    )
+    with pytest.raises(SoccervitalFetchError) as exc_to:
+        c_to.fetch_livescores(live_only=True)
+    assert to_calls == 2
+    assert exc_to.value.category == "TIMEOUT"
+
+    # Cloudflare HTML error page on HTTP 200 is classified as PROVIDER_UNAVAILABLE
+    cf_html = (
+        b"<!DOCTYPE html><html><head><title>soccervital.com | 521: Web server is down</title>"
+        b'</head><body><div class="cf-error-details">Error 521</div></body></html>'
+    )
+    c_cf = SoccervitalClient(fetcher=lambda _u, _b: (cf_html, "text/html"))
+    with pytest.raises(SoccervitalFetchError) as exc_cf:
+        c_cf.fetch_livescores(live_only=True)
+    assert exc_cf.value.category == "PROVIDER_UNAVAILABLE"
+
+    # Empty / non-HTML response is INVALID_RESPONSE
+    c_empty = SoccervitalClient(fetcher=lambda _u, _b: (b"   ", "text/html"))
+    with pytest.raises(SoccervitalFetchError) as exc_empty:
+        c_empty.fetch_livescores(live_only=True)
+    assert exc_empty.value.category == "INVALID_RESPONSE"
+
+    # Empty / malformed JSON on /scoresgo is INVALID_RESPONSE
+    c_bad_delta = SoccervitalClient(fetcher=lambda _u, _b: (b"", "application/json"))
+    with pytest.raises(SoccervitalFetchError) as exc_delta:
+        c_bad_delta.fetch_live_scores_delta()
+    assert exc_delta.value.category == "INVALID_RESPONSE"

@@ -982,7 +982,6 @@ func TestSoccerwayFixturesIncrementalArgs(t *testing.T) {
 	}
 }
 
-
 func TestExternalMatchRecoveryEndpointAndArgs(t *testing.T) {
 	runner := &syncRunnerStub{}
 	handler := newAdminTestApp(runner).Handler()
@@ -1011,5 +1010,86 @@ func TestExternalMatchRecoveryEndpointAndArgs(t *testing.T) {
 		if err != nil || strings.Join(args, " ") != want {
 			t.Fatalf("recovery args = %v, %v; want %s", args, err, want)
 		}
+	}
+}
+
+func TestRunCommandRejectsMalformedAndMultipleJSON(t *testing.T) {
+	runner := &CommandSyncRunner{repoRoot: t.TempDir()}
+	for _, tc := range []struct {
+		name    string
+		script  string
+		wantErr string
+	}{
+		{
+			name:    "pretty printed json regression",
+			script:  `printf '{\n  "competitions_attempted": 1\n}\n'`,
+			wantErr: "invalid character '}' looking for beginning of value",
+		},
+		{
+			name:    "empty stdout",
+			script:  `true`,
+			wantErr: "sync command did not return structured JSON",
+		},
+		{
+			name:    "partial truncated json",
+			script:  `printf '{"competitions_attempted":'`,
+			wantErr: "sync command did not return structured JSON",
+		},
+		{
+			name:    "multiple json docs on separate lines",
+			script:  `printf '{"a":1}\n{"b":2}\n'`,
+			wantErr: "multiple JSON documents",
+		},
+		{
+			name:    "multiple json docs on same line",
+			script:  `printf '{"a":1}{"b":2}\n'`,
+			wantErr: "sync command did not return structured JSON",
+		},
+		{
+			name:    "non-zero exit without structured json",
+			script:  `echo 'error: database unavailable' >&2; exit 1`,
+			wantErr: "error: database unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logFile, err := os.CreateTemp(t.TempDir(), "sync-run-*.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logFile.Close()
+			_, runErr := runner.runCommand(context.Background(), "run-id", []string{"/bin/sh", "-c", tc.script}, logFile, false)
+			if runErr == nil || !strings.Contains(runErr.Error(), tc.wantErr) {
+				t.Fatalf("runErr = %v, want substring %q", runErr, tc.wantErr)
+			}
+		})
+	}
+
+	logFile, err := os.CreateTemp(t.TempDir(), "sync-run-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	summary, err := runner.runCommand(
+		context.Background(),
+		"run-id",
+		[]string{"/bin/sh", "-c", `echo 'info: writing stderr log' >&2; echo '{"competitions_attempted":1,"tables_persisted":2}'`},
+		logFile,
+		false,
+	)
+	if err != nil {
+		t.Fatalf("expected valid single-line json to succeed, got %v", err)
+	}
+	if summary["tables_persisted"] != float64(2) {
+		t.Fatalf("unexpected summary = %+v", summary)
+	}
+}
+
+func TestSyncFailureMessageIncludesSoccerVitalLive(t *testing.T) {
+	status, msg := syncCompletion(map[string]interface{}{
+		"status": "FAILED",
+		"issue":  "SoccerVital fetch failed for https://www.soccervital.com/livescores/live: HTTP Error 521",
+	}, SyncRequest{Type: SyncSoccerVitalLive})
+	if status != "FAILED" || msg == nil || !strings.Contains(*msg, "HTTP Error 521") {
+		t.Fatalf("status=%q msg=%v", status, msg)
 	}
 }

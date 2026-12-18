@@ -112,6 +112,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/forecasts/{forecast_id}/interpretation", application.forecastInterpretation)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/high-probability-markets", application.fixtureHighProbabilityMarkets)
 	mux.HandleFunc("GET /v1/recommended", application.recommendedDay)
+	mux.HandleFunc("POST /v1/recommended/evaluate", application.evaluateRecommendedDay)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/market-reliability", application.marketReliability)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/standings", application.standings)
 	mux.HandleFunc("GET /v1/competitions/{competition_id}/performance", application.performance)

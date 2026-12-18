@@ -1095,7 +1095,8 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
 	switch request.Type {
 	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill,
-		SyncSoccerwayFixtures, SyncSoccerwayStandings, SyncSoccerVital, SyncBTFScores, SyncBTFScoresLive:
+		SyncSoccerwayFixtures, SyncSoccerwayStandings, SyncSoccerVital, SyncSoccerVitalLive,
+		SyncBTFScores, SyncBTFScoresLive:
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
 		}
@@ -1132,9 +1133,12 @@ func (runner *CommandSyncRunner) runCommand(
 		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGTERM) }
 		command.WaitDelay = 2 * time.Minute
 	}
-	lastLine, waitErr, readErr := captureSyncOutput(command, logFile)
+	lastLine, jsonDocCount, waitErr, readErr := captureSyncOutput(command, logFile)
 	if readErr != nil {
 		return nil, readErr
+	}
+	if waitErr == nil && jsonDocCount > 1 {
+		return nil, fmt.Errorf("sync command returned multiple JSON documents on stdout")
 	}
 	return syncCommandSummary(lastLine, waitErr, logFile)
 }
@@ -1366,48 +1370,53 @@ func stringParameter(parameters map[string]interface{}, key string) string {
 	return value
 }
 
-func captureSyncOutput(command *exec.Cmd, logFile *os.File) (string, error, error) {
+func captureSyncOutput(command *exec.Cmd, logFile *os.File) (string, int, error, error) {
 	stdout, err := command.StdoutPipe()
 	if err != nil {
-		return "", nil, err
+		return "", 0, nil, err
 	}
 	stderr, err := command.StderrPipe()
 	if err != nil {
-		return "", nil, err
+		return "", 0, nil, err
 	}
 	if err = command.Start(); err != nil {
-		return "", nil, err
+		return "", 0, nil, err
 	}
 	stderrDone := make(chan error, 1)
 	go func() {
-		_, readErr := lastOutputLine(stderr, logFile)
+		_, _, readErr := lastOutputLine(stderr, logFile)
 		if readErr != nil {
 			_ = command.Cancel()
 		}
 		stderrDone <- readErr
 	}()
-	lastLine, readErr := lastOutputLine(stdout, logFile)
+	lastLine, jsonDocCount, readErr := lastOutputLine(stdout, logFile)
 	if readErr != nil {
 		_ = command.Cancel()
 	}
 	stderrErr := <-stderrDone
 	waitErr := command.Wait()
-	return lastLine, waitErr, errors.Join(readErr, stderrErr)
+	return lastLine, jsonDocCount, waitErr, errors.Join(readErr, stderrErr)
 }
 
-func lastOutputLine(reader io.Reader, log io.Writer) (string, error) {
+func lastOutputLine(reader io.Reader, log io.Writer) (string, int, error) {
 	var lastLine string
+	jsonDocCount := 0
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		if _, err := fmt.Fprintln(log, sanitizeSyncError(scanner.Text())); err != nil {
-			return "", err
+			return "", 0, err
 		}
-		if strings.TrimSpace(scanner.Text()) != "" {
+		trimmed := strings.TrimSpace(scanner.Text())
+		if trimmed != "" {
 			lastLine = scanner.Text()
+			if strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+				jsonDocCount++
+			}
 		}
 	}
-	return lastLine, scanner.Err()
+	return lastLine, jsonDocCount, scanner.Err()
 }
 
 func commandFailure(cause error, logFile *os.File) error {
