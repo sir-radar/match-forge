@@ -79,6 +79,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   const snapshotDue = useRef(false);
   const snapshotRetries = useRef(0);
   const snapshotRetryTimer = useRef<number | null>(null);
+  const hasError = useRef(false);
   const failures = useRef(0);
   const timer = useRef<number | null>(null);
   const listener = useRef(onFixtureChange);
@@ -101,10 +102,11 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   useEffect(() => {
     listener.current = onFixtureChange;
     snapshotRecovered.current = onSnapshotRecovery;
+    hasError.current = state.error !== null;
   });
 
   const load = useCallback((background: boolean, afterCurrent = false): void => {
-    if (snapshot.current && background) {
+    if ((snapshot.current || snapshotRetryTimer.current !== null) && background) {
       snapshotDue.current ||= afterCurrent;
       return;
     }
@@ -215,7 +217,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
           (applied ? confirmed : pending.current).add(id);
         }
         failures.current = confirmed.size === ids.size ? 0 : failures.current + 1;
-        setState((previous) => previous.date !== date || previous.groups === null ? previous
+        setState((previous) => previous.date !== date || previous.loadedDate !== date || previous.groups === null ? previous
           : { ...previous, error: null, groups: mergeFixtures(previous.groups, day.groups, confirmed) });
       })
       .catch((error: unknown) => {
@@ -239,8 +241,13 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
 
   useEffect(() => {
     const resume = () => {
-      if (pending.current.size > 0 && !document.hidden && navigator.onLine) {
+      if (document.hidden || !navigator.onLine) return;
+      if (pending.current.size > 0) {
         scheduleTargeted(0);
+      }
+      if (hasError.current && !snapshot.current && snapshotRetryTimer.current === null) {
+        snapshotRetries.current = 0;
+        retryLoadLater.current();
       }
     };
     document.addEventListener("visibilitychange", resume);
@@ -265,7 +272,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
         if (pending.current.has(id) || targeted.current?.ids.has(id)) return;
         const times = freshnessTimes(event);
         if (times) {
-          setState((previous) => previous.date === date && previous.groups ? { ...previous, groups: patchFreshness(previous.groups, event, ...times) } : previous);
+          setState((previous) => previous.date === date && previous.loadedDate === date && previous.groups ? { ...previous, groups: patchFreshness(previous.groups, event, ...times) } : previous);
           return;
         }
       } else if (!event.invalidates.includes("fixture") && !event.invalidates.includes("high_probability_markets")) return;
