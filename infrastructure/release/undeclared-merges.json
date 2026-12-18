@@ -2,6 +2,11 @@
   "version": 1,
   "merges": [
     {
+      "sha": "177679c9ca0c24060e27f81a09b71c1e7bded848",
+      "pull_request": 1564,
+      "reason": "PR #1564 declares lifecycle, resources and completion_condition fields rejected by the deployed validator. Adopt the same migration-ledger verification after the compatible release serves."
+    },
+    {
       "sha": "8dc1d3542d03b3ae903c8747d4d379cc3b95cc8a",
       "pull_request": 451,
       "reason": "One migration declaration line and its integration test (#448). No post-deployment operation."

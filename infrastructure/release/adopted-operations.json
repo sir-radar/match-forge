@@ -2,6 +2,26 @@
   "version": 1,
   "operations": [
     {
+      "merge_sha": "177679c9ca0c24060e27f81a09b71c1e7bded848",
+      "pull_request": 1564,
+      "reason": "PR #1564 declares lifecycle, resources and completion_condition fields rejected by the deployed validator. Adopt the same migration-ledger verification after the compatible release serves.",
+      "operation": {
+        "id": "verify-excluded-goals-and-min-recommended-odds",
+        "handler": "verify-migration-ledger@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Verify that EXCLUDED_TOTAL_GOALS, EXCLUDED_HOME_GOALS, and EXCLUDED_AWAY_GOALS are seeded in football.market_catalogue and min_recommended_odds (default 1.08) is added to football.market_threshold_global_settings.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": [
+          "20261218163001"
+        ],
+        "depends_on": [],
+        "issues": [
+          1563
+        ]
+      }
+    },
+    {
       "merge_sha": "71c56115691697623d9694f37c2769a22693fad8",
       "pull_request": 488,
       "reason": "PR #485 shipped the one-time comprehensive historical recovery and PR #488 completed its #486 stages, both as a command with no registered handler, so they declared NONE. The run was started by hand on 2026-11-22 and must be finished and verified by the worker.",
