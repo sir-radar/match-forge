@@ -49,9 +49,7 @@ def test_generic_record_loading_and_score_contradiction_wiring() -> None:
     conn = MagicMock()
     conn.execute.side_effect = [
         MagicMock(
-            fetchall=MagicMock(
-                return_value=[("m-1", fixture_id, kickoff, 2, 1, "FINISHED")]
-            )
+            fetchall=MagicMock(return_value=[("m-1", fixture_id, kickoff, 2, 1, "FINISHED")])
         ),
         MagicMock(
             fetchall=MagicMock(
@@ -86,9 +84,7 @@ def test_generic_record_loading_falls_back_to_match_observations_and_mappings() 
     conn.execute.side_effect = [
         MagicMock(fetchall=MagicMock(return_value=[])),
         MagicMock(
-            fetchall=MagicMock(
-                return_value=[("mo-1", fixture_mo, kickoff, 3, 0, "completed")]
-            )
+            fetchall=MagicMock(return_value=[("mo-1", fixture_mo, kickoff, 3, 0, "completed")])
         ),
         MagicMock(
             fetchall=MagicMock(
@@ -121,7 +117,12 @@ def test_empty_records_complete_reports_insufficient_evidence_never_healthy() ->
         assessed=set(),
         watermark=watermark,
         operational=engine.Operational(),
-        summary={"adapter": "generic_observations", "record_count": 0, "data_sources": [], "input_status": "NO_ASSESSABLE_RECORDS"},
+        summary={
+            "adapter": "generic_observations",
+            "record_count": 0,
+            "data_sources": [],
+            "input_status": "NO_ASSESSABLE_RECORDS",
+        },
     )
     assert result["population_count"] == 0
     assert result["coverage"][engine.PROVIDER_SCOPE]["acquired"] == 0

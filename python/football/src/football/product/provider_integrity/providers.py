@@ -16,7 +16,8 @@ from typing import Any
 
 from psycopg import Connection
 
-from football.product.provider_integrity import engine, openfootball as of_assessment, soccervital
+from football.product.provider_integrity import engine, soccervital
+from football.product.provider_integrity import openfootball as of_assessment
 from football.product.provider_integrity.checks import (
     DATABASE,
     FULL,
