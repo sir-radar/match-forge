@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
 
@@ -117,6 +120,7 @@ def _record_sync_checkpoint(
     succeeded: bool,
     error: str | None,
     reset_failures: bool,
+    provider_code: str = SOCCERWAY_PROVIDER,
 ) -> None:
     resource_name = f"{_STANDINGS_SYNC_PREFIX}{competition_id}"
     connection.execute(
@@ -141,7 +145,7 @@ def _record_sync_checkpoint(
             last_error = EXCLUDED.last_error
         """,
         (
-            SOCCERWAY_PROVIDER,
+            provider_code,
             resource_name,
             observed_at,
             observed_at if succeeded else None,
@@ -1496,13 +1500,49 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
     }
 
 
+_STANDINGS_PROVIDER_PRIORITY: tuple[str, ...] = (
+    "soccerway",
+    "api_football",
+    "football_data_org",
+)
+_PERMANENT_PROVIDER_REJECTIONS = frozenset({_NO_FEED_ERROR, _NO_STANDINGS_EXPECTED_STATUS})
+
+
+def _compute_provider_routing(
+    available_providers: Sequence[str],
+    provider_errors: Mapping[str, str],
+    last_error: str,
+) -> tuple[str | None, dict[str, str]]:
+    """Select the best non-rejected standings provider and explain rejected ones."""
+    rejected: dict[str, str] = {}
+    for code in available_providers:
+        if code not in _STANDINGS_PROVIDER_PRIORITY:
+            rejected[code] = "NOT_STANDINGS_PROVIDER"
+            continue
+        err = provider_errors.get(code, "")
+        if not err and code == SOCCERWAY_PROVIDER:
+            err = last_error
+        if err in _PERMANENT_PROVIDER_REJECTIONS or err.startswith(_AMBIGUOUS_IDENTITY_ERROR):
+            rejected[code] = err
+
+    recommended = next(
+        (
+            code
+            for code in _STANDINGS_PROVIDER_PRIORITY
+            if code in available_providers and code not in rejected
+        ),
+        None,
+    )
+    return recommended, rejected
+
+
 def plan_standings_recovery(
     connection: Connection[Any],
     *,
     limit: int | None = None,
     competition: str | None = None,
 ) -> dict[str, Any]:
-    """Build a read-only, provider-independent dry-run recovery inventory."""
+    """Build a read-only, cross-provider dry-run recovery inventory."""
     knockout_re = _KNOCKOUT_ROUND_RE
     filters = ["1=1"]
     filter_params: list[Any] = []
@@ -1512,6 +1552,8 @@ def plan_standings_recovery(
     params: list[Any] = [
         knockout_re,
         knockout_re,
+        _STANDINGS_SYNC_PREFIX,
+        _STANDINGS_SYNC_PREFIX,
         SOCCERWAY_PROVIDER,
         _STANDINGS_SYNC_PREFIX,
         *filter_params,
@@ -1575,6 +1617,19 @@ def plan_standings_recovery(
             WHERE cpm.valid_to IS NULL
               AND p.code IN ('soccerway', 'api_football', 'football_data_org', 'fotmob')
         ),
+        provider_refresh_states AS (
+            SELECT
+                substring(rs.resource_name from length(%s) + 1)::uuid AS competition_id,
+                jsonb_object_agg(rs.provider_code, rs.last_error) AS provider_errors
+            FROM football.product_provider_refresh_state rs
+            WHERE rs.provider_code IN ('soccerway', 'api_football', 'football_data_org')
+              AND rs.resource_name LIKE %s || '%%'
+              AND rs.last_error IS NOT NULL
+              AND rs.last_error <> ''
+              AND substring(rs.resource_name from length(%s) + 1) ~
+                  '^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}$'
+            GROUP BY 1
+        ),
         rejected_14d AS (
             SELECT s.competition_id, COUNT(*) AS rejected_count
             FROM football.product_standings_snapshots s
@@ -1607,12 +1662,14 @@ def plan_standings_recovery(
                      WHERE pr.competition_id = c.competition_id),
                     ARRAY[]::text[]
                 ) AS available_providers,
-                COALESCE(r14.rejected_count, 0) AS rejected_snapshots_14d
+                COALESCE(r14.rejected_count, 0) AS rejected_snapshots_14d,
+                COALESCE(prs.provider_errors, '{{}}'::jsonb) AS provider_errors
             FROM football.product_competitions c
             LEFT JOIN active_comps ac ON ac.competition_id = c.competition_id
             LEFT JOIN football.product_provider_refresh_state ss
               ON ss.provider_code = %s
              AND ss.resource_name = %s || c.competition_id::text
+            LEFT JOIN provider_refresh_states prs ON prs.competition_id = c.competition_id
             LEFT JOIN rejected_14d r14 ON r14.competition_id = c.competition_id
             WHERE (
                 ac.competition_id IS NOT NULL
@@ -1645,7 +1702,8 @@ def plan_standings_recovery(
                    WHEN COALESCE(last_error, '') LIKE %s || '%%' THEN 'WITHHELD_AMBIGUOUS'
                    WHEN cardinality(available_providers) = 0 THEN 'NO_PROVIDER_ROUTE'
                    ELSE 'RECOVER'
-               END AS action
+               END AS action,
+               provider_errors
         FROM candidates
         WHERE (last_error IS NOT NULL AND last_error <> '' AND last_error <> %s)
            OR missing_teams > 0
@@ -1678,7 +1736,22 @@ def plan_standings_recovery(
         ) = row[:10]
         available_providers = list(row[10]) if len(row) > 10 and row[10] is not None else []
         rejected_14d = int(row[11]) if len(row) > 11 and row[11] is not None else 0
-        action = str(row[12]) if len(row) > 12 and row[12] is not None else str(reason)
+        raw_action = str(row[12]) if len(row) > 12 and row[12] is not None else str(reason)
+        raw_provider_errors = row[13] if len(row) > 13 and isinstance(row[13], Mapping) else {}
+        provider_errors = {str(k): str(v) for k, v in raw_provider_errors.items()}
+        recommended_provider, rejected_providers = _compute_provider_routing(
+            available_providers, provider_errors, str(last_error)
+        )
+        if available_providers and recommended_provider is None:
+            if any(
+                err.startswith(_AMBIGUOUS_IDENTITY_ERROR)
+                for err in (*provider_errors.values(), str(last_error))
+            ):
+                action = "WITHHELD_AMBIGUOUS"
+            else:
+                action = "NO_PROVIDER_ROUTE"
+        else:
+            action = raw_action
         items.append(
             {
                 "competition_id": str(cid),
@@ -1698,6 +1771,405 @@ def plan_standings_recovery(
                 "missing_teams": int(missing_teams),
                 "available_providers": available_providers,
                 "rejected_snapshots_14d": rejected_14d,
+                "recommended_provider": recommended_provider,
+                "rejected_providers": rejected_providers,
             }
         )
     return {"dry_run": True, "total_candidates": len(items), "items": items}
+
+
+def _lookup_provider_competition_id(
+    connection: Connection[Any], competition_id: UUID, provider_code: str
+) -> str | None:
+    row = connection.execute(
+        """
+        SELECT cpm.provider_competition_id
+        FROM football.competition_provider_mappings cpm
+        JOIN football.providers p ON p.id = cpm.provider_id
+        WHERE p.code = %s
+          AND cpm.valid_to IS NULL
+          AND football.product_competition_root(cpm.competition_id) = %s
+        ORDER BY cpm.valid_from DESC
+        LIMIT 1
+        """,
+        (provider_code, competition_id),
+    ).fetchone()
+    if row is None or not row[0]:
+        return None
+    return str(row[0])
+
+
+def _season_year_for_recovery(season_label: str, now: datetime) -> int:
+    head = str(season_label or "").strip()[:4]
+    return int(head) if len(head) == 4 and head.isdecimal() else now.year
+
+
+def _record_cross_provider_checkpoint(
+    connection: Connection[Any],
+    competition_id: UUID,
+    provider_code: str,
+    *,
+    succeeded: bool,
+    error: str | None,
+) -> None:
+    now = datetime.now(UTC)
+    interval = (
+        _ACTIVE_REFRESH_INTERVAL
+        if succeeded
+        else (_NO_FEED_RECHECK_INTERVAL if error == _NO_FEED_ERROR else _backoff_interval(1))
+    )
+    with connection.transaction():
+        _record_sync_checkpoint(
+            connection,
+            competition_id,
+            observed_at=now,
+            next_attempt_at=now + interval,
+            succeeded=succeeded,
+            error=error,
+            reset_failures=succeeded or error == _NO_FEED_ERROR,
+            provider_code=provider_code,
+        )
+
+
+def _recover_via_soccerway(
+    connection: Connection[Any],
+    client: SoccerwayClient,
+    comp_id: UUID,
+    comp_name: str,
+    season_label: str,
+) -> tuple[str, str | None]:
+    route_rows = connection.execute(
+        """
+        SELECT DISTINCT
+            split_part(
+                substring(rt.resource_name from length('competition-route:') + 1), ':', 2
+            ) AS route,
+            COALESCE(c.competition_type, 'UNKNOWN') AS comp_type,
+            COALESCE(ss.failed_requests, 0) AS failed_requests
+        FROM football.competition_provider_mappings cpm
+        JOIN football.providers p ON p.id = cpm.provider_id
+        JOIN football.product_competitions c
+          ON c.competition_id = football.product_competition_root(cpm.competition_id)
+        JOIN football.product_provider_refresh_state rt
+          ON rt.provider_code = %s
+         AND rt.resource_name LIKE 'competition-route:' || cpm.provider_competition_id || ':%%'
+        LEFT JOIN football.product_provider_refresh_state ss
+          ON ss.provider_code = %s
+         AND ss.resource_name = %s || c.competition_id::text
+        WHERE p.code = %s
+          AND cpm.valid_to IS NULL
+          AND c.competition_id = %s
+        """,
+        (
+            SOCCERWAY_PROVIDER,
+            SOCCERWAY_PROVIDER,
+            _STANDINGS_SYNC_PREFIX,
+            SOCCERWAY_PROVIDER,
+            comp_id,
+        ),
+    ).fetchall()
+    routes = [str(r[0]) for r in route_rows if r[0]]
+    if not routes:
+        return "no_route", _NO_FEED_ERROR
+    comp_type = str(route_rows[0][1] or "UNKNOWN")
+    failed_requests = int(route_rows[0][2] or 0)
+    sw_summary: dict[str, Any] = {
+        "competitions_updated": 0,
+        "tables_persisted": 0,
+        "tables_skipped": 0,
+        "synthetic_tables_skipped": 0,
+        "no_standings_feed": 0,
+        "no_standings_expected": 0,
+        "incomplete_or_unmapped": 0,
+        "unmapped_team": 0,
+        "duplicate_data": 0,
+        "ambiguous_identity": 0,
+        "incomplete_table": 0,
+        "parse_error": 0,
+        "fetch_error": 0,
+        "rate_limited": 0,
+        "persistence_error": 0,
+        "transient_failures": 0,
+        "latest_updated": 0,
+        "errors": [],
+    }
+    ok = _sync_one_competition(
+        connection,
+        client,
+        comp_id=comp_id,
+        comp_name=comp_name,
+        season_label=season_label,
+        routes=routes,
+        is_active=True,
+        failed_requests=failed_requests,
+        summary=sw_summary,
+        comp_type=comp_type,
+    )
+    if ok:
+        return "recovered", None
+    if sw_summary["no_standings_feed"] > 0 or sw_summary["no_standings_expected"] > 0:
+        return "unavailable", _NO_FEED_ERROR
+    if sw_summary["ambiguous_identity"] > 0:
+        return "withheld", _AMBIGUOUS_IDENTITY_ERROR
+    if sw_summary["incomplete_table"] > 0 or sw_summary["unmapped_team"] > 0:
+        return "rejected", "; ".join(sw_summary["errors"]) or _INCOMPLETE_TABLE_ERROR
+    return "failed", "; ".join(sw_summary["errors"]) or _FETCH_ERROR
+
+
+def _build_product_sync_for_recovery(
+    connection: Connection[Any],
+    *,
+    api_football_client: Any | None,
+    football_data_client: Any | None,
+    data_root: Path | None,
+) -> Any:
+    from football.product.api_football import ApiFootballClient
+    from football.product.sync import ProductSync
+
+    af_client = (
+        api_football_client
+        if api_football_client is not None
+        else ApiFootballClient("unused-when-fallback-only")
+    )
+    root = data_root or Path("data")
+    return ProductSync(
+        connection,
+        af_client,
+        root,
+        root / "model.json",
+        football_data_client,
+    )
+
+
+def _recover_via_api_football(
+    connection: Connection[Any],
+    client: Any,
+    comp_id: UUID,
+    season_label: str,
+    *,
+    data_root: Path | None,
+) -> tuple[str, str | None]:
+    raw_league_id = _lookup_provider_competition_id(connection, comp_id, "api_football")
+    if raw_league_id is None or not raw_league_id.isdecimal():
+        return "no_route", _NO_FEED_ERROR
+    now = datetime.now(UTC)
+    season = _season_year_for_recovery(season_label, now)
+    league_id = int(raw_league_id)
+    response = client.standings(league_id, season)
+    if not getattr(response, "rows", None):
+        _record_cross_provider_checkpoint(
+            connection, comp_id, "api_football", succeeded=False, error=_NO_FEED_ERROR
+        )
+        return "unavailable", _NO_FEED_ERROR
+    sync = _build_product_sync_for_recovery(
+        connection, api_football_client=client, football_data_client=None, data_root=data_root
+    )
+    with connection.transaction():
+        snap_id = sync._record_response(f"standings-{league_id}-{season}", response)
+        stored = sync._store_standings(response.rows, snap_id, response.fetched_at)
+    if stored > 0:
+        _record_cross_provider_checkpoint(
+            connection, comp_id, "api_football", succeeded=True, error=None
+        )
+        return "recovered", None
+    _record_cross_provider_checkpoint(
+        connection, comp_id, "api_football", succeeded=False, error=_INCOMPLETE_TABLE_ERROR
+    )
+    return "rejected", _INCOMPLETE_TABLE_ERROR
+
+
+def _recover_via_football_data_org(
+    connection: Connection[Any],
+    client: Any,
+    comp_id: UUID,
+    season_label: str,
+    *,
+    data_root: Path | None,
+) -> tuple[str, str | None]:
+    fd_code = _lookup_provider_competition_id(connection, comp_id, "football_data_org")
+    if fd_code is None:
+        return "no_route", _NO_FEED_ERROR
+    now = datetime.now(UTC)
+    season = _season_year_for_recovery(season_label, now)
+    response = client.standings(fd_code, season)
+    if not getattr(response, "rows", None):
+        _record_cross_provider_checkpoint(
+            connection, comp_id, "football_data_org", succeeded=False, error=_NO_FEED_ERROR
+        )
+        return "unavailable", _NO_FEED_ERROR
+    sync = _build_product_sync_for_recovery(
+        connection, api_football_client=None, football_data_client=client, data_root=data_root
+    )
+    with connection.transaction():
+        snap_id = sync._record_fallback_response(f"standings-{fd_code}-{season}", response)
+        stored = sync._store_fallback_standings(
+            response.rows, comp_id, snap_id, response.fetched_at, season_label=str(season)
+        )
+    if stored > 0:
+        _record_cross_provider_checkpoint(
+            connection, comp_id, "football_data_org", succeeded=True, error=None
+        )
+        return "recovered", None
+    _record_cross_provider_checkpoint(
+        connection, comp_id, "football_data_org", succeeded=False, error=_INCOMPLETE_TABLE_ERROR
+    )
+    return "rejected", _INCOMPLETE_TABLE_ERROR
+
+
+def _attempt_provider_recovery(
+    connection: Connection[Any],
+    provider_code: str,
+    client: Any,
+    comp_id: UUID,
+    comp_name: str,
+    season_label: str,
+    *,
+    data_root: Path | None,
+) -> tuple[str, str | None]:
+    try:
+        if provider_code == "soccerway":
+            return _recover_via_soccerway(
+                connection,
+                cast(SoccerwayClient, client),
+                comp_id,
+                comp_name,
+                season_label,
+            )
+        if provider_code == "api_football":
+            return _recover_via_api_football(
+                connection, client, comp_id, season_label, data_root=data_root
+            )
+        return _recover_via_football_data_org(
+            connection, client, comp_id, season_label, data_root=data_root
+        )
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            connection.rollback()
+        short = f"{_FETCH_ERROR}: {type(exc).__name__}: {exc}"[:300]
+        with contextlib.suppress(Exception):
+            _record_cross_provider_checkpoint(
+                connection, comp_id, provider_code, succeeded=False, error=short
+            )
+        return "failed", short
+
+
+def _eligible_recovery_providers(item: Mapping[str, Any], clients: Mapping[str, Any]) -> list[str]:
+    available = [str(p) for p in item.get("available_providers", ())]
+    rejected_map = cast(dict[str, str], item.get("rejected_providers", {}))
+    recommended = item.get("recommended_provider")
+    candidates: list[str] = []
+    if isinstance(recommended, str) and recommended in available:
+        candidates.append(recommended)
+    for code in _STANDINGS_PROVIDER_PRIORITY:
+        if code in available and code not in rejected_map and code not in candidates:
+            candidates.append(code)
+    return [code for code in candidates if clients.get(code) is not None]
+
+
+def _recover_one_competition(
+    connection: Connection[Any],
+    item: Mapping[str, Any],
+    clients: Mapping[str, Any],
+    summary: dict[str, Any],
+    *,
+    data_root: Path | None,
+) -> None:
+    comp_id = UUID(str(item["competition_id"]))
+    comp_name = str(item["name"])
+    season_label = str(item["season_label"])
+    action = str(item["action"])
+    if action in {"WITHHELD_AMBIGUOUS", "NO_PROVIDER_ROUTE"}:
+        key = "withheld_ambiguous" if action == "WITHHELD_AMBIGUOUS" else "no_provider_route"
+        summary[key] += 1
+        summary["results"].append(
+            {"competition_id": str(comp_id), "name": comp_name, "outcome": key}
+        )
+        return
+
+    eligible = _eligible_recovery_providers(item, clients)
+    if not eligible:
+        summary["no_provider_route"] += 1
+        summary["results"].append(
+            {"competition_id": str(comp_id), "name": comp_name, "outcome": "no_configured_client"}
+        )
+        return
+
+    summary["attempted"] += 1
+    final_outcome = "unavailable"
+    used_provider: str | None = None
+    last_detail: str | None = None
+    for provider_code in eligible:
+        outcome, detail = _attempt_provider_recovery(
+            connection,
+            provider_code,
+            clients[provider_code],
+            comp_id,
+            comp_name,
+            season_label,
+            data_root=data_root,
+        )
+        used_provider, last_detail = provider_code, detail
+        if outcome == "recovered":
+            final_outcome = "recovered"
+            break
+        if outcome == "withheld":
+            final_outcome = "withheld_ambiguous"
+            break
+        if outcome == "rejected":
+            final_outcome = "rejected"
+        elif outcome == "failed" and final_outcome != "rejected":
+            final_outcome = "failed"
+
+    if final_outcome == "recovered" and used_provider is not None:
+        summary["recovered"] += 1
+        by_prov = cast(dict[str, int], summary["by_provider"])
+        by_prov[used_provider] = by_prov.get(used_provider, 0) + 1
+    else:
+        summary[final_outcome] += 1
+    summary["results"].append(
+        {
+            "competition_id": str(comp_id),
+            "name": comp_name,
+            "provider": used_provider,
+            "outcome": final_outcome,
+            "detail": last_detail,
+        }
+    )
+
+
+def recover_standings(
+    connection: Connection[Any],
+    *,
+    soccerway_client: SoccerwayClient | None = None,
+    api_football_client: Any | None = None,
+    football_data_client: Any | None = None,
+    data_root: Path | None = None,
+    limit: int | None = 25,
+    competition: str | None = None,
+    delay_seconds: float = 0.0,
+) -> dict[str, Any]:
+    """Execute bounded cross-provider standings recovery using plan_standings_recovery."""
+    plan = plan_standings_recovery(connection, limit=limit, competition=competition)
+    items = cast(list[dict[str, Any]], plan.get("items", []))
+    summary: dict[str, Any] = {
+        "planned": len(items),
+        "attempted": 0,
+        "recovered": 0,
+        "rejected": 0,
+        "withheld_ambiguous": 0,
+        "no_provider_route": 0,
+        "unavailable": 0,
+        "failed": 0,
+        "by_provider": {},
+        "results": [],
+    }
+    clients: dict[str, Any] = {
+        "soccerway": soccerway_client,
+        "api_football": api_football_client,
+        "football_data_org": football_data_client,
+    }
+    for idx, item in enumerate(items):
+        if idx > 0 and delay_seconds > 0:
+            time.sleep(delay_seconds)
+        _recover_one_competition(connection, item, clients, summary, data_root=data_root)
+    return summary

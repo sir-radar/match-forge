@@ -61,6 +61,7 @@ REMEDIATE_RESOLUTION_BACKLOG_HANDLER = "remediate-resolution-backlog@1"
 REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER = "remediate-external-predictions-backlog@1"
 IDENTITY_STANDINGS_REMEDIATION_HANDLER = "remediate-identity-standings@1"
 IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER = "remediate-identity-standings@2"
+STANDINGS_RECOVERY_HANDLER = "recover-standings@1"
 CANONICAL_CONSOLIDATION_HANDLER = "canonical-identity-consolidation@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
@@ -558,6 +559,22 @@ HANDLERS = {
         "Remaining Soccerway team mappings, new teams, NO_STANDINGS_EXPECTED"
         " classifications, parser fixes, and standings re-sync completed with report saved.",
         "Inspect the recorded remediation report and database state, then retry from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    STANDINGS_RECOVERY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/soccerway_standings.py",
+            "python/football/src/football/product/standings_snapshots.py",
+        ),
+        25,
+        "Bounded cross-provider standings recovery completed across Soccerway,"
+        " API-Football, and football-data.org with report saved.",
+        "Inspect the recorded recovery report and resume from the saved checkpoint.",
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",

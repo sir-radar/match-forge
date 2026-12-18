@@ -815,3 +815,57 @@ func TestClassifyFixtureStandingScopeSingleGroupFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestFixtureDayRevisionIncludesProductStandingsUpdatedAt(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+	store := NewPostgresProductStore(pool)
+
+	before, err := store.FixtureDayRevision(ctx, nil)
+	if err != nil {
+		t.Fatalf("FixtureDayRevision before: %v", err)
+	}
+
+	var compID, teamID string
+	err = pool.QueryRow(ctx, `
+		WITH comp_root AS (
+			INSERT INTO football.competitions (id) VALUES (gen_random_uuid()) RETURNING id
+		),
+		team_root AS (
+			INSERT INTO football.teams (id) VALUES (gen_random_uuid()) RETURNING id
+		),
+		c AS (
+			INSERT INTO football.product_competitions (competition_id, name, country, continent, season_label, competition_type, availability_status, source_roles, updated_at)
+			SELECT id, 'Rev Test League', 'England', 'Europe', '2026', 'LEAGUE', 'NO_STANDINGS', '{}'::jsonb, now() FROM comp_root
+			RETURNING competition_id
+		),
+		tm AS (
+			INSERT INTO football.product_teams (team_id, name, country, updated_at)
+			SELECT id, 'Rev Test Team', 'England', now() FROM team_root
+			RETURNING team_id
+		)
+		SELECT c.competition_id::text, tm.team_id::text FROM c, tm
+	`).Scan(&compID, &teamID)
+	if err != nil {
+		t.Fatalf("seed competition/team: %v", err)
+	}
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO football.product_standings (
+			competition_id, team_id, position, played, won, drawn, lost,
+			goals_for, goals_against, goal_difference, points,
+			source_provider_code, updated_at
+		) VALUES ($1::uuid, $2::uuid, 1, 1, 1, 0, 0, 1, 0, 1, 3, 'matchforge_results', now() + interval '1 hour')
+	`, compID, teamID)
+	if err != nil {
+		t.Fatalf("insert product_standings: %v", err)
+	}
+
+	after, err := store.FixtureDayRevision(ctx, nil)
+	if err != nil {
+		t.Fatalf("FixtureDayRevision after: %v", err)
+	}
+	if after == before {
+		t.Fatalf("expected FixtureDayRevision to change after product_standings update; got %q", after)
+	}
+}

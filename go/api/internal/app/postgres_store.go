@@ -163,18 +163,20 @@ func (store *PostgresProductStore) FixtureDayRevision(ctx context.Context, scope
 	policyVersion := 1
 	auditEventID := ""
 	standingsAt := ""
+	standingsUpdatedAt := ""
 	mergeAt := ""
 	err = store.pool.QueryRow(ctx, `
 		SELECT
 			COALESCE((SELECT version FROM football.market_threshold_global_settings WHERE singleton = true), 1),
 			COALESCE((SELECT event_id::text FROM football.market_threshold_audit_events ORDER BY created_at DESC, event_id DESC LIMIT 1), ''),
 			COALESCE((SELECT MAX(captured_at)::text FROM football.product_standings_snapshots WHERE validation_status = 'COMPLETE'), ''),
+			COALESCE((SELECT MAX(updated_at)::text FROM football.product_standings), ''),
 			COALESCE((SELECT MAX(decided_at)::text FROM football.product_team_merge_decisions), '')
-	`).Scan(&policyVersion, &auditEventID, &standingsAt, &mergeAt)
+	`).Scan(&policyVersion, &auditEventID, &standingsAt, &standingsUpdatedAt, &mergeAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	return checkpoint + "|" + relation + "|" + strconv.Itoa(policyVersion) + "|" + auditEventID + "|" + standingsAt + "|" + mergeAt, nil
+	return checkpoint + "|" + relation + "|" + strconv.Itoa(policyVersion) + "|" + auditEventID + "|" + standingsAt + "|" + standingsUpdatedAt + "|" + mergeAt, nil
 }
 
 // FixtureSnapshot reads fixtures and the committed event checkpoint for scopes
