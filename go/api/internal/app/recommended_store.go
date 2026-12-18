@@ -308,6 +308,29 @@ func (store *PostgresProductStore) loadRecommendedDayFixtures(
 	if err := validateFixtureRoute(ctx, store.pool, relation, rows.Err()); err != nil {
 		return nil, err
 	}
+	if len(result) > 0 {
+		groupIdxByComp := make(map[string]int, len(result))
+		groups := make([]FixtureGroup, 0)
+		rowToGroup := make([]struct{ g, f int }, len(result))
+		for i, item := range result {
+			gi, ok := groupIdxByComp[item.competition.ID]
+			if !ok {
+				gi = len(groups)
+				groupIdxByComp[item.competition.ID] = gi
+				groups = append(groups, FixtureGroup{Competition: item.competition})
+			}
+			fi := len(groups[gi].Fixtures)
+			groups[gi].Fixtures = append(groups[gi].Fixtures, item.fixture)
+			rowToGroup[i] = struct{ g, f int }{g: gi, f: fi}
+		}
+		if err := store.attachFixtureStandings(ctx, store.pool, groups); err != nil {
+			return nil, err
+		}
+		for i, loc := range rowToGroup {
+			result[i].fixture.Home = groups[loc.g].Fixtures[loc.f].Home
+			result[i].fixture.Away = groups[loc.g].Fixtures[loc.f].Away
+		}
+	}
 	return result, nil
 }
 

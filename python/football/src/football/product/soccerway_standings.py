@@ -12,6 +12,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg import Error as PsycopgError
 
+from football.identity.resolver import IdentityResolver
 from football.product.standings_backfill import (
     _lookup_team_id,
     sync_latest_product_standings_from_snapshots,
@@ -21,6 +22,7 @@ from football.product.standings_snapshots import (
     StandingRowInput,
     ValidatedStandingTable,
     load_competition_team_index,
+    lock_competition_for_standings,
     persist_standings_snapshot,
     validate_snapshot_promotion,
     validate_standing_table,
@@ -28,6 +30,8 @@ from football.product.standings_snapshots import (
 from football.product.sync_storage import _normalize_standing_scope
 from football.providers.base import ProviderFetchError
 from football.providers.soccerway import SoccerwayClient, SoccerwayStandingTable
+
+_DEFAULT_LOOKUP_TEAM_ID = _lookup_team_id
 
 SOCCERWAY_PROVIDER = "soccerway"
 _STANDINGS_SYNC_PREFIX = "standings-sync:"
@@ -158,10 +162,23 @@ def _resolve_table_team_ids(
     resolved_ids: list[UUID | None] = [None] * len(table.rows)
     mapped_ids: list[UUID | None] = []
     claimed_ids: set[UUID] = set()
-    for idx, row in enumerate(table.rows):
-        mapped_id = _lookup_team_id(
-            connection, SOCCERWAY_PROVIDER, row.provider_team_id, observed_at
+    batched_bindings = (
+        IdentityResolver(connection).provider_team_bindings(
+            SOCCERWAY_PROVIDER,
+            [row.provider_team_id for row in table.rows],
+            at=observed_at,
         )
+        if _lookup_team_id is _DEFAULT_LOOKUP_TEAM_ID
+        else None
+    )
+    for idx, row in enumerate(table.rows):
+        if batched_bindings is not None:
+            binding = batched_bindings.get(row.provider_team_id)
+            mapped_id = binding.canonical_id if binding is not None else None
+        else:
+            mapped_id = _lookup_team_id(
+                connection, SOCCERWAY_PROVIDER, row.provider_team_id, observed_at
+            )
         mapped_ids.append(mapped_id)
         mapped_recent = (
             team_index.verified_fixture_counts.get(mapped_id, 0)
@@ -300,6 +317,7 @@ def _validate_and_check_partial_table(
     )
     if validated is None:
         return None, err
+    lock_competition_for_standings(connection, comp_id)
     expected_ids = team_index.active_ids if (not multi_group and not multi_stage) else None
     check = validate_snapshot_promotion(
         connection,
@@ -1484,10 +1502,10 @@ def plan_standings_recovery(
     limit: int | None = None,
     competition: str | None = None,
 ) -> dict[str, Any]:
-    """Build a read-only dry-run recovery inventory excluding already complete tables."""
+    """Build a read-only, provider-independent dry-run recovery inventory."""
     knockout_re = _KNOCKOUT_ROUND_RE
-    filters = ["p.code = %s", "cpm.valid_to IS NULL"]
-    filter_params: list[Any] = [SOCCERWAY_PROVIDER]
+    filters = ["1=1"]
+    filter_params: list[Any] = []
     if competition:
         filters.append("(c.name ILIKE %s OR c.competition_id::text = %s)")
         filter_params.extend([f"%{competition}%", competition])
@@ -1495,11 +1513,12 @@ def plan_standings_recovery(
         knockout_re,
         knockout_re,
         SOCCERWAY_PROVIDER,
-        SOCCERWAY_PROVIDER,
         _STANDINGS_SYNC_PREFIX,
         *filter_params,
         _NO_STANDINGS_EXPECTED_STATUS,
         _NO_FEED_ERROR,
+        _NO_FEED_ERROR,
+        _AMBIGUOUS_IDENTITY_ERROR,
         _NO_FEED_ERROR,
     ]
     limit_sql = ""
@@ -1547,6 +1566,22 @@ def plan_standings_recovery(
               AND f.identity_status = 'VERIFIED'
               AND lower(COALESCE(f.round_name, '')) !~ %s
         ),
+        provider_routes AS (
+            SELECT DISTINCT
+                football.product_competition_root(cpm.competition_id) AS competition_id,
+                p.code AS provider_code
+            FROM football.competition_provider_mappings cpm
+            JOIN football.providers p ON p.id = cpm.provider_id
+            WHERE cpm.valid_to IS NULL
+              AND p.code IN ('soccerway', 'api_football', 'football_data_org', 'fotmob')
+        ),
+        rejected_14d AS (
+            SELECT s.competition_id, COUNT(*) AS rejected_count
+            FROM football.product_standings_snapshots s
+            WHERE s.validation_status IN ('INCOMPLETE', 'INVALID')
+              AND s.captured_at >= clock_timestamp() - interval '14 days'
+            GROUP BY s.competition_id
+        ),
         candidates AS (
             SELECT DISTINCT
                 c.competition_id,
@@ -1565,19 +1600,27 @@ def plan_standings_recovery(
                    )) AS missing_teams,
                 (SELECT MAX(ls.captured_at) FROM latest_snaps ls
                  WHERE ls.competition_id = c.competition_id) AS latest_snap_at,
-                (ac.competition_id IS NOT NULL) AS is_active
-            FROM football.competition_provider_mappings cpm
-            JOIN football.providers p ON p.id = cpm.provider_id
-            JOIN football.product_competitions c
-              ON c.competition_id = football.product_competition_root(cpm.competition_id)
-            JOIN football.product_provider_refresh_state rt
-              ON rt.provider_code = %s
-             AND rt.resource_name LIKE 'competition-route:' || cpm.provider_competition_id || ':%%'
+                (ac.competition_id IS NOT NULL) AS is_active,
+                COALESCE(
+                    (SELECT array_agg(DISTINCT pr.provider_code ORDER BY pr.provider_code)
+                     FROM provider_routes pr
+                     WHERE pr.competition_id = c.competition_id),
+                    ARRAY[]::text[]
+                ) AS available_providers,
+                COALESCE(r14.rejected_count, 0) AS rejected_snapshots_14d
+            FROM football.product_competitions c
+            LEFT JOIN active_comps ac ON ac.competition_id = c.competition_id
             LEFT JOIN football.product_provider_refresh_state ss
               ON ss.provider_code = %s
              AND ss.resource_name = %s || c.competition_id::text
-            LEFT JOIN active_comps ac ON ac.competition_id = c.competition_id
-            WHERE {" AND ".join(filters)}
+            LEFT JOIN rejected_14d r14 ON r14.competition_id = c.competition_id
+            WHERE (
+                ac.competition_id IS NOT NULL
+                OR EXISTS (
+                    SELECT 1 FROM provider_routes pr WHERE pr.competition_id = c.competition_id
+                )
+            )
+              AND {" AND ".join(filters)}
               AND COALESCE(ss.last_error, '') <> %s
         )
         SELECT competition_id::text, name, country, season_label,
@@ -1587,11 +1630,22 @@ def plan_standings_recovery(
                    WHEN last_error IS NOT NULL AND last_error <> '' AND last_error <> %s
                        THEN 'ERROR_RETRY'
                    WHEN missing_teams > 0 THEN 'INCOMPLETE_COVERAGE'
+                   WHEN is_active
+                    AND latest_snap_at IS NULL
+                    AND cardinality(available_providers) = 0
+                       THEN 'NO_PROVIDER_ROUTE'
                    WHEN is_active AND latest_snap_at IS NULL THEN 'MISSING_SNAPSHOT'
                    WHEN is_active AND latest_snap_at < clock_timestamp() - interval '24 hours'
                        THEN 'STALE_SNAPSHOT'
                    ELSE 'OK'
-               END AS reason
+               END AS reason,
+               available_providers,
+               rejected_snapshots_14d,
+               CASE
+                   WHEN COALESCE(last_error, '') LIKE %s || '%%' THEN 'WITHHELD_AMBIGUOUS'
+                   WHEN cardinality(available_providers) = 0 THEN 'NO_PROVIDER_ROUTE'
+                   ELSE 'RECOVER'
+               END AS action
         FROM candidates
         WHERE (last_error IS NOT NULL AND last_error <> '' AND last_error <> %s)
            OR missing_teams > 0
@@ -1608,24 +1662,9 @@ def plan_standings_recovery(
         params,
     ).fetchall()
 
-    items = [
-        {
-            "competition_id": str(cid),
-            "name": str(name),
-            "country": str(country),
-            "season_label": str(season_label),
-            "reason": str(reason),
-            "last_error": str(last_error),
-            "last_attempt_at": last_attempt.isoformat()
-            if hasattr(last_attempt, "isoformat")
-            else None,
-            "last_success_at": last_success.isoformat()
-            if hasattr(last_success, "isoformat")
-            else None,
-            "failed_requests": int(failed_requests),
-            "missing_teams": int(missing_teams),
-        }
-        for (
+    items = []
+    for row in rows:
+        (
             cid,
             name,
             country,
@@ -1636,6 +1675,29 @@ def plan_standings_recovery(
             failed_requests,
             missing_teams,
             reason,
-        ) in rows
-    ]
+        ) = row[:10]
+        available_providers = list(row[10]) if len(row) > 10 and row[10] is not None else []
+        rejected_14d = int(row[11]) if len(row) > 11 and row[11] is not None else 0
+        action = str(row[12]) if len(row) > 12 and row[12] is not None else str(reason)
+        items.append(
+            {
+                "competition_id": str(cid),
+                "name": str(name),
+                "country": str(country),
+                "season_label": str(season_label),
+                "reason": str(reason),
+                "action": action,
+                "last_error": str(last_error),
+                "last_attempt_at": last_attempt.isoformat()
+                if hasattr(last_attempt, "isoformat")
+                else None,
+                "last_success_at": last_success.isoformat()
+                if hasattr(last_success, "isoformat")
+                else None,
+                "failed_requests": int(failed_requests),
+                "missing_teams": int(missing_teams),
+                "available_providers": available_providers,
+                "rejected_snapshots_14d": rejected_14d,
+            }
+        )
     return {"dry_run": True, "total_candidates": len(items), "items": items}

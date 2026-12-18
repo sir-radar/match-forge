@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -102,7 +102,10 @@ _DOTTED_CLUB_AFFIX_RE = re.compile(
 )
 
 
-_RESERVE_SUFFIX_RE = re.compile(r"(?<=[a-z])\s+(?:2|res|reserves|b|u ?21|u ?23)$")
+_RESERVE_SUFFIX_RE = re.compile(
+    r"(?<=[a-z])\s+(?:2|res|reserves|b|c|iii|jong|am|amateurs|u ?21|u ?23)$"
+)
+_LEADING_JONG_RE = re.compile(r"^jong\s+(?=[a-z])")
 
 
 def _strip_club_affixes(normalized: str) -> str:
@@ -113,6 +116,8 @@ def _strip_club_affixes(normalized: str) -> str:
         if tok not in _CLUB_AFFIXES and not _YEAR_TOKEN_RE.match(tok)
     ]
     base = " ".join(tokens) if tokens else normalized
+    if _LEADING_JONG_RE.match(base):
+        base = f"{_LEADING_JONG_RE.sub('', base)} ii"
     return _RESERVE_SUFFIX_RE.sub(" ii", base)
 
 
@@ -181,6 +186,7 @@ class CompetitionTeamIndex:
     verified_by_name: dict[str, set[UUID]] | None = None
     verified_by_stripped: dict[str, set[UUID]] | None = None
     country_by_name: dict[str, set[UUID]] | None = None
+    country_by_stripped: dict[str, set[UUID]] | None = None
     verified_fixture_counts: dict[UUID, int] | None = None
     team_categories: dict[UUID, frozenset[str]] | None = None
     comp_is_youth: bool = False
@@ -323,6 +329,8 @@ class CompetitionTeamIndex:
         ]
         if self.country_by_name is not None:
             lookups.append((self.country_by_name, normalized))
+        if self.country_by_stripped is not None:
+            lookups.append((self.country_by_stripped, stripped))
         return self._unique_match(
             lookups,
             exclude_ids=exclude_ids,
@@ -331,6 +339,29 @@ class CompetitionTeamIndex:
             comp_is_youth=self.comp_is_youth,
             candidate_is_u21_u23=candidate_is_u21_u23,
             team_u21_u23=self.team_u21_u23,
+        )
+
+    def _mapped_id_compatible(
+        self,
+        mapped_team_id: UUID | None,
+        exclude_ids: frozenset[UUID],
+        candidate_categories: frozenset[frozenset[str]],
+        candidate_is_u21_u23: bool,
+    ) -> bool:
+        if mapped_team_id is None or mapped_team_id in exclude_ids:
+            return False
+        if (
+            not candidate_categories
+            or self.team_categories is None
+            or mapped_team_id not in self.team_categories
+        ):
+            return True
+        return _categories_compatible(
+            candidate_categories,
+            self.team_categories[mapped_team_id],
+            comp_is_youth=self.comp_is_youth,
+            candidate_is_u21_u23=candidate_is_u21_u23,
+            team_is_u21_u23=mapped_team_id in self.team_u21_u23,
         )
 
     def resolve(
@@ -395,7 +426,9 @@ class CompetitionTeamIndex:
             if active_match is not None:
                 return active_match
 
-        if mapped_team_id is not None:
+        if self._mapped_id_compatible(
+            mapped_team_id, exclude_ids, candidate_categories, candidate_is_u21_u23
+        ):
             return mapped_team_id
 
         return self._match_fallback(
@@ -431,12 +464,14 @@ def _load_country_team_names(
     connection: Connection[Any],
     comp_country: str,
     team_categories: dict[UUID, frozenset[str]],
+    team_u21_u23: set[UUID] | None = None,
     *,
     provider_code: str | None = None,
-) -> dict[str, set[UUID]]:
+) -> tuple[dict[str, set[UUID]], dict[str, set[UUID]]]:
     country_by_name: dict[str, set[UUID]] = {}
+    country_by_stripped: dict[str, set[UUID]] = {}
     if comp_country.lower() in _NON_NATION_COUNTRIES:
-        return country_by_name
+        return country_by_name, country_by_stripped
     c_cursor = connection.execute(
         """
         SELECT DISTINCT
@@ -455,9 +490,17 @@ def _load_country_team_names(
     for cid, pt_name, alias_norm in c_rows:
         team_uuid = cast(UUID, cid)
         country_team_ids.add(team_uuid)
-        if isinstance(pt_name, str) and pt_name.strip() and team_uuid not in team_categories:
-            team_categories[team_uuid] = team_category(pt_name)
-        _index_team_names(_normalized_names(pt_name, alias_norm), team_uuid, country_by_name)
+        if isinstance(pt_name, str) and pt_name.strip():
+            if team_uuid not in team_categories:
+                team_categories[team_uuid] = team_category(pt_name)
+            if team_u21_u23 is not None and _has_u21_u23_marker(pt_name):
+                team_u21_u23.add(team_uuid)
+        _index_team_names(
+            _normalized_names(pt_name, alias_norm),
+            team_uuid,
+            country_by_name,
+            country_by_stripped,
+        )
     if country_team_ids:
         canonical_aliases = IdentityResolver(connection).canonical_team_aliases(
             country_team_ids,
@@ -466,8 +509,8 @@ def _load_country_team_names(
         )
         for team_uuid, alias_forms in canonical_aliases.items():
             if alias_forms:
-                _index_team_names(set(alias_forms), team_uuid, country_by_name)
-    return country_by_name
+                _index_team_names(set(alias_forms), team_uuid, country_by_name, country_by_stripped)
+    return country_by_name, country_by_stripped
 
 
 def _index_canonical_aliases(
@@ -611,6 +654,13 @@ def load_competition_team_index(
         verified_by_stripped=verified_by_stripped,
     )
 
+    country_by_name, country_by_stripped = _load_country_team_names(
+        connection,
+        comp_country,
+        team_categories,
+        team_u21_u23,
+        provider_code=provider_code,
+    )
     return CompetitionTeamIndex(
         participant_ids=frozenset(participant_ids),
         active_ids=frozenset(active_ids),
@@ -621,9 +671,8 @@ def load_competition_team_index(
         verified_ids=frozenset(verified_ids),
         verified_by_name=verified_by_name,
         verified_by_stripped=verified_by_stripped,
-        country_by_name=_load_country_team_names(
-            connection, comp_country, team_categories, provider_code=provider_code
-        ),
+        country_by_name=country_by_name,
+        country_by_stripped=country_by_stripped,
         verified_fixture_counts=verified_fixture_counts,
         team_categories=team_categories,
         comp_is_youth=comp_is_youth,
@@ -790,6 +839,64 @@ class SnapshotIntegrityCheck:
     overlap_count: int
     missing_from_previous: tuple[UUID, ...] = ()
     missing_expected: tuple[UUID, ...] = ()
+
+
+def lock_competition_for_standings(cursor_or_conn: Any, competition_id: UUID) -> None:
+    """Acquire a transaction-scoped row lock on the competition for standings writes."""
+    cursor_or_conn.execute(
+        "SELECT 1 FROM football.product_competitions WHERE competition_id = %s FOR UPDATE",
+        (competition_id,),
+    )
+
+
+def allows_latest_standings_promotion(
+    cursor: Any,
+    competition_id: UUID,
+    *,
+    new_team_ids: set[UUID],
+    target_season: str,
+    newest_observed_at: datetime,
+    new_played_by_team: dict[UUID, int] | None = None,
+) -> bool:
+    """Lock competition row and verify incoming tables do not regress latest standings."""
+    lock_competition_for_standings(cursor, competition_id)
+    existing_rows = cursor.execute(
+        """
+        SELECT team_id, updated_at, season_label, played
+        FROM football.product_standings
+        WHERE competition_id = %s
+          AND source_provider_code <> 'matchforge_results'
+        """,
+        (competition_id,),
+    ).fetchall()
+    if not existing_rows:
+        return True
+    updated_timestamps = [cast(datetime, row[1]) for row in existing_rows if row[1] is not None]
+    if updated_timestamps and max(updated_timestamps) > newest_observed_at:
+        return False
+    existing_ids = {cast(UUID, row[0]) for row in existing_rows}
+    existing_count = len(existing_ids)
+    if existing_count < 6:
+        return True
+    min_allowed = min(existing_count - 1, max(2, int(existing_count * 0.75)))
+    if len(new_team_ids) < min_allowed:
+        return False
+    season = target_season.strip()
+    existing_seasons = {str(row[2]).strip() for row in existing_rows if row[2]}
+    if season and existing_seasons == {season}:
+        overlap_ids = new_team_ids & existing_ids
+        if len(overlap_ids) < max(2, int(existing_count * 0.75)):
+            return False
+        if new_played_by_team is not None:
+            prev_played = {
+                cast(UUID, row[0]): int(row[3])
+                for row in existing_rows
+                if len(row) > 3 and row[3] is not None
+            }
+            common_played = overlap_ids & set(prev_played.keys()) & set(new_played_by_team.keys())
+            if _played_regression_detected(prev_played, new_played_by_team, common_played):
+                return False
+    return True
 
 
 def _load_previous_snapshot_entries(
@@ -980,6 +1087,8 @@ def persist_standings_snapshot(
         else captured_at.replace(tzinfo=UTC)
     )
     with connection.transaction(), connection.cursor() as cursor:
+        if validation_status == "COMPLETE" and source_kind == "PROVIDER_OBSERVED":
+            lock_competition_for_standings(cursor, competition_id)
         if source_snapshot_id is not None and validation_status == "COMPLETE":
             existing = cursor.execute(
                 """
@@ -1117,3 +1226,93 @@ def persist_standings_snapshot(
             ],
         )
         return snapshot_id
+
+
+def validate_and_persist_standings_snapshot(
+    connection: Connection[Any],
+    competition_id: UUID,
+    season_label: str,
+    table: ValidatedStandingTable,
+    source_provider_code: str,
+    captured_at: datetime,
+    *,
+    source_snapshot_id: UUID | None = None,
+    source_kind: str = "PROVIDER_OBSERVED",
+    expected_team_ids: frozenset[UUID] | None = None,
+) -> tuple[UUID | None, SnapshotIntegrityCheck]:
+    """Validate snapshot promotion under competition lock and persist COMPLETE or INCOMPLETE."""
+    with connection.transaction():
+        lock_competition_for_standings(connection, competition_id)
+        check = validate_snapshot_promotion(
+            connection,
+            competition_id,
+            season_label,
+            table,
+            expected_team_ids=expected_team_ids,
+        )
+        status = "COMPLETE" if check.allowed else "INCOMPLETE"
+        snapshot_id = persist_standings_snapshot(
+            connection,
+            competition_id,
+            season_label,
+            table,
+            source_provider_code,
+            captured_at,
+            source_snapshot_id=source_snapshot_id,
+            source_kind=source_kind,
+            validation_status=status,
+        )
+        return snapshot_id, check
+
+
+def invalidate_standings_after_identity_change(
+    connection: Connection[Any],
+    *,
+    team_ids: Sequence[UUID] = (),
+    competition_ids: Sequence[UUID] = (),
+) -> int:
+    """Clear standings sync backoff and refresh product_standings on identity changes."""
+    affected: set[UUID] = set(competition_ids)
+    team_list = list(dict.fromkeys(team_ids))
+    if team_list:
+        rows = connection.execute(
+            """
+            SELECT DISTINCT competition_id FROM football.product_standings
+            WHERE team_id = ANY(%s::uuid[])
+            UNION
+            SELECT DISTINCT competition_id FROM football.product_fixtures
+            WHERE home_team_id = ANY(%s::uuid[]) OR away_team_id = ANY(%s::uuid[])
+            UNION
+            SELECT DISTINCT s.competition_id
+            FROM football.product_standings_snapshot_entries e
+            JOIN football.product_standings_snapshots s ON s.snapshot_id = e.snapshot_id
+            WHERE e.team_id = ANY(%s::uuid[])
+            """,
+            (team_list, team_list, team_list, team_list),
+        ).fetchall()
+        for row in rows:
+            cid = row["competition_id"] if isinstance(row, Mapping) else row[0]
+            if cid is not None:
+                affected.add(cast(UUID, cid))
+    if not affected:
+        return 0
+    comp_list = sorted(affected, key=str)
+    resource_names = [f"standings-sync:{cid}" for cid in comp_list]
+    connection.execute(
+        """
+        UPDATE football.product_provider_refresh_state
+        SET next_attempt_at = clock_timestamp(),
+            failed_requests = 0
+        WHERE resource_name = ANY(%s::text[])
+          AND (
+              last_error LIKE 'UNMAPPED_TEAM%%'
+              OR last_error LIKE 'AMBIGUOUS_IDENTITY%%'
+              OR last_error LIKE 'INCOMPLETE_TABLE%%'
+              OR last_error LIKE 'DUPLICATE_DATA%%'
+          )
+        """,
+        (resource_names,),
+    )
+    from football.product.standings_backfill import sync_latest_product_standings_from_snapshots
+
+    return sync_latest_product_standings_from_snapshots(connection, competition_ids=comp_list)

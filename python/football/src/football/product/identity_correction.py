@@ -855,7 +855,14 @@ def correct_team_identity(
             ),
         ).fetchone()
         assert decision is not None
-        return {**decision[0], "decided_at": datetime.fromisoformat(decision[0]["decided_at"])}
+        payload = {**decision[0], "decided_at": datetime.fromisoformat(decision[0]["decided_at"])}
+    from football.product.standings_snapshots import invalidate_standings_after_identity_change
+
+    invalidate_standings_after_identity_change(
+        connection,
+        team_ids=(UUID(str(payload["canonical_id"])),),
+    )
+    return payload
 
 
 def revalidate_team_correction(

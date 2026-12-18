@@ -1356,7 +1356,10 @@ def apply_merge(
             resolved_pairs=resolved,
             released_quarantines=released,
         )
-        return result
+    from football.product.standings_snapshots import invalidate_standings_after_identity_change
+
+    invalidate_standings_after_identity_change(connection, team_ids=(survivor, absorbed))
+    return result
 
 
 def reverse_merge(

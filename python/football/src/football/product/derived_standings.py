@@ -15,6 +15,7 @@ from psycopg import Connection
 
 from football.identity.resolver import IdentityResolver
 from football.product.domain import stable_id
+from football.product.standings_snapshots import lock_competition_for_standings
 from football.product.sync_support import _empty_standing
 
 DERIVED = "matchforge_results"
@@ -80,6 +81,7 @@ def calculate_standings(
             str(item[0]),
         ),
     )
+    lock_competition_for_standings(connection, competition_id)
     existing_provider = connection.execute(
         """
         SELECT 1

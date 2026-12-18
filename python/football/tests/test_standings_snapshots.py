@@ -1018,10 +1018,10 @@ def test_soccerway_standings_integrity_resilience_and_coverage() -> None:
                 return []
 
         client = cast(Any, ResilienceStubClient())
-        # Phase 1: Initial global sweep covers UNKNOWN + LEAGUE and marks CUP as NO_STANDINGS_FEED.
+        # Phase 1: Initial global sweep covers UNKNOWN + LEAGUE; CUP is NO_STANDINGS_EXPECTED.
         s1 = sync_soccerway_standings(conn, client, limit=None, force=False)
         assert s1["competitions_updated"] >= 2
-        assert s1["no_standings_feed"] >= 1
+        assert s1["no_standings_expected"] >= 1
         assert s1["transient_failures"] == 0
 
         # Phase 2: Repeated run without force skips due-later competitions (idempotent).
@@ -1053,7 +1053,11 @@ def test_soccerway_standings_integrity_resilience_and_coverage() -> None:
         report = standings_coverage_report(conn)
         assert report["total_mapped_competitions"] >= 3
         assert report["with_observed_snapshot"] >= 2
-        assert report["no_standings_feed"] >= 1
+        assert (
+            report["no_standings_feed"]
+            + report.get("status_breakdown", {}).get("NOT_APPLICABLE", 0)
+            >= 1
+        )
         assert "Africa" in report["by_continent"]
         assert "fixture_coverage" in report
         assert "failing_competitions" in report
@@ -2278,7 +2282,7 @@ def test_sync_latest_and_upsert_reject_membership_regression_under_lock() -> Non
     ]
     c_new = MagicMock()
     c_new.fetchall.return_value = [(tid,) for tid in other_teams]
-    cursor.execute.side_effect = [c_lock, c_existing, c_new]
+    cursor.execute.side_effect = [c_new, c_lock, c_existing]
     assert _should_promote_to_latest_standings(cursor, comp_id, [uuid4()], now, "2026") is False
 
     table = validate_standing_table(
@@ -2302,3 +2306,108 @@ def test_sync_latest_and_upsert_reject_membership_regression_under_lock() -> Non
 
     storage = _Storage(storage_conn)
     assert storage._upsert_latest_standings(comp_id, "2026", [table], "api_football", now) == 0
+
+
+def test_allows_latest_standings_promotion_rejects_played_regression() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.standings_snapshots import allows_latest_standings_promotion
+
+    comp_id = uuid4()
+    now = datetime.now(UTC)
+    teams = [uuid4() for _ in range(8)]
+    cursor = MagicMock()
+    c_lock = MagicMock()
+    c_existing = MagicMock()
+    c_existing.fetchall.return_value = [
+        (tid, now - timedelta(hours=1), "2026", 12) for tid in teams
+    ]
+    cursor.execute.side_effect = [c_lock, c_existing]
+    assert (
+        allows_latest_standings_promotion(
+            cursor,
+            comp_id,
+            new_team_ids=set(teams),
+            target_season="2026",
+            newest_observed_at=now,
+            new_played_by_team={tid: 4 for tid in teams},
+        )
+        is False
+    )
+
+
+def test_competition_team_index_blocks_cross_category_mapped_id_and_normalizes_jong_iii() -> None:
+    from football.identity.names import normalize_team_name
+    from football.product.standings_snapshots import CompetitionTeamIndex, _strip_club_affixes
+
+    assert _strip_club_affixes(normalize_team_name("Jong Ajax")) == "ajax ii"
+    assert _strip_club_affixes(normalize_team_name("Ajax III")) == "ajax ii"
+    assert _strip_club_affixes(normalize_team_name("Ajax (Am)")) == "ajax ii"
+
+    women_id = uuid4()
+    index = CompetitionTeamIndex(
+        participant_ids=frozenset(),
+        active_ids=frozenset(),
+        active_by_name={},
+        all_by_name={},
+        active_by_stripped={},
+        all_by_stripped={},
+        team_categories={women_id: frozenset({"women"})},
+    )
+    assert index.resolve(women_id, ("Standard Liege",)) is None
+
+
+def test_invalidate_standings_after_identity_change_resets_backoff(monkeypatch: Any) -> None:
+    from unittest.mock import MagicMock
+
+    import football.product.standings_backfill as standings_backfill
+    from football.product.standings_snapshots import invalidate_standings_after_identity_change
+
+    team_id = uuid4()
+    comp_id = uuid4()
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = [(comp_id,)]
+    synced: list[list[UUID]] = []
+
+    def _fake_sync(_conn: Any, competition_ids: Any = None) -> int:
+        synced.append(list(competition_ids or []))
+        return 1
+
+    monkeypatch.setattr(
+        standings_backfill, "sync_latest_product_standings_from_snapshots", _fake_sync
+    )
+    assert invalidate_standings_after_identity_change(conn, team_ids=(team_id,)) == 1
+    assert synced == [[comp_id]]
+    assert conn.execute.call_count == 2
+
+
+def test_plan_standings_recovery_surfaces_withheld_ambiguous_and_providers() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.soccerway_standings import plan_standings_recovery
+
+    conn = MagicMock()
+    now = datetime.now(UTC)
+    conn.execute.return_value.fetchall.return_value = [
+        (
+            "676e6788-daf3-5555-b1a0-ca35a2d06819",
+            "Sample League",
+            "Belgium",
+            "2026",
+            "AMBIGUOUS_IDENTITY: collision",
+            now,
+            None,
+            2,
+            3,
+            "ERROR_RETRY",
+            ["api_football", "soccerway"],
+            1,
+            "WITHHELD_AMBIGUOUS",
+        )
+    ]
+    plan = plan_standings_recovery(conn, limit=5)
+    assert plan["total_candidates"] == 1
+    item = plan["items"][0]
+    assert item["action"] == "WITHHELD_AMBIGUOUS"
+    assert item["available_providers"] == ["api_football", "soccerway"]
+    assert item["rejected_snapshots_14d"] == 1

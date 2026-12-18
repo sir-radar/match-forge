@@ -1388,3 +1388,12 @@ Do not consider a finding resolved merely because it was documented, a fix was p
 Before completing any programme, reconcile all findings against their implementation and verification evidence. No finding may silently disappear, remain indefinitely deferred or exist solely in conversation logs.
 
 Reuse existing GitHub issues, execution registers and checkpoint mechanisms. Do not introduce unnecessary tracking infrastructure.
+
+# Standings Integrity Rules
+
+- Canonical team identity in standings must use `football.identity` (`IdentityResolver`, `product_team_merge_at`, and competition/country-scoped `canonical_team_aliases`); never build standalone name-similarity matchers or bypass category guards.
+- All provider, backfill, and derived standings paths must enforce `validate_snapshot_promotion` and `allows_latest_standings_promotion` under `lock_competition_for_standings` (`product_competitions FOR UPDATE`).
+- Rejected snapshots must persist as `INCOMPLETE` or `INVALID` and must never replace valid canonical `COMPLETE` standings.
+- Preserve `(competition_id, season_label, stage, group_name)` boundaries across ingestion, promotion, and Go API serving.
+- Team merges, canonical alias registrations, and team identity corrections must call `invalidate_standings_after_identity_change` so backoff clears and `product_standings` stays consistent.
+- Reuse existing standings tables (`product_standings`, `product_standings_snapshots`, `product_standings_snapshot_entries`) and services; new persistent tables require a demonstrated architectural need.

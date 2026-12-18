@@ -17,9 +17,11 @@ from football.product.derived_standings import DERIVED
 from football.product.standings_snapshots import (
     CompetitionTeamIndex,
     StandingRowInput,
+    allows_latest_standings_promotion,
     load_competition_team_index,
     parse_provider_timestamp,
     persist_standings_snapshot,
+    validate_and_persist_standings_snapshot,
     validate_standing_table,
 )
 from football.product.sync_storage import _normalize_standing_scope
@@ -282,46 +284,30 @@ def _should_promote_to_latest_standings(
     target_season: str,
 ) -> bool:
     """Lock competition row and verify incoming snapshots do not regress latest standings."""
-    cursor.execute(
-        "SELECT 1 FROM football.product_competitions WHERE competition_id = %s FOR UPDATE",
-        (comp_id,),
-    )
-    existing_rows = cursor.execute(
-        """
-        SELECT team_id, updated_at, season_label
-        FROM football.product_standings
-        WHERE competition_id = %s
-          AND source_provider_code <> %s
-        """,
-        (comp_id, DERIVED),
-    ).fetchall()
-    if not existing_rows:
-        return True
-    max_updated = max(cast(datetime, row[1]) for row in existing_rows if row[1] is not None)
-    if max_updated > newest_captured:
-        return False
-    existing_ids = {cast(UUID, row[0]) for row in existing_rows}
-    existing_count = len(existing_ids)
-    if existing_count < 6:
-        return True
     new_rows = cursor.execute(
         """
-        SELECT DISTINCT e.team_id
+        SELECT football.product_team_merge_at(e.team_id, statement_timestamp()) AS team_id,
+               e.played
         FROM football.product_standings_snapshot_entries e
         WHERE e.snapshot_id = ANY(%s::uuid[])
         """,
         (snap_ids,),
     ).fetchall()
-    new_ids = {cast(UUID, row[0]) for row in new_rows}
-    min_allowed = min(existing_count - 1, max(2, int(existing_count * 0.75)))
-    if len(new_ids) < min_allowed:
-        return False
-    existing_seasons = {str(row[2]).strip() for row in existing_rows if row[2]}
-    if target_season and existing_seasons == {target_season}:
-        overlap = len(new_ids & existing_ids)
-        if overlap < max(2, int(existing_count * 0.75)):
-            return False
-    return True
+    new_ids: set[UUID] = set()
+    new_played: dict[UUID, int] = {}
+    for row in new_rows:
+        tid = cast(UUID, row[0])
+        new_ids.add(tid)
+        if len(row) > 1 and row[1] is not None:
+            new_played[tid] = max(new_played.get(tid, 0), int(row[1]))
+    return allows_latest_standings_promotion(
+        cursor,
+        comp_id,
+        new_team_ids=new_ids,
+        target_season=target_season,
+        newest_observed_at=newest_captured,
+        new_played_by_team=new_played or None,
+    )
 
 
 def sync_latest_product_standings_from_snapshots(
@@ -409,26 +395,38 @@ def sync_latest_product_standings_from_snapshots(
             )
             cursor.execute(
                 """
-                WITH dedup_team AS (
-                    SELECT DISTINCT ON (s.competition_id, e.team_id)
-                        s.competition_id, e.team_id, e.position, e.played, e.won, e.drawn, e.lost,
-                        e.goals_for, e.goals_against, e.goal_difference, e.points,
-                        s.source_provider_code, s.captured_at AS updated_at,
-                        s.stage, s.group_name, s.season_label, s.snapshot_id
+                WITH merged_entries AS (
+                    SELECT s.competition_id,
+                           football.product_team_merge_at(
+                               e.team_id, statement_timestamp()
+                           ) AS team_id,
+                           e.position, e.played, e.won, e.drawn, e.lost,
+                           e.goals_for, e.goals_against, e.goal_difference, e.points,
+                           s.source_provider_code, s.captured_at AS updated_at,
+                           s.stage, s.group_name, s.season_label, s.snapshot_id
                     FROM football.product_standings_snapshot_entries e
                     JOIN football.product_standings_snapshots s ON s.snapshot_id = e.snapshot_id
                     WHERE s.snapshot_id = ANY(%s::uuid[])
-                    ORDER BY s.competition_id,
-                             e.team_id,
-                             s.captured_at DESC,
+                ),
+                dedup_team AS (
+                    SELECT DISTINCT ON (competition_id, team_id)
+                        competition_id, team_id, position, played, won, drawn, lost,
+                        goals_for, goals_against, goal_difference, points,
+                        source_provider_code, updated_at,
+                        stage, group_name, season_label, snapshot_id
+                    FROM merged_entries
+                    ORDER BY competition_id,
+                             team_id,
+                             updated_at DESC,
                              CASE
-                                 WHEN s.stage IN ('', 'LEAGUE', 'LEAGUE_PHASE', 'GROUP') THEN 0
-                                 WHEN s.stage IN ('CLAUSURA', 'WINNERS STAGE', 'ROUND 2') THEN 1
+                                 WHEN stage IN ('', 'LEAGUE', 'LEAGUE_PHASE', 'GROUP') THEN 0
+                                 WHEN stage IN ('CLAUSURA', 'WINNERS STAGE', 'ROUND 2') THEN 1
                                  ELSE 2
                              END ASC,
-                             s.stage ASC,
-                             s.group_name ASC,
-                             s.snapshot_id DESC
+                             stage ASC,
+                             group_name ASC,
+                             position ASC,
+                             snapshot_id DESC
                 ),
                 dedup_pos AS (
                     SELECT DISTINCT ON (competition_id, stage, group_name, position)
@@ -533,7 +531,7 @@ def _replay_one_standings_snapshot(
         if validated is None:
             counts["tables_skipped_incomplete"] += 1
             continue
-        persisted_id = persist_standings_snapshot(
+        persisted_id, check = validate_and_persist_standings_snapshot(
             connection,
             competition_id,
             season_label,
@@ -543,7 +541,9 @@ def _replay_one_standings_snapshot(
             source_snapshot_id=cast(UUID, source_snapshot_id),
             source_kind="PROVIDER_OBSERVED",
         )
-        if persisted_id is not None:
+        if not check.allowed:
+            counts["tables_skipped_incomplete"] += 1
+        elif persisted_id is not None:
             counts["tables_persisted"] += 1
             touched_comp = competition_id
     return touched_comp
