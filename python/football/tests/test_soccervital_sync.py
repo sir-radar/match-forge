@@ -314,9 +314,7 @@ def test_run_soccervital_live_zero_matches_and_partial_scoresgo_failure(
 
     partial_summary = run_soccervital_live(
         sync_partial,
-        SoccervitalClient(
-            fetcher=_partial_live, max_attempts=1, sleep_fn=lambda _s: None
-        ),
+        SoccervitalClient(fetcher=_partial_live, max_attempts=1, sleep_fn=lambda _s: None),
         live_details_limit=0,
     )
     assert partial_summary["status"] == "COMPLETED"
@@ -334,9 +332,7 @@ def test_run_soccervital_live_health_transitions_and_cli_exit_code(
     from football.product.soccervital_sync import _classify_live_health
 
     assert (
-        _classify_live_health(
-            succeeded=True, partial=False, category=None, consecutive_failures=0
-        )
+        _classify_live_health(succeeded=True, partial=False, category=None, consecutive_failures=0)
         == "HEALTHY"
     )
     assert (
@@ -375,3 +371,107 @@ def test_run_soccervital_live_health_transitions_and_cli_exit_code(
     captured = capsys.readouterr()
     assert rc == 1
     assert json.loads(captured.out.strip())["status"] == "FAILED"
+
+
+def test_event_rotation_prioritizes_unfetched_and_stalest_with_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+
+    from football.product.soccervital_sync import (
+        _EventTelemetry,
+        _prioritize_event_candidates,
+        _sync_match_events,
+    )
+    from football.providers.pitchapi import PitchApiFixture
+    from football.providers.soccervital import SoccervitalLivescoreRow
+
+    def _obs(mid: str, minute_offset: int) -> PitchApiFixture:
+        return PitchApiFixture(
+            provider_match_id=mid,
+            provider_competition_id="sv_comp:test",
+            provider_home_team_id=f"h{mid}",
+            provider_away_team_id=f"a{mid}",
+            home_team_name=f"Home {mid}",
+            away_team_name=f"Away {mid}",
+            kickoff_at=NOW + timedelta(minutes=minute_offset),
+            status="LIVE",
+            provider_status="30'",
+            home_score=1,
+            away_score=0,
+            minute=30,
+            added_time=None,
+            period="1H",
+            source_updated_at=None,
+            observed_at=NOW,
+            provider_competition_name="Test",
+            result_score_basis="UNKNOWN",
+        )
+
+    # 15 live matches; 1-10 already fetched (1 oldest, 10 newest), 11-15 never fetched.
+    fetched_times: dict[str, datetime] = {
+        str(i): NOW - timedelta(minutes=100 - i * 5) for i in range(1, 11)
+    }
+    sync = _fake_sync()
+    monkeypatch.setattr(
+        "football.product.soccervital_sync._latest_event_fetch_times",
+        lambda _sync, _ids: dict(fetched_times),
+    )
+
+    resolved = {str(i): (_obs(str(i), i), uuid4()) for i in range(1, 16)}
+    raw = {
+        str(i): SoccervitalLivescoreRow(
+            provider_match_id=str(i),
+            competition="Test",
+            country="England",
+            home_team=f"Home {i}",
+            away_team=f"Away {i}",
+            status_text="30'",
+            home_score=1,
+            away_score=0,
+            detail_url=f"https://www.soccervital.com/m{i}",
+            home_team_id=str(100 + i),
+        )
+        for i in range(1, 16)
+    }
+
+    ordered = [obs.provider_match_id for obs, _fid in _prioritize_event_candidates(sync, resolved)]
+    # Never fetched (11..15) first, then stalest (1..10).
+    assert ordered == [str(i) for i in range(11, 16)] + [str(i) for i in range(1, 11)]
+
+    requested_ids: list[str] = []
+
+    def _fetcher(url: str, _body: bytes | None) -> tuple[bytes, str]:
+        mid = url.split("static_id=")[1].split("&")[0]
+        requested_ids.append(mid)
+        # Return empty payload for match 15 to verify empty vs non-empty telemetry.
+        if mid == "15":
+            return b"<table></table>", "text/html"
+        return (
+            b"<table><tr><td>12\xc2\xb4</td>"
+            b'<td><img src="/img/g.gif" /> Scorer (Penalty)</td><td></td></tr></table>',
+            "text/html",
+        )
+
+    sync._store_resource.return_value = 1
+    telemetry = _EventTelemetry()
+    client = SoccervitalClient(fetcher=_fetcher, sleep_fn=lambda _: None)
+    from football.product.operational_support import SyncCounts
+
+    counts = SyncCounts()
+    stored = _sync_match_events(
+        sync, client, resolved, raw, limit=10, counts=counts, telemetry=telemetry
+    )
+    assert stored == 10
+    assert requested_ids == [str(i) for i in range(11, 16)] + [str(i) for i in range(1, 6)]
+    data = telemetry.to_dict()
+    assert data["operation"] == "loadscorenew.php"
+    assert data["requests"] == 10
+    assert data["matches_eligible"] == 15
+    assert data["matches_requested"] == 10
+    assert data["matches_returned_with_events"] == 9
+    assert data["matches_returned_empty"] == 1
+    assert data["events_returned"] == 9
+    assert data["resources_inserted"] == 10
+    assert data["skipped"] == {"limit_reached": 5}
+    assert data["http_statuses"] == {"200": 10}
