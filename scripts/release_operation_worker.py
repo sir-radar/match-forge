@@ -79,6 +79,7 @@ from scripts.release_risk import migration_blobs
 from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
+JOB_STOP_GRACE_SECONDS = 60
 # A verified-restore operation backup runs as a detached job; past this it is stopped
 # and retried. Observed: 30-90 minutes for the 52 GB operating database.
 BACKUP_JOB_LIMIT = timedelta(hours=6)
@@ -372,6 +373,9 @@ class Worker:
         ):
             return
         self.agent.state = state
+        # Clear any stale active-operation marker left by a killed worker before
+        # applying pause requests.
+        self.clear_active_operation()
         definitions = state.get("operations", {})
         previous = state.get("operation_progress", {})
         # Pauses apply every cycle, even while a cutover defers the work itself.
@@ -615,8 +619,9 @@ class Worker:
         unchecked = alive and job is None
         if alive and job is not None:
             # Repeated while it is alive: SIGTERM is idempotent and the job may
-            # have been between stages when the first one arrived.
-            self.stop_job(job)
+            # have been between stages when the first one arrived; escalate to
+            # SIGKILL once the grace period from paused_at has elapsed.
+            self.stop_paused_job(job, progress)
         if alive and job is not None and "stopped_job_id" not in progress:
             progress["stopped_job_id"] = job["job_id"]
         backup_alive, backup_unchecked = self.stop_backup_for_pause(key, progress)
@@ -664,7 +669,7 @@ class Worker:
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             return True, True
         if alive and backup is not None:
-            self.stop_job(backup)
+            self.stop_paused_job(backup, progress)
             progress.setdefault("stopped_backup_job_id", backup["job_id"])
         return alive, False
 
@@ -754,6 +759,41 @@ class Worker:
     def step_should_stop(self, key: str) -> bool:
         """Yield an in-process operation step when a cutover or Admin pause waits."""
         return self.cutover_waiting() or self.is_pause_requested(key)
+
+    def write_active_operation(self, key: str) -> None:
+        """Record which operation this worker process is currently executing."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(
+            self.directory / operations.ACTIVE_OPERATION_FILE,
+            {
+                "operation_id": key,
+                "pid": os.getpid(),
+                "started_at": iso(self.now()),
+            },
+        )
+
+    def clear_active_operation(self) -> None:
+        """Remove the active-operation marker for this worker."""
+        with contextlib.suppress(OSError):
+            (self.directory / operations.ACTIVE_OPERATION_FILE).unlink(missing_ok=True)
+
+    def stop_paused_job(self, job: dict[str, Any], progress: dict[str, Any]) -> None:
+        """Stop a detached job for a paused operation, escalating after stop grace."""
+        if self.pause_stop_grace_elapsed(progress):
+            self.force_stop_job(job)
+        else:
+            self.stop_job(job)
+
+    def pause_stop_grace_elapsed(self, progress: dict[str, Any]) -> bool:
+        """Return True when a paused operation's detached job has exceeded stop grace."""
+        paused_at = progress.get("paused_at")
+        if not isinstance(paused_at, str):
+            return False
+        try:
+            elapsed = (self.now() - parse_time(paused_at)).total_seconds()
+        except ValueError:
+            return False
+        return elapsed >= JOB_STOP_GRACE_SECONDS
 
     @contextlib.contextmanager
     def cancel_on_cutover(
@@ -1039,7 +1079,11 @@ class Worker:
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
             step_started = time.monotonic()
-            done = self.execute(operation, activation, progress, running)
+            self.write_active_operation(key)
+            try:
+                done = self.execute(operation, activation, progress, running)
+            finally:
+                self.clear_active_operation()
             # Measured, not assumed from the declared batch size (Admin, #929).
             spent = round(time.monotonic() - step_started, 1)
             longest = max(spent, float((progress.get("step_seconds") or {}).get("max", 0)))
@@ -2311,24 +2355,37 @@ class Worker:
         )
         try:
             with self.connect(read_only=False, statement_timeout="300s", lock_timeout="10s") as db:
-                summaries = run_canonical_consolidation(db, batch_size=100, dry_run=False)
+                summaries = run_canonical_consolidation(
+                    db, batch_size=10, max_entities=2, dry_run=False
+                )
+                remaining = (
+                    summaries["teams"].pending_remaining
+                    + summaries["competitions"].pending_remaining
+                )
                 tracker.complete_stage("discover_duplicates")
                 tracker.start_stage(
                     "consolidate_teams",
-                    f"Consolidated {summaries['teams'].consolidated} canonical teams.",
+                    f"Consolidated {summaries['teams'].consolidated} canonical teams "
+                    f"({summaries['teams'].pending_remaining} pending).",
                 )
                 tracker.complete_stage("consolidate_teams", verified=(summaries["teams"].failed == 0))
                 tracker.start_stage(
                     "consolidate_competitions",
-                    f"Consolidated {summaries['competitions'].consolidated} canonical competitions.",
+                    f"Consolidated {summaries['competitions'].consolidated} canonical competitions "
+                    f"({summaries['competitions'].pending_remaining} pending).",
                 )
                 tracker.complete_stage(
                     "consolidate_competitions", verified=(summaries["competitions"].failed == 0)
                 )
-                tracker.start_stage("reconcile_opta", "Reconciling Opta power rankings identities.")
-                opta_recon = reconcile_opta_identities(db)
+                if remaining == 0:
+                    tracker.start_stage(
+                        "reconcile_opta", "Reconciling Opta power rankings identities."
+                    )
+                    opta_recon = reconcile_opta_identities(db)
+                    tracker.complete_stage("reconcile_opta")
+                else:
+                    opta_recon = None
                 db.commit()
-                tracker.complete_stage("reconcile_opta")
         except Exception as error:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]
             self.save(key, progress)
@@ -2343,9 +2400,11 @@ class Worker:
         total_consolidated = teams_done + comps_done
         tracker.update_batch(
             "verify_consolidation",
-            f"Consolidated {teams_done} teams and {comps_done} competitions ({failed_units} failed).",
+            f"Consolidated {teams_done} teams and {comps_done} competitions "
+            f"({remaining} remaining, {failed_units} failed).",
             completed_units=total_consolidated,
-            total_units=max(1, total_consolidated + failed_units),
+            total_units=max(1, total_consolidated + failed_units + remaining),
+            remaining_units=remaining,
             failed_delta=failed_units,
             force_flush=True,
         )
@@ -2365,11 +2424,15 @@ class Worker:
         if summaries["teams"].failed > 0 or summaries["competitions"].failed > 0:
             self.save(key, progress)
             raise Block("Canonical identity consolidation encountered failures; inspect report.")
+        if remaining > 0:
+            self.save(key, progress)
+            return False
         return self.complete(
             key,
             progress,
             running,
-            f"Canonical identity consolidation completed: {teams_done} teams, {comps_done} competitions deleted.",
+            f"Canonical identity consolidation completed: {teams_done} teams, "
+            f"{comps_done} competitions deleted.",
         )
 
     def remediate_identity_standings(
@@ -2515,7 +2578,7 @@ class Worker:
             skipped_reason="rejected_snapshot" if int(summary.get("rejected", 0)) > 0 else None,
             force_flush=True,
         )
-        if int(summary.get("attempted", 0)) == 0 or int(summary.get("recovered", 0)) == 0:
+        if int(summary.get("attempted", 0)) == 0:
             return bool(
                 self.complete(
                     key,
@@ -4272,6 +4335,10 @@ class Worker:
     def stop_job(self, job: dict[str, Any]) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(job["pid"], signal.SIGTERM)
+
+    def force_stop_job(self, job: dict[str, Any]) -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(job["pid"], signal.SIGKILL)
 
     def launch_job(
         self, key: str, operation: dict[str, Any], running: dict[str, Any]

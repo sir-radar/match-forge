@@ -13,6 +13,7 @@ import (
 // owner paused in Admin. The file's presence is the desired state, so the last
 // pause or resume wins; the operation worker applies it on its next cycle.
 const operationPauseDir = ".local/release-agent/operation-pauses"
+const operationWakePath = ".local/release-agent/operation-wake"
 
 const (
 	operationPausedStatus  = "PAUSED"
@@ -141,9 +142,13 @@ func writeOperationPause(root, id string, paused bool) error {
 		record := operationPauseRecord{OperationID: id, RequestedAt: time.Now().UTC().Format(time.RFC3339)}
 		err := writeReleaseRequest(path, record)
 		if !errors.Is(err, os.ErrExist) {
+			if err == nil {
+				wakeOperationWorker(root)
+			}
 			return err
 		}
 		if operationPauseRequested(root, id) {
+			wakeOperationWorker(root)
 			return nil
 		}
 		// A file the worker would not accept (wrong mode or content) is replaced.
@@ -153,13 +158,35 @@ func writeOperationPause(root, id string, paused bool) error {
 		if err := writeReleaseRequest(path, record); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
+		wakeOperationWorker(root)
 		return nil
 	}
 	if err := os.Remove(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			wakeOperationWorker(root)
 			return nil
 		}
 		return err
 	}
-	return syncReleaseRequestDirectory(path)
+	if err := syncReleaseRequestDirectory(path); err != nil {
+		return err
+	}
+	wakeOperationWorker(root)
+	return nil
+}
+
+// wakeOperationWorker nudges an idle operations supervisor to apply a pause or
+// resume choice on its next check instead of waiting for the routine interval.
+func wakeOperationWorker(root string) {
+	path := filepath.Join(root, operationWakePath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_ = file.Close()
+	now := time.Now().UTC()
+	_ = os.Chtimes(path, now, now)
 }

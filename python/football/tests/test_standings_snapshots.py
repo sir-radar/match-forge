@@ -2677,3 +2677,94 @@ def test_recover_standings_cross_provider_fallback_and_resilience_in_db(
         )
         assert check.allowed is False
         assert check.reason == "PLAYED_REGRESSION"
+
+
+def test_plan_standings_recovery_due_only_backoff_and_no_feed_routing() -> None:
+    from football.product.soccerway_standings import plan_standings_recovery
+
+    now = datetime.now(UTC)
+    comp_id = uuid4()
+    comp_name = f"NoFeed Fallback {comp_id.hex[:8]}"
+
+    with _db_connection() as conn:
+        conn.rollback()
+        conn.autocommit = True
+        with conn.transaction():
+            conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (comp_id,))
+            conn.execute(
+                """
+                INSERT INTO football.product_competitions (
+                    competition_id, name, country, continent, season_label,
+                    competition_type, availability_status, source_roles, updated_at
+                ) VALUES (
+                    %s, %s, 'Brazil', 'South America', '2026', 'LEAGUE',
+                    'NO_STANDINGS', '{}'::jsonb, %s
+                )
+                """,
+                (comp_id, comp_name, now),
+            )
+            af_id = conn.execute(
+                "SELECT id FROM football.providers WHERE code = 'api_football'"
+            ).fetchone()[0]
+            snap_id = uuid4()
+            conn.execute(
+                """
+                INSERT INTO football.source_snapshots (
+                    id, provider_id, source_identity, source_revision,
+                    acquired_at, manifest_path, manifest_sha256, status
+                ) VALUES (
+                    %s, %s, %s, 'rev-1', %s, 'raw/fix.json', repeat('d', 64), 'validated'
+                )
+                """,
+                (snap_id, af_id, f"nofeed-seed-{comp_id}", now),
+            )
+            conn.execute(
+                """
+                INSERT INTO football.competition_provider_mappings (
+                    id, competition_id, provider_id, provider_competition_id,
+                    valid_from, first_seen_at, last_seen_at,
+                    mapping_method, mapping_confidence, source_snapshot_id
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'manual', 1.0, %s)
+                """,
+                (
+                    uuid4(),
+                    comp_id,
+                    af_id,
+                    f"99{comp_id.int % 100000}",
+                    now - timedelta(days=30),
+                    now,
+                    now,
+                    snap_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO football.product_provider_refresh_state (
+                    provider_code, resource_name, last_attempt_at, next_attempt_at,
+                    failed_requests, last_error
+                ) VALUES ('soccerway', %s, %s, %s, 1, 'NO_STANDINGS_FEED')
+                """,
+                (f"standings-sync:{comp_id}", now, now + timedelta(days=7)),
+            )
+
+        # Outside 15-day active window, NO_STANDINGS_FEED + api_football is still planned.
+        plan = plan_standings_recovery(conn, competition=comp_name, due_only=True)
+        assert plan["total_candidates"] == 1
+        assert plan["items"][0]["recommended_provider"] == "api_football"
+
+        # When api_football is in backoff, due_only=True skips it.
+        with conn.transaction():
+            conn.execute(
+                """
+                INSERT INTO football.product_provider_refresh_state (
+                    provider_code, resource_name, last_attempt_at, next_attempt_at,
+                    failed_requests, last_error
+                ) VALUES ('api_football', %s, %s, %s, 1, 'FETCH_ERROR: timeout')
+                """,
+                (f"standings-sync:{comp_id}", now, now + timedelta(minutes=30)),
+            )
+        backoff_plan = plan_standings_recovery(conn, competition=comp_name, due_only=True)
+        assert backoff_plan["total_candidates"] == 0
+        # Full dry-run (due_only=False) still shows it in inventory.
+        full_plan = plan_standings_recovery(conn, competition=comp_name, due_only=False)
+        assert full_plan["total_candidates"] == 1

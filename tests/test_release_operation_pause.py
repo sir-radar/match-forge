@@ -427,3 +427,74 @@ def test_pausing_stops_the_operation_backup_and_its_end_spends_no_attempt(
     write_private(directory / "job.json", job)
     with pytest.raises(Retry, match="without a verified"):
         worker.adopt_backup("op", identity, progress, job, directory / "job.json")
+
+
+def test_run_operation_records_and_clears_active_operation_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="op"), releases=[]))
+    active_file = worker.directory / operations.ACTIVE_OPERATION_FILE
+    observed: list[dict[str, Any]] = []
+
+    def execute(operation: dict[str, Any], activation: Any, progress: Any, running: Any) -> bool:
+        observed.append(json.loads(active_file.read_text()))
+        return True
+
+    monkeypatch.setattr(worker, "execute", execute)
+    worker.run_next(worker.agent.load())
+    assert len(observed) == 1
+    assert observed[0]["operation_id"] == "op"
+    assert observed[0]["pid"] == os.getpid()
+    assert not active_file.exists()
+
+    def failing_execute(
+        operation: dict[str, Any], activation: Any, progress: Any, running: Any
+    ) -> bool:
+        assert active_file.exists()
+        raise Block("boom")
+
+    monkeypatch.setattr(worker, "execute", failing_execute)
+    worker.run_next(worker.agent.load())
+    assert not active_file.exists()
+
+
+def test_pausing_escalates_stubborn_command_and_backup_jobs_to_force_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as worker_mod
+
+    cmd_handler = next(h for h, spec in operations.HANDLERS.items() if spec.command)
+    worker, _ = recording_worker(
+        tmp_path, monkeypatch, ledger_operation(id="op", handler=cmd_handler)
+    )
+    job_dir = worker.job_directory("op")
+    job_dir.mkdir(parents=True)
+    cmd_job = {"job_id": "c1", "pid": 1111, "exit_file": str(job_dir / "c1.exit.json")}
+    write_private(job_dir / "job.json", cmd_job)
+
+    backup_dir = worker.job_directory("op.backup")
+    backup_dir.mkdir(parents=True)
+    backup_job = {"job_id": "b1", "pid": 2222, "exit_file": str(backup_dir / "b1.exit.json")}
+    write_private(backup_dir / "job.json", backup_job)
+
+    stopped: list[str] = []
+    forced: list[str] = []
+    monkeypatch.setattr(worker, "job_alive", lambda job: True)
+    monkeypatch.setattr(worker, "stop_job", lambda job: stopped.append(job["job_id"]))
+    monkeypatch.setattr(worker, "force_stop_job", lambda job: forced.append(job["job_id"]))
+
+    paused_at = (NOW - timedelta(seconds=worker_mod.JOB_STOP_GRACE_SECONDS + 5)).isoformat()
+    worker.save(
+        "op",
+        {
+            "status": "PAUSED",
+            "paused_status": "RUNNING",
+            "paused_at": paused_at,
+            "job": cmd_job,
+            "backup_job": backup_job,
+        },
+    )
+    request_pause(worker, "op")
+    worker.apply_pause_requests(worker.agent.load())
+    assert stopped == []
+    assert forced == ["c1", "b1"]

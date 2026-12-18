@@ -34,6 +34,7 @@ SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
 # operation under the agent state directory. The file's presence is the desired
 # state, so the last pause or resume the owner chose wins.
 PAUSE_DIRECTORY = "operation-pauses"
+ACTIVE_OPERATION_FILE = "operation-worker-active.json"
 RESUME_REVIEW_PATH = "scripts/release_operation_resume.py"
 PAUSED = "PAUSED"
 
