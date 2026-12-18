@@ -64,9 +64,20 @@ describe("Provider Integrity Admin UI", () => {
           assessments: [],
         }}
         findings={[]}
+        reinstatement={{
+          provider: "openfootball",
+          control_seq: 3,
+          requirements: [
+            { key: "all_incidents_resolved", met: false, open: 1 },
+            { key: "clean_trial_assessment", met: true, count: 1 },
+          ],
+        }}
         initialOwnerExpiry="2099-01-01T00:00:00Z"
       />,
     );
+
+    expect(screen.getByText("Reinstatement Readiness")).toBeInTheDocument();
+    expect(screen.getByText("all_incidents_resolved")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Restrict pending audit" } });
     fireEvent.click(screen.getByRole("button", { name: "Preview Impact" }));

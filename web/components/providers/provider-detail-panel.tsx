@@ -5,7 +5,12 @@ import { useRouter } from "next/navigation";
 import { OwnerSessionProvider, OwnerSessionStatus } from "@/components/external-sources/owner-actions";
 import { EmptyMessage } from "@/components/resolution/section-state";
 import { ProviderSubnav } from "@/components/providers/provider-subnav";
-import { postProviderIntegrity, type ProviderConflictItem, type ProviderDetailResponse } from "@/lib/provider-integrity";
+import {
+  postProviderIntegrity,
+  type ProviderConflictItem,
+  type ProviderDetailResponse,
+  type ProviderReinstatementResponse,
+} from "@/lib/provider-integrity";
 
 const STATES = ["ACTIVE", "RESTRICTED", "SUSPENDED", "DISABLED"] as const;
 const CHANNELS = ["ALL", "FETCH", "CANONICAL", "MODEL_INPUT"] as const;
@@ -116,10 +121,12 @@ function ProviderActionForm({
 export function ProviderDetailPanel({
   detail,
   findings,
+  reinstatement,
   initialOwnerExpiry,
 }: {
   detail: ProviderDetailResponse;
   findings: ProviderConflictItem[];
+  reinstatement?: ProviderReinstatementResponse;
   initialOwnerExpiry: string | null;
 }) {
   return (
@@ -150,6 +157,22 @@ export function ProviderDetailPanel({
         </section>
 
         <ProviderActionForm code={detail.provider.code} controlSeq={detail.provider.control_seq} />
+
+        {reinstatement ? (
+          <section aria-labelledby="provider-reinstatement-heading" className="my-4 rounded-sm border p-4">
+            <h2 id="provider-reinstatement-heading" className="mb-2 text-base font-semibold">Reinstatement Readiness</h2>
+            <ul className="space-y-1 text-xs">
+              {reinstatement.requirements.map((req) => (
+                <li key={req.key} className="flex items-center gap-2">
+                  <span className="font-mono">{req.met ? "[MET]" : "[BLOCKED]"}</span>
+                  <span>{req.key}</span>
+                  {req.open !== undefined ? <span className="mf-muted">({req.open} open)</span> : null}
+                  {req.count !== undefined ? <span className="mf-muted">({req.count})</span> : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <section aria-labelledby="provider-assessments-heading" className="my-4">
           <h2 id="provider-assessments-heading" className="mb-2 text-base font-semibold">Recent Assessments</h2>
