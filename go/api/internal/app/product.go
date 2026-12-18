@@ -174,6 +174,7 @@ type ProductStore interface {
 	MarketThresholds(context.Context) (MarketThresholdsView, error)
 	MarketThresholdHistory(context.Context, string, int) ([]MarketThresholdAuditEvent, error)
 	UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error)
+	UpdateRecommendedMinOdds(context.Context, UpdateRecommendedMinOddsRequest, string) (MarketThresholdsView, error)
 	SetMarketThresholdOverride(context.Context, string, SetMarketThresholdRequest, string) (MarketThresholdsView, error)
 	ResetMarketThresholdOverride(context.Context, string, ResetMarketThresholdRequest, string) (MarketThresholdsView, error)
 	BulkResetMarketThresholdOverrides(context.Context, BulkResetThresholdsRequest, string) (MarketThresholdsView, error)
@@ -253,6 +254,10 @@ func (unavailableProductStore) MarketThresholdHistory(context.Context, string, i
 }
 
 func (unavailableProductStore) UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
+}
+
+func (unavailableProductStore) UpdateRecommendedMinOdds(context.Context, UpdateRecommendedMinOddsRequest, string) (MarketThresholdsView, error) {
 	return MarketThresholdsView{}, errProductUnavailable
 }
 

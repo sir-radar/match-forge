@@ -12,8 +12,11 @@ import (
 )
 
 const (
-	defaultGlobalThresholdPct = 80.0
-	thresholdEpsilon          = 1e-12
+	defaultGlobalThresholdPct  = 80.0
+	defaultMinRecommendedOdds  = 1.08
+	minAllowedRecommendedOdds  = 1.01
+	maxAllowedRecommendedOdds  = 100.0
+	thresholdEpsilon           = 1e-12
 
 	HighProbOutcomeWon     = "WON"
 	HighProbOutcomeLost    = "LOST"
@@ -24,6 +27,7 @@ const (
 
 var (
 	errInvalidThreshold = errors.New("threshold must be a finite percentage between 0 and 100 with at most 2 decimal places")
+	errInvalidMinOdds   = errors.New("minimum recommended odds must be a finite decimal number between 1.01 and 100.00 with at most 2 decimal places")
 	errConflict         = errors.New("threshold configuration was modified by another administrator; reload and retry")
 )
 
@@ -109,6 +113,7 @@ type MarketCatalogueEntry struct {
 // GlobalThresholdSetting mirrors football.market_threshold_global_settings.
 type GlobalThresholdSetting struct {
 	DefaultThresholdPct float64   `json:"default_threshold_pct"`
+	MinRecommendedOdds  float64   `json:"min_recommended_odds"`
 	Version             int64     `json:"version"`
 	UpdatedAt           time.Time `json:"updated_at"`
 	UpdatedBy           string    `json:"updated_by"`
@@ -159,6 +164,13 @@ type UpdateGlobalThresholdRequest struct {
 	Reason          string   `json:"reason"`
 }
 
+// UpdateRecommendedMinOddsRequest updates the minimum decimal odds floor for Recommended picks.
+type UpdateRecommendedMinOddsRequest struct {
+	MinOdds         *float64 `json:"min_odds"`
+	ExpectedVersion int64    `json:"expected_version"`
+	Reason          string   `json:"reason"`
+}
+
 // SetMarketThresholdRequest sets an individual market threshold override.
 type SetMarketThresholdRequest struct {
 	ThresholdPct    *float64 `json:"threshold_pct"`
@@ -188,9 +200,10 @@ type RestoreThresholdRequest struct {
 // ThresholdPolicy is the centralized threshold resolver.
 // modelID is accepted as an explicit extension point for future model-specific policies.
 type ThresholdPolicy struct {
-	GlobalDefaultPct float64
-	PolicyVersion    int64
-	Overrides        map[string]float64
+	GlobalDefaultPct   float64
+	MinRecommendedOdds float64
+	PolicyVersion      int64
+	Overrides          map[string]float64
 }
 
 // Resolve returns the effective threshold percentage and its source for a canonical market.
@@ -216,6 +229,22 @@ func validateThresholdPct(raw *float64) (float64, error) {
 	rounded := math.Round(scaled)
 	if math.Abs(scaled-rounded) > 1e-6 {
 		return 0, errInvalidThreshold
+	}
+	return rounded / 100.0, nil
+}
+
+func validateRecommendedMinOdds(raw *float64) (float64, error) {
+	if raw == nil {
+		return 0, errInvalidMinOdds
+	}
+	v := *raw
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < minAllowedRecommendedOdds || v > maxAllowedRecommendedOdds {
+		return 0, errInvalidMinOdds
+	}
+	scaled := v * 100.0
+	rounded := math.Round(scaled)
+	if math.Abs(scaled-rounded) > 1e-6 {
+		return 0, errInvalidMinOdds
 	}
 	return rounded / 100.0, nil
 }
@@ -1245,6 +1274,18 @@ func settleQualifyingSelection(marketID, selectionKey string, home, away int) st
 		if n, err := strconv.Atoi(key); err == nil && n >= 0 {
 			return boolOutcome(total == n)
 		}
+	case "EXCLUDED_TOTAL_GOALS":
+		if key == "NOT_5_PLUS" || key == "5_PLUS" {
+			return boolOutcome(total < 5)
+		}
+		trimmed := strings.TrimPrefix(key, "NOT_")
+		if n, err := strconv.Atoi(trimmed); err == nil && n >= 0 && n <= 4 {
+			return boolOutcome(total != n)
+		}
+	case "EXCLUDED_HOME_GOALS":
+		return settleExcludedTeamGoals(key, home)
+	case "EXCLUDED_AWAY_GOALS":
+		return settleExcludedTeamGoals(key, away)
 	case "GOAL_RANGE":
 		if low, high, ok := parseIntRange(key); ok {
 			return boolOutcome(total >= low && total <= high)
@@ -1335,6 +1376,18 @@ func settleTeamExactGoals(key string, home, away int) string {
 		return HighProbOutcomePending
 	}
 	return boolOutcome(goals == n)
+}
+
+func settleExcludedTeamGoals(key string, goals int) string {
+	if key == "NOT_3_PLUS" || key == "3_PLUS" {
+		return boolOutcome(goals < 3)
+	}
+	trimmed := strings.TrimPrefix(key, "NOT_")
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 0 || n > 2 {
+		return HighProbOutcomePending
+	}
+	return boolOutcome(goals != n)
 }
 
 func settleTeamGoalRange(key string, home, away int) string {

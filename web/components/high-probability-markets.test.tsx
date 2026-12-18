@@ -370,6 +370,7 @@ describe("MarketThresholdsConsole", () => {
   const initialView: MarketThresholdsView = {
     global: {
       default_threshold_pct: 80,
+      min_recommended_odds: 1.08,
       version: 1,
       updated_at: "2026-12-15T09:00:00Z",
       updated_by: "system",
@@ -575,5 +576,47 @@ describe("Manual High-Probability Settlement & Partial/Void Visuals", () => {
     expect(container.querySelectorAll('[data-market-outcome="LOST"]').length).toBe(1);
     expect(container.querySelectorAll('[data-market-outcome="VOID"]').length).toBe(1);
     expect(container.querySelectorAll('[data-market-outcome="PENDING"]').length).toBe(1);
+  });
+
+  it("renders Minimum Odds for Recommended Page with default 1.08, validates input, and submits updates", async () => {
+    const view = {
+      global: {
+        default_threshold_pct: 80,
+        min_recommended_odds: 1.08,
+        version: 1,
+        updated_at: "2026-12-18T10:00:00Z",
+        updated_by: "system",
+        change_reason: null,
+      },
+      markets: [],
+      history: [],
+    };
+    const fetchMock = vi.fn().mockResolvedValue(okJson({
+      ...view,
+      global: { ...view.global, min_recommended_odds: 1.15, version: 2 },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <OwnerSessionProvider initialExpiry={new Date(Date.now() + 600_000).toISOString()}>
+        <MarketThresholdsConsole initialData={view} />
+      </OwnerSessionProvider>,
+    );
+    const input = screen.getByLabelText("Minimum Odds for Recommended Page") as HTMLInputElement;
+    expect(input.value).toBe("1.08");
+
+    fireEvent.change(input, { target: { value: "0.95" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save minimum odds" }));
+    expect(await screen.findByText(/Minimum odds must be between 1\.01 and 100\.00/i)).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "1.15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save minimum odds" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/admin/api/market-thresholds/recommended-min-odds",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
   });
 });

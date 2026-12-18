@@ -198,6 +198,9 @@ func (s *thresholdStoreStub) MarketThresholds(context.Context) (MarketThresholds
 func (s *thresholdStoreStub) UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error) {
 	return s.view, s.err
 }
+func (s *thresholdStoreStub) UpdateRecommendedMinOdds(context.Context, UpdateRecommendedMinOddsRequest, string) (MarketThresholdsView, error) {
+	return s.view, s.err
+}
 func (s *thresholdStoreStub) SetMarketThresholdOverride(context.Context, string, SetMarketThresholdRequest, string) (MarketThresholdsView, error) {
 	return s.view, s.err
 }
@@ -973,5 +976,45 @@ func TestAttachFixtureHighProbabilitySummariesDisputeQuerySkip(t *testing.T) {
 	}
 	if got := groupsScheduled[0].Fixtures[0].HighProbabilityMarkets; got == nil || got.QualifyingCount != 1 || got.Outcome != nil {
 		t.Fatalf("unexpected summary for scheduled fixture: %+v", got)
+	}
+}
+
+func TestValidateRecommendedMinOddsAndHandler(t *testing.T) {
+	t.Parallel()
+	valid := func(v float64) *float64 { return &v }
+	for _, bad := range []*float64{nil, valid(0), valid(-1.05), valid(1.00), valid(100.01), valid(1.085), valid(math.NaN()), valid(math.Inf(1))} {
+		if _, err := validateRecommendedMinOdds(bad); err == nil {
+			t.Fatalf("expected error for invalid min odds %v", bad)
+		}
+	}
+	for _, good := range []float64{1.01, 1.08, 1.25, 100.0} {
+		got, err := validateRecommendedMinOdds(valid(good))
+		if err != nil || got != good {
+			t.Fatalf("expected %v, got %v (err=%v)", good, got, err)
+		}
+	}
+
+	stub := &thresholdStoreStub{
+		view: MarketThresholdsView{
+			Global: GlobalThresholdSetting{DefaultThresholdPct: 80, MinRecommendedOdds: 1.12, Version: 2, UpdatedBy: "owner-token"},
+		},
+	}
+	application := &App{
+		config:  Config{AdminCLIToken: "secret-owner-token"},
+		product: stub,
+	}
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/v1/admin/market-thresholds/recommended-min-odds", bytes.NewBufferString(`{"min_odds":1.12,"expected_version":1}`))
+	recUnauth := httptest.NewRecorder()
+	application.updateRecommendedMinOdds(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without owner auth, got %d", recUnauth.Code)
+	}
+
+	reqAuth := httptest.NewRequest(http.MethodPost, "/v1/admin/market-thresholds/recommended-min-odds", bytes.NewBufferString(`{"min_odds":1.12,"expected_version":1}`))
+	reqAuth.Header.Set("Authorization", "Bearer secret-owner-token")
+	recAuth := httptest.NewRecorder()
+	application.updateRecommendedMinOdds(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK {
+		t.Fatalf("expected 200 with owner auth, got %d: %s", recAuth.Code, recAuth.Body.String())
 	}
 }

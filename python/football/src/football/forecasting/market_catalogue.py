@@ -319,6 +319,18 @@ def _goal_markets() -> tuple[MarketDefinition, ...]:
             ("selection",),
         ),
         "EXACT_TOTAL_GOALS": ("Exact sum of regulation team goals.", ("goals",)),
+        "EXCLUDED_TOTAL_GOALS": (
+            "Match regulation goal total does not equal the excluded goal bucket.",
+            ("goals",),
+        ),
+        "EXCLUDED_HOME_GOALS": (
+            "Home team regulation goals do not equal the excluded goal bucket.",
+            ("goals",),
+        ),
+        "EXCLUDED_AWAY_GOALS": (
+            "Away team regulation goals do not equal the excluded goal bucket.",
+            ("goals",),
+        ),
         "TEAM_EXACT_GOALS": ("Named team's exact regulation goals.", ("team", "goals")),
         "TEAM_GOAL_RANGE": (
             "Named team's regulation goals within explicit inclusive bounds.",

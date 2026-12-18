@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -623,5 +624,163 @@ func TestRecommendedReusesSharedOutcomeEvaluatorAndSnapshots(t *testing.T) {
 	respPostponed := BuildRecommendedDay(makeInput("POSTPONED", "UNKNOWN", nil, nil, false, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	if respPostponed.Fixtures[0].Selections[0].Outcome != nil {
 		t.Fatalf("expected nil outcome when fixture is postponed, got %v", *respPostponed.Fixtures[0].Selections[0].Outcome)
+	}
+}
+
+func TestExcludedGoalsHighProbabilityAndSettlement(t *testing.T) {
+	t.Parallel()
+	scorelines := [][2]int{
+		{0, 0}, {1, 0}, {0, 1}, {1, 1}, {2, 0}, {2, 1},
+		{2, 2}, {3, 0}, {0, 3}, {3, 2}, {4, 2}, {3, 3},
+	}
+	totalSels := []string{"NOT_0", "NOT_1", "NOT_2", "NOT_3", "NOT_4", "NOT_5_PLUS"}
+	teamSels := []string{"NOT_0", "NOT_1", "NOT_2", "NOT_3_PLUS"}
+
+	for _, sc := range scorelines {
+		h, a := sc[0], sc[1]
+		tot := h + a
+		totLoser := "NOT_5_PLUS"
+		if tot < 5 {
+			totLoser = fmt.Sprintf("NOT_%d", tot)
+		}
+		for _, sel := range totalSels {
+			got := settleQualifyingSelection("EXCLUDED_TOTAL_GOALS", sel, h, a)
+			want := HighProbOutcomeWon
+			if sel == totLoser {
+				want = HighProbOutcomeLost
+			}
+			if got != want {
+				t.Fatalf("EXCLUDED_TOTAL_GOALS %s on %d-%d: got %s, want %s", sel, h, a, got, want)
+			}
+		}
+
+		homeLoser := "NOT_3_PLUS"
+		if h < 3 {
+			homeLoser = fmt.Sprintf("NOT_%d", h)
+		}
+		for _, sel := range teamSels {
+			got := settleQualifyingSelection("EXCLUDED_HOME_GOALS", sel, h, a)
+			want := HighProbOutcomeWon
+			if sel == homeLoser {
+				want = HighProbOutcomeLost
+			}
+			if got != want {
+				t.Fatalf("EXCLUDED_HOME_GOALS %s on %d-%d: got %s, want %s", sel, h, a, got, want)
+			}
+		}
+
+		awayLoser := "NOT_3_PLUS"
+		if a < 3 {
+			awayLoser = fmt.Sprintf("NOT_%d", a)
+		}
+		for _, sel := range teamSels {
+			got := settleQualifyingSelection("EXCLUDED_AWAY_GOALS", sel, h, a)
+			want := HighProbOutcomeWon
+			if sel == awayLoser {
+				want = HighProbOutcomeLost
+			}
+			if got != want {
+				t.Fatalf("EXCLUDED_AWAY_GOALS %s on %d-%d: got %s, want %s", sel, h, a, got, want)
+			}
+		}
+	}
+
+	// Overlapping exclusion selections (NOT_0 and NOT_1) are compatible, not contradictory.
+	rel := ClassifyOutcomeRelationship("EXCLUDED_TOTAL_GOALS", "NOT_0", "EXCLUDED_TOTAL_GOALS", "NOT_1")
+	if rel.Relationship == RelationshipDirectContradiction {
+		t.Fatalf("expected overlapping exclusion selections not to be direct contradiction, got %+v", rel)
+	}
+}
+
+func TestMinRecommendedOddsFilteringAndBoundaries(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	kickoff := now.Add(2 * time.Hour)
+
+	makeInput := func(minOdds float64, oddsPrice float64) (RecommendedDayInput, oddsrelay.DayOddsSnapshot) {
+		input := RecommendedDayInput{
+			Date:                      "2026-12-18",
+			Timezone:                  "UTC",
+			GlobalDefaultThresholdPct: 80.0,
+			MinRecommendedOdds:        minOdds,
+			PolicyVersion:             1,
+			TotalFixtures:             1,
+			Fixtures: []RecommendedFixtureInput{
+				{
+					Competition: Competition{ID: "comp-1", Name: "Premier League"},
+					Fixture: Fixture{
+						ID:        "fix-1",
+						Status:    "SCHEDULED",
+						KickoffAt: kickoff,
+						Home:      Team{ID: "t1", Name: "Brentford"},
+						Away:      Team{ID: "t2", Name: "Newcastle"},
+					},
+					HomeAliases:     []string{"Brentford"},
+					AwayAliases:     []string{"Newcastle"},
+					QualifyingCount: 1,
+					Markets: []QualifyingMarketEntry{
+						{
+							MarketID: "EXCLUDED_TOTAL_GOALS", MarketName: "Excluded Number of Goals",
+							Category: "GOALS", SelectionKey: "NOT_0", SelectionLabel: "Not 0",
+							Probability: 0.91, ProbabilityPct: 91.0, ThresholdPct: 80.0,
+							ThresholdSource: "GLOBAL_DEFAULT", ModelID: "m1", ModelVersion: "v1",
+							ForecastID: "fc-1", PredictedAt: now, Freshness: "PRE_MATCH",
+						},
+					},
+				},
+			},
+		}
+		snap := oddsrelay.DayOddsSnapshot{
+			Provider: "oddsrelay", Bookmaker: "sportybet_ng", FetchedAt: now,
+			Events: []oddsrelay.EventOdds{
+				{
+					EventID: "ev-1", CommenceTime: kickoff, HomeTeam: "Brentford", AwayTeam: "Newcastle",
+					LastUpdate: now,
+					Markets: []oddsrelay.MarketOdds{
+						{
+							Key: "Excluded Number of Goals", LastUpdate: now,
+							Outcomes: []oddsrelay.OutcomeOdds{{Name: "0", Price: oddsPrice}},
+						},
+					},
+				},
+			},
+		}
+		return input, snap
+	}
+
+	// Default 1.08: 1.02, 1.05, 1.07 rejected; 1.08, 1.09, 1.20 accepted.
+	for _, tc := range []struct {
+		odds float64
+		want int
+	}{
+		{1.02, 0},
+		{1.05, 0},
+		{1.07, 0},
+		{1.08, 1},
+		{1.09, 1},
+		{1.20, 1},
+	} {
+		in, sn := makeInput(0, tc.odds) // 0 falls back to default 1.08
+		resp := BuildRecommendedDay(in, sn, nil, now, 6*time.Hour)
+		if resp.MinRecommendedOdds != 1.08 {
+			t.Fatalf("expected default min_recommended_odds 1.08, got %v", resp.MinRecommendedOdds)
+		}
+		if len(resp.Fixtures) != tc.want {
+			t.Fatalf("odds %.2f: expected %d fixtures, got %d", tc.odds, tc.want, len(resp.Fixtures))
+		}
+		if len(resp.FeaturePicks) != tc.want {
+			t.Fatalf("odds %.2f: expected %d feature picks, got %d", tc.odds, tc.want, len(resp.FeaturePicks))
+		}
+	}
+
+	// Raising the threshold to 1.25 filters published snapshot responses immediately.
+	inAllowed, snAllowed := makeInput(1.08, 1.20)
+	published := BuildRecommendedDay(inAllowed, snAllowed, nil, now, 6*time.Hour)
+	if len(published.Fixtures) != 1 || len(published.FeaturePicks) != 1 {
+		t.Fatalf("expected 1 fixture and 1 feature pick at 1.20 odds with 1.08 floor")
+	}
+	reFiltered := applyMinRecommendedOddsFilter(published, 1.25)
+	if reFiltered.MinRecommendedOdds != 1.25 || len(reFiltered.Fixtures) != 0 || len(reFiltered.FeaturePicks) != 0 {
+		t.Fatalf("expected 0 fixtures/feature picks after raising floor to 1.25, got %+v", reFiltered)
 	}
 }

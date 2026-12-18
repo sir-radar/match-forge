@@ -54,7 +54,7 @@ const OFFICIAL_ACTION = /^official-sources\/(?:discovery|[a-z][a-z0-9_]{0,62}\/[
 // Backup controls. The API asks for the owner session before anything that can lead to a deletion.
 const BACKUP_ACTION = new RegExp(`^backup(?:/(?:preview|schedule|retention(?:/preview)?|destination/check|jobs/${UUID}/(?:pause|resume|cancel|retry|protection)))?$`);
 const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`);
-const MARKET_THRESHOLD_ACTION = /^market-thresholds\/(?:global|reset-all|restore|markets\/[A-Z0-9_]{1,80}(?:\/reset)?)$/;
+const MARKET_THRESHOLD_ACTION = /^market-thresholds\/(?:global|recommended-min-odds|reset-all|restore|markets\/[A-Z0-9_]{1,80}(?:\/reset)?)$/;
 const MAX_BODY = 128 * 1024;
 // A batch of up to 100 external association approvals carries a reason per case.
 const MAX_BATCH_BODY = 512 * 1024;

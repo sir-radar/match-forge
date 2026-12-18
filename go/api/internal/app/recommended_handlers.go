@@ -48,6 +48,17 @@ func (application *App) configuredProviderStatus() RecommendedOddsProviderStatus
 	}
 }
 
+func (application *App) effectiveMinRecommendedOdds(ctx context.Context) float64 {
+	if application == nil || application.product == nil {
+		return defaultMinRecommendedOdds
+	}
+	view, err := application.product.MarketThresholds(ctx)
+	if err != nil {
+		return defaultMinRecommendedOdds
+	}
+	return effectiveMinRecommendedOddsValue(view.Global.MinRecommendedOdds)
+}
+
 func (application *App) buildNonPublishedSnapshotResponse(
 	rawDate, tzName, status, failureReason string,
 	startedAt *time.Time,
@@ -56,6 +67,7 @@ func (application *App) buildNonPublishedSnapshotResponse(
 		Date:                      rawDate,
 		Timezone:                  tzName,
 		GlobalDefaultThresholdPct: 80.0,
+		MinRecommendedOdds:        defaultMinRecommendedOdds,
 		SnapshotStatus:            status,
 		EvaluationStartedAt:       startedAt,
 		FailureReason:             failureReason,
@@ -200,6 +212,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 	case SnapshotStatusPublished:
 		if snap.IsEmpty {
 			payload := BuildRecommendedDayResponseFromSnapshot(bundle, nil, application.configuredProviderStatus(), nowUTC)
+			payload = applyMinRecommendedOddsFilter(payload, application.effectiveMinRecommendedOdds(ctx))
 			application.respondProduct(response, payload, nil)
 			return
 		}
@@ -363,6 +376,7 @@ func (application *App) evaluateRecommendedDay(response http.ResponseWriter, req
 
 	opStates, _ := snapshotStore.LoadFixtureOperationalStates(ctx, uniqueFixtureIDsFromBundle(publishedBundle))
 	finalResp := BuildRecommendedDayResponseFromSnapshot(publishedBundle, opStates, payload.OddsProvider, publishedAt)
+	finalResp = applyMinRecommendedOddsFilter(finalResp, application.effectiveMinRecommendedOdds(ctx))
 	application.respondProduct(response, finalResp, nil)
 }
 
@@ -427,6 +441,7 @@ func (application *App) respondFromPublishedSnapshot(
 		bundle = updatedBundle
 	}
 	payload := BuildRecommendedDayResponseFromSnapshot(bundle, opStates, providerStatus, nowUTC)
+	payload = applyMinRecommendedOddsFilter(payload, application.effectiveMinRecommendedOdds(ctx))
 	application.respondProduct(response, payload, nil)
 }
 

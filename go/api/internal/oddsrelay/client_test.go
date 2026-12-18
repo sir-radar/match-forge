@@ -255,3 +255,34 @@ func TestCachedProviderSingleflightAndTTL(t *testing.T) {
 		t.Fatalf("expected cache hit without upstream call, got %d calls", up.calls.Load())
 	}
 }
+
+func TestNormalizeExcludedGoalsMarkets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		marketKey string
+		outcome   OutcomeOdds
+		wantOK    bool
+		wantMkt   string
+		wantSel   string
+	}{
+		{"total 0", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.09}, true, "EXCLUDED_TOTAL_GOALS", "NOT_0"},
+		{"total 2 alias", "Excluded Goals", OutcomeOdds{Name: "Not 2", Price: 1.25}, true, "EXCLUDED_TOTAL_GOALS", "NOT_2"},
+		{"total 5+", "excluded_total_goals", OutcomeOdds{Name: "5+", Price: 1.15}, true, "EXCLUDED_TOTAL_GOALS", "NOT_5_PLUS"},
+		{"home 1", "Excluded Number of Goals - Home", OutcomeOdds{Name: "1", Price: 1.45}, true, "EXCLUDED_HOME_GOALS", "NOT_1"},
+		{"home 3+", "Excluded Goals - Home", OutcomeOdds{Name: "3+", Price: 1.18}, true, "EXCLUDED_HOME_GOALS", "NOT_3_PLUS"},
+		{"away 0", "Excluded Number of Goals - Away", OutcomeOdds{Name: "0", Price: 1.32}, true, "EXCLUDED_AWAY_GOALS", "NOT_0"},
+		{"away 3+", "excluded_away_goals", OutcomeOdds{Name: "3_plus", Price: 1.10}, true, "EXCLUDED_AWAY_GOALS", "NOT_3_PLUS"},
+		{"reject 1h period", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.30, Period: "1H"}, false, "", ""},
+		{"reject invalid home bucket", "Excluded Number of Goals - Home", OutcomeOdds{Name: "4", Price: 1.10}, false, "", ""},
+		{"reject invalid price", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.00}, false, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mkt, sel, ok := NormalizeMarketSelection(tc.marketKey, tc.outcome)
+			if ok != tc.wantOK || mkt != tc.wantMkt || sel != tc.wantSel {
+				t.Fatalf("got (%q, %q, %v), want (%q, %q, %v)", mkt, sel, ok, tc.wantMkt, tc.wantSel, tc.wantOK)
+			}
+		})
+	}
+}

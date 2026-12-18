@@ -319,3 +319,36 @@ def test_team_markets_use_their_own_side() -> None:
     assert _win(_p(rows, "WIN_TO_NIL", "YES", team="AWAY")) == pytest.approx(
         (1 - math.exp(-1.08)) * math.exp(-1.62)
     )
+
+
+def test_excluded_goals_markets_use_complementary_score_probabilities() -> None:
+    grid, published = _censored(1.62, 1.08)
+    rows = _index(project_score_markets(grid, published))
+
+    # Total excluded goals: P(NOT_k) = 1 - P(EXACT_k) for 0..4, and 1 - P(total >= 5) for NOT_5_PLUS.
+    total_probs = []
+    for k in range(5):
+        p_not_k = _win(_p(rows, "EXCLUDED_TOTAL_GOALS", f"NOT_{k}"))
+        p_exact_k = _win(_p(rows, "EXACT_TOTAL_GOALS", str(k)))
+        assert 0.0 <= p_not_k <= 1.0
+        assert p_not_k == pytest.approx(1.0 - p_exact_k, abs=1e-9)
+        total_probs.append(1.0 - p_not_k)
+
+    p_not_5_plus = _win(_p(rows, "EXCLUDED_TOTAL_GOALS", "NOT_5_PLUS"))
+    assert 0.0 <= p_not_5_plus <= 1.0
+    assert math.fsum(total_probs) + (1.0 - p_not_5_plus) == pytest.approx(1.0, abs=1e-9)
+
+    # Home and Away excluded goals: P(NOT_k) = 1 - P(TEAM_EXACT_GOALS=k), k in 0..2, and NOT_3_PLUS.
+    for market_id, team in (("EXCLUDED_HOME_GOALS", "HOME"), ("EXCLUDED_AWAY_GOALS", "AWAY")):
+        bucket_probs = []
+        for k in range(3):
+            p_not_k = _win(_p(rows, market_id, f"NOT_{k}"))
+            p_exact_k = _win(_p(rows, "TEAM_EXACT_GOALS", str(k), team=team))
+            assert 0.0 <= p_not_k <= 1.0
+            assert p_not_k == pytest.approx(1.0 - p_exact_k, abs=1e-9)
+            bucket_probs.append(1.0 - p_not_k)
+        p_not_3_plus = _win(_p(rows, market_id, "NOT_3_PLUS"))
+        p_3_plus = _win(_p(rows, "TEAM_EXACT_GOALS", "3_PLUS", team=team))
+        assert 0.0 <= p_not_3_plus <= 1.0
+        assert p_not_3_plus == pytest.approx(1.0 - p_3_plus, abs=1e-9)
+        assert math.fsum(bucket_probs) + (1.0 - p_not_3_plus) == pytest.approx(1.0, abs=1e-9)
