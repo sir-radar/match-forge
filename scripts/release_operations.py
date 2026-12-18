@@ -45,6 +45,7 @@ TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
 PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
 PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
+PROVIDER_POLICY_HANDLER = "provider-integrity-policy@1"
 # Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
 DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
 GLOBAL_RECONCILIATION_HANDLER = "global-fixture-reconciliation@1"
@@ -322,6 +323,21 @@ HANDLERS = {
         progress_stages=("verify_backup", "apply_provider_holds", "verify_quarantine"),
         completion_condition="All manifest fixtures with history have an open OPERATOR_HOLD.",
     ),
+    PROVIDER_POLICY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163001",),
+        "football",
+        ("config/provider-integrity/policy-v1.json",),
+        25,
+        "Completed assessment findings are evaluated into incidents and automatic restrictions.",
+        "Evaluation is idempotent via open incident deduplication; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"provider_admission"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("evaluate_findings", "escalate_incidents"),
+        completion_condition="Completed assessment findings evaluated under policy v1.",
+    ),
     # Registers the reviewed provider integrity policy, then runs a FULL assessment of
     # OpenFootball and a VERIFICATION of its findings from retained raw bytes. Both
     # read product data and write only assessment rows; a retry reuses completed runs.
@@ -364,6 +380,21 @@ HANDLERS = {
         write_resources=frozenset({"fixture_observations"}),
         progress_stages=("verify_backup", "apply_provider_holds", "verify_quarantine"),
         completion_condition="All manifest fixtures with history have an open OPERATOR_HOLD.",
+    ),
+    PROVIDER_POLICY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163001",),
+        "football",
+        ("config/provider-integrity/policy-v1.json",),
+        25,
+        "Completed assessment findings are evaluated into incidents and automatic restrictions.",
+        "Evaluation is idempotent via open incident deduplication; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"provider_admission"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("evaluate_findings", "escalate_incidents"),
+        completion_condition="Completed assessment findings evaluated under policy v1.",
     ),
     # Runs the provider's FULL assessment, then records the owner's reviewed decision that
     # cites it. The decision ledger refuses anything but a clean, sufficient assessment.

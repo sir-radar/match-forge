@@ -89,6 +89,15 @@ func NewWithSyncRunner(
 		application.events = newEventHub(postgresEventLog{pool: store.pool})
 		application.events.retention = config.EventRetention
 		application.events.backups = application.backupHub
+		if runner, ok := syncRunner.(*CommandSyncRunner); ok {
+			application.events.providerControl = func() {
+				go func() {
+					checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					runner.StopUnpermittedProviderRuns(checkCtx)
+				}()
+			}
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/events", application.productEvents(false))

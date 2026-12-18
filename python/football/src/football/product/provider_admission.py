@@ -34,7 +34,8 @@ LEVEL_RANK = {level: rank for rank, level in enumerate(reversed(LEVELS))}
 PROVIDER_NOT_PERMITTED = "PROVIDER_NOT_PERMITTED"
 STALE_DECISION = "MFP09"
 REFUSED_TRANSITION = "MFP03"
-_ACTOR = re.compile(r"^(agent|operation):[a-z0-9][a-z0-9_.:-]{0,100}$")
+ORIGINS = ("OPERATION", "AUTOMATED")
+_ACTOR = re.compile(r"^(agent|operation|policy):[a-z0-9][a-z0-9_.:-]{0,100}$")
 
 
 class ProviderSuspendedError(ValueError):
@@ -201,6 +202,9 @@ class ProviderDecision:
     approved_revision: str | None = None
     # The completed assessment that admits a provider registered after rollout.
     assessment_id: str | None = None
+    origin: str = "OPERATION"
+    policy_version: str | None = None
+    incident_id: str | None = None
 
     def validate(self) -> None:
         """Refuse a malformed decision before it reaches the ledger, which checks again."""
@@ -212,7 +216,11 @@ class ProviderDecision:
                 f"state {self.state} does not belong to a {self.kind} decision",
             ),
             (self.cause in CAUSES, f"cause must be one of {', '.join(CAUSES)}"),
-            (bool(_ACTOR.fullmatch(self.actor)), "actor must be agent:<name> or operation:<id>"),
+            (self.origin in ORIGINS, f"origin must be one of {', '.join(ORIGINS)}"),
+            (
+                bool(_ACTOR.fullmatch(self.actor)),
+                "actor must be agent:<name>, operation:<id>, or policy:<version>",
+            ),
             (bool(self.reason.strip()), "a decision needs a reason"),
             (bool(self.evidence), "a decision needs evidence"),
             (self.expected_control_seq >= 0, "expected_control_seq is the provider's control_seq"),
@@ -253,7 +261,7 @@ class ProviderDecision:
             "scope_value": self.scope_value,
             "state": self.state,
             "cause": self.cause,
-            "origin": "OPERATION",
+            "origin": self.origin,
             "actor": self.actor,
             "reason": self.reason,
             "evidence": dict(self.evidence),
@@ -264,6 +272,8 @@ class ProviderDecision:
             "model_input_level",
             "approved_revision",
             "assessment_id",
+            "policy_version",
+            "incident_id",
         ):
             if (value := getattr(self, key)) is not None:
                 decision[key] = value

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -29,8 +30,20 @@ func providerFetchLevels(param string) string {
 	WHERE r.code = ANY(` + param + `::text[])`
 }
 
-// syncProviders are the providers a single-provider sync type can fetch from.
-var syncProviders = []string{"api_football", "openfootball", "football_data_uk", "fotmob", "pitchapi", "soccerway", "soccervital", "btfscores"}
+// syncProviders are the providers a single-provider sync type can fetch from,
+// derived from syncTypeProviders so newly registered sync providers are included.
+var syncProviders = func() []string {
+	seen := make(map[string]struct{}, len(syncTypeProviders))
+	for _, provider := range syncTypeProviders {
+		seen[provider] = struct{}{}
+	}
+	providers := make([]string, 0, len(seen))
+	for provider := range seen {
+		providers = append(providers, provider)
+	}
+	slices.Sort(providers)
+	return providers
+}()
 
 // syncTypeProviders names the provider of each sync type tied to exactly one.
 var syncTypeProviders = map[SyncType]string{
