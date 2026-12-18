@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "canonical-identity-consolidation-opta-20261218",
+      "handler": "canonical-identity-consolidation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Consolidate confirmed duplicate canonical teams and competitions with full dependency transfer, physical deletion, and Opta reconciliation.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261218011100", "20261218011212"],
+      "depends_on": []
+    }
+  ]
+}

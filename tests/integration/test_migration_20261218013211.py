@@ -12,7 +12,7 @@ from tests.integration.test_migration_20261205024733 import _code, _world
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261218010818"
+PREVIOUS = "20261218011212"
 VERSION = "20261218013211"
 
 

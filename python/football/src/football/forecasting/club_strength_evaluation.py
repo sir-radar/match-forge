@@ -6,7 +6,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -54,6 +54,7 @@ class ClubStrengthObservationRecord:
     attack_rating: float | None
     defence_rating: float | None
     global_rank: int
+    gender: str = "MEN"
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,14 +112,21 @@ def is_cross_league_encounter(
 def select_pre_match_observation(
     observations: Sequence[ClubStrengthObservationRecord],
     kickoff_at: datetime,
+    *,
+    gender: str | None = None,
+    provider_code: str | None = None,
 ) -> ClubStrengthObservationRecord | None:
-    """Return latest observation strictly published and dated before kickoff_at."""
-    kickoff_date = kickoff_at.date()
+    """Return latest observation strictly published, ingested, and dated before kickoff_at."""
+    kickoff_utc = kickoff_at.astimezone(UTC) if kickoff_at.tzinfo is not None else kickoff_at
+    kickoff_date = kickoff_utc.date()
     eligible = [
         obs
         for obs in observations
-        if obs.observed_date < kickoff_date
-        and (obs.source_updated_at or obs.ingested_at) < kickoff_at
+        if (gender is None or obs.gender == gender)
+        and (provider_code is None or obs.provider_code == provider_code)
+        and obs.observed_date < kickoff_date
+        and obs.ingested_at < kickoff_at
+        and (obs.source_updated_at is None or obs.source_updated_at < kickoff_at)
     ]
     if not eligible:
         return None

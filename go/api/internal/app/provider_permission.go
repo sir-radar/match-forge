@@ -48,6 +48,7 @@ var syncTypeProviders = map[SyncType]string{
 	SyncBTFScores:          "btfscores",
 	SyncBTFScoresLive:      "btfscores",
 	SyncClubStrength:       "statsultra",
+	SyncOptaPowerRankings:  "opta_power_rankings",
 }
 
 // syncProvider names the one provider a sync fetches from, or "" for composite
