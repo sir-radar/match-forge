@@ -704,6 +704,14 @@ def build_parser() -> argparse.ArgumentParser:
     recurrence_cmd.add_argument("--incident-id", type=UUID, help="Incident to register")
     recurrence_cmd.add_argument("--assessment-id", type=UUID, help="Assessment to check")
     recurrence_cmd.add_argument("--actor", default=None)
+    impact_cmd = commands.add_parser(
+        "provider-integrity-impact",
+        help="Assess downstream impact for affected provider fixtures",
+    )
+    impact_cmd.add_argument("--provider", required=True)
+    impact_cmd.add_argument("--incident-id", type=UUID, default=None)
+    impact_cmd.add_argument("--fixture-id", type=UUID, action="append", required=True)
+    impact_cmd.add_argument("--actor", default="policy:v1")
     result_review = commands.add_parser(
         "result-review",
         help="Preview, or with --apply record, Admin review cases for disputed results",
@@ -966,6 +974,7 @@ def main(argv: list[str] | None = None) -> int:
         "provider-integrity",
         "provider-integrity-policy",
         "provider-integrity-recurrence",
+        "provider-integrity-impact",
         "coverage-audit",
         "repair-coverage-gaps",
         "retry-recoverable-mappings",
@@ -975,6 +984,7 @@ def main(argv: list[str] | None = None) -> int:
             "provider-integrity": _run_provider_integrity,
             "provider-integrity-policy": _run_provider_integrity_policy,
             "provider-integrity-recurrence": _run_provider_integrity_recurrence,
+            "provider-integrity-impact": _run_provider_integrity_impact,
             "coverage-audit": _run_coverage_audit,
             "repair-coverage-gaps": _run_coverage_repair,
             "retry-recoverable-mappings": _run_coverage_repair,
@@ -4206,6 +4216,23 @@ def _run_provider_integrity_recurrence(args: argparse.Namespace) -> int:
             out["recurrence_check"] = res.as_dict()
         connection.commit()
     print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity_impact(args: argparse.Namespace) -> int:
+    """Run a downstream IMPACT assessment for affected fixtures."""
+    from football.product.provider_integrity import impact
+
+    with psycopg.connect(args.database_url) as connection:
+        res = impact.assess_impact(
+            connection,
+            provider_code=args.provider,
+            fixture_ids=args.fixture_id,
+            incident_id=args.incident_id,
+            actor=args.actor,
+        )
+        connection.commit()
+    print(json.dumps(res.as_dict(), sort_keys=True))
     return 0
 
 

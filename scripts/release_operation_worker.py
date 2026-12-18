@@ -47,6 +47,7 @@ from football.product.external_prediction_recovery import (
 from football.product.fixture_date_audit import fixture_date_census
 from football.product.prediction_integrity import prediction_integrity_census
 from football.product.provider_admission import ProviderDecisionError
+from football.product.provider_integrity import impact as integrity_impact
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
 from football.product.provider_integrity import policy as integrity_policy
@@ -1822,6 +1823,7 @@ class Worker:
             operations.PROVIDER_KICKOFF_HANDLER: self.correct_provider_kickoffs,
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
             operations.PROVIDER_POLICY_HANDLER: self.evaluate_provider_integrity_policy,
+            operations.PROVIDER_IMPACT_HANDLER: self.assess_provider_integrity_impact,
             operations.PROVIDER_ADMISSION_HANDLER: self.admit_assessed_provider,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
             operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
@@ -4271,6 +4273,33 @@ class Worker:
             progress,
             running,
             f"Evaluated {evaluated} assessment(s) under policy; escalated {len(escalated)} incident(s).",
+        )
+
+    def assess_provider_integrity_impact(
+        self, key: str, operation: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        progress = self.load_progress(key, operation)
+        with psycopg.connect(self.database_url) as db:
+            rows = db.execute(
+                """SELECT i.incident_id, i.provider_code,
+                          array_agg(DISTINCT f.fixture_id) FILTER (WHERE f.fixture_id IS NOT NULL)
+                     FROM football.provider_integrity_incidents i
+                     JOIN football.provider_integrity_findings f
+                       ON f.status = 'CONFIRMED'
+                    WHERE i.current_state <> 'RESOLVED'
+                    GROUP BY i.incident_id, i.provider_code
+                    LIMIT 10"""
+            ).fetchall()
+            runs = 0
+            for inc_id, prov, fids in rows:
+                if fids:
+                    integrity_impact.assess_impact(
+                        db, provider_code=prov, fixture_ids=list(fids), incident_id=inc_id
+                    )
+                    runs += 1
+            db.commit()
+        return self.complete(
+            key, progress, running, f"Completed {runs} downstream IMPACT assessment(s)."
         )
 
     def admit_assessed_provider(
