@@ -87,6 +87,53 @@ def execution_handler(operation: dict[str, Any]) -> str:
     return REVIEWED_LEGACY_OPERATIONS.get((operation["id"], merge, pull), handler)
 
 
+LIFECYCLE_TYPES = frozenset({"PERMANENT", "TEMPORARY"})
+CONSERVATIVE_WRITE_RESOURCE = "database_conservative_all"
+OPERATION_RESOURCES = frozenset(
+    {
+        "migration_ledger",
+        "team_identities",
+        "team_provider_mappings",
+        "competition_identities",
+        "competition_provider_mappings",
+        "seasons",
+        "fixtures",
+        "fixture_provider_mappings",
+        "fixture_observations",
+        "provider_admission",
+        "standings_snapshots",
+        "external_predictions",
+        "opta_rankings",
+        "historical_recovery_ledger",
+        "host_performance",
+        CONSERVATIVE_WRITE_RESOURCE,
+    }
+)
+
+
+def resources_conflict(
+    req_read: Collection[str],
+    req_write: Collection[str],
+    held_read: Collection[str],
+    held_write: Collection[str],
+) -> list[str]:
+    """Return sorted resource names that conflict between requested and held claims.
+
+    Reads are shared; writes are exclusive against both reads and writes.
+    CONSERVATIVE_WRITE_RESOURCE conflicts with any non-empty read or write claim.
+    """
+    rr = set(req_read)
+    rw = set(req_write)
+    hr = set(held_read)
+    hw = set(held_write)
+    conflicts_found: set[str] = (rw & (hr | hw)) | (rr & hw)
+    if CONSERVATIVE_WRITE_RESOURCE in rw and (hr or hw):
+        conflicts_found.add(CONSERVATIVE_WRITE_RESOURCE)
+    if CONSERVATIVE_WRITE_RESOURCE in hw and (rr or rw):
+        conflicts_found.add(CONSERVATIVE_WRITE_RESOURCE)
+    return sorted(conflicts_found)
+
+
 @dataclass(frozen=True)
 class Handler:
     classifications: frozenset[str]
@@ -114,6 +161,15 @@ class Handler:
     # How a step gives the operation lock back to a release (EXECUTION_KINDS). A
     # handler without one does not import: every current and future handler states it.
     execution: str = ""
+    # Mandatory lifecycle classification: PERMANENT or TEMPORARY.
+    lifecycle: str = ""
+    # Declared database/operational resources read and written by this handler.
+    read_resources: frozenset[str] = frozenset()
+    write_resources: frozenset[str] = frozenset()
+    # Ordered progress stages emitted by this handler.
+    progress_stages: tuple[str, ...] = ()
+    # Explicit condition under which an execution or temporary operation is complete.
+    completion_condition: str = ""
 
 
 # The largest batch a BOUNDED_STEP handler may take in one worker step.
@@ -147,6 +203,10 @@ HANDLERS = {
         "Verify that every declared Goose migration is applied to the operating database.",
         "Investigate the applied migration ledger before requesting a retry.",
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"migration_ledger"}),
+        progress_stages=("verify_migrations",),
+        completion_condition="All declared Goose migration versions are present in goose_db_version.",
     ),
     FIXTURE_KICKOFF_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -157,6 +217,11 @@ HANDLERS = {
         "Verify each reviewed kickoff and the completed refresh work for both dates.",
         "Resolve any changed identity through Resolution Center and retry the same review.",
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities"}),
+        write_resources=frozenset({"fixtures"}),
+        progress_stages=("apply_reviewed_kickoffs", "verify_refresh_work"),
+        completion_condition="All reviewed kickoffs are applied and both dates are verified.",
     ),
     RESULT_REVIEW_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -167,6 +232,11 @@ HANDLERS = {
         "Verify each reviewed evidence document is registered in the result review ledger.",
         "Check the exact seed documents and their fixture IDs before retrying.",
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures"}),
+        write_resources=frozenset({"fixture_observations"}),
+        progress_stages=("register_seed_documents", "verify_result_reviews"),
+        completion_condition="All reviewed seed documents are registered in the result review ledger.",
     ),
     # V3 R08_ID: merges duplicate canonical teams under the owner-approved
     # ProductTeamMergeAutomationPolicyV1.1, ProductTeamContinuityMergeV1 and
@@ -192,6 +262,19 @@ HANDLERS = {
         " recorded failure, then retry the operation from Admin.",
         follows_release=True,
         execution="COOPERATIVE",
+        lifecycle="PERMANENT",
+        read_resources=frozenset({"competition_identities", "seasons"}),
+        write_resources=frozenset(
+            {
+                "team_identities",
+                "team_provider_mappings",
+                "fixtures",
+                "standings_snapshots",
+                "external_predictions",
+            }
+        ),
+        progress_stages=("prepare", "backup", "batch", "settle"),
+        completion_condition="Standing cycle completes when all eligible team merge pairs are applied or held.",
     ),
     EXTERNAL_FIXTURE_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -210,6 +293,11 @@ HANDLERS = {
         "Recheck the frozen Resolution Center cohort and verify retained picks and settlements.",
         "Keep committed evidence. Resume the same checkpoint after identity or backup checks pass.",
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities", "fixtures"}),
+        write_resources=frozenset({"external_predictions", "fixture_provider_mappings"}),
+        progress_stages=("plan_cohort", "reconcile_external_fixtures", "verify_retained_picks"),
+        completion_condition="Frozen external fixture cohort has 0 remaining eligible items and retained picks are verified.",
     ),
     # Opens OPERATOR_HOLD result quarantines for a reviewed provider-integrity
     # manifest, after a verified backup; the quarantine trigger appends the
@@ -228,6 +316,11 @@ HANDLERS = {
         "Holds already opened stay open. Investigate the reported fixtures, then retry;"
         " a retry opens only the missing holds.",
         execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures"}),
+        write_resources=frozenset({"fixture_observations"}),
+        progress_stages=("verify_backup", "apply_provider_holds", "verify_quarantine"),
+        completion_condition="All manifest fixtures with history have an open OPERATOR_HOLD.",
     ),
     # Registers the reviewed provider integrity policy, then runs a FULL assessment of
     # OpenFootball and a VERIFICATION of its findings from retained raw bytes. Both
@@ -246,6 +339,11 @@ HANDLERS = {
         "Assessments are read-only; a FAILED run keeps its error. Investigate it, then retry;"
         " a retry reuses the completed runs and starts only the missing one.",
         execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_observations", "fixture_provider_mappings"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("register_policy", "full_assessment", "verify_findings"),
+        completion_condition="Both FULL and VERIFICATION provider integrity assessments are COMPLETED.",
     ),
     DECLARED_PROVIDER_HOLD_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -261,6 +359,11 @@ HANDLERS = {
         "Holds already opened stay open. Investigate the reported fixtures, then retry;"
         " a retry opens only the missing holds.",
         execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures"}),
+        write_resources=frozenset({"fixture_observations"}),
+        progress_stages=("verify_backup", "apply_provider_holds", "verify_quarantine"),
+        completion_condition="All manifest fixtures with history have an open OPERATOR_HOLD.",
     ),
     # Runs the provider's FULL assessment, then records the owner's reviewed decision that
     # cites it. The decision ledger refuses anything but a clean, sufficient assessment.
@@ -279,6 +382,11 @@ HANDLERS = {
         "Nothing is admitted while a finding is open: the operation waits and assesses again."
         " To undo an admission record a new provider decision; history is kept.",
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_observations"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("run_full_assessment", "record_admission_decision"),
+        completion_condition="Provider admission decision is recorded citing a clean COMPLETED FULL assessment.",
     ),
     PROVIDER_KICKOFF_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -295,6 +403,11 @@ HANDLERS = {
         "Committed corrections stay. Investigate the reported fixtures, then retry;"
         " a retry touches only rows that still show the wrong kickoff.",
         execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"competition_identities", "team_identities"}),
+        write_resources=frozenset({"fixtures"}),
+        progress_stages=("verify_backup", "correct_kickoffs", "verify_kickoff_ledger"),
+        completion_condition="No manifest fixture still shows the wrong kickoff.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
@@ -311,6 +424,11 @@ HANDLERS = {
         "Keep committed predictions. Resolve authorization, source compatibility or database"
         " integrity before resuming from the saved cohort.",
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "team_identities", "competition_identities"}),
+        write_resources=frozenset({"external_predictions"}),
+        progress_stages=("require_approval", "backfill_contextual_cohort", "verify_cohort"),
+        completion_condition="Deployment-time cohort has 0 remaining eligible predictions.",
     ),
     # Benchmarks the release path when the host is idle (#465). It never
     # connects to the operating database and never delays a deployment.
@@ -325,6 +443,10 @@ HANDLERS = {
         " idle window; retry a failed run from Admin.",
         needs_migrations=False,
         execution="NO_DATABASE",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset({"host_performance"}),
+        progress_stages=("check_host_idle", "run_performance_benchmark", "record_evidence"),
+        completion_condition="Idle-host release performance benchmark evidence is recorded.",
     ),
     # Drives the one comprehensive historical recovery (#471, #486) to
     # completion. An executor already running it is adopted, not duplicated.
@@ -342,6 +464,17 @@ HANDLERS = {
         ledger_kind="COMPREHENSIVE_HISTORY_471",
         job_timeout_seconds=48 * 3600,
         execution="DETACHED",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset(
+            {
+                "historical_recovery_ledger",
+                "fixtures",
+                "fixture_observations",
+                "external_predictions",
+            }
+        ),
+        progress_stages=("launch_job", "monitor_ledger_stages", "verify_after_inventory"),
+        completion_condition="Run ledger COMPREHENSIVE_HISTORY_471 is COMPLETED with after-inventory.",
     ),
     # Result recovery with the deployed providers until none selects a date,
     # then external settlement, measured before and after (#492). Once per operation.
@@ -365,6 +498,17 @@ HANDLERS = {
         ),
         job_timeout_seconds=24 * 3600,
         execution="DETACHED",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset(
+            {
+                "historical_recovery_ledger",
+                "fixtures",
+                "fixture_observations",
+                "external_predictions",
+            }
+        ),
+        progress_stages=("launch_job", "drain_result_recovery", "settle_and_verify"),
+        completion_condition="Result recovery drain run ledger is COMPLETED with settlement verified.",
     ),
     GLOBAL_RECONCILIATION_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -383,6 +527,11 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities"}),
+        write_resources=frozenset({"fixtures", "fixture_provider_mappings"}),
+        progress_stages=("discover_candidate_days", "reconcile_matchdays", "verify_reconciliation"),
+        completion_condition="All candidate matchdays in the global reconciliation checkpoint are COMPLETED.",
     ),
     # AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 history sweep: Resolve Duplicates on every
     # candidate day every 24 hours and on the days R08 merges settle, independent of
@@ -403,6 +552,11 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="COOPERATIVE",
+        lifecycle="PERMANENT",
+        read_resources=frozenset({"team_identities", "competition_identities"}),
+        write_resources=frozenset({"fixtures", "fixture_provider_mappings"}),
+        progress_stages=("discover_days", "sweep_duplicate_days", "publish_sweep_summary"),
+        completion_condition="Standing cycle completes when all candidate days for the current sweep are assessed.",
     ),
     API_FOOTBALL_VERIFY_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -420,6 +574,10 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_provider_mappings"}),
+        progress_stages=("wait_for_mvp_sync", "verify_quota_and_telemetry"),
+        completion_condition="Post-deployment MVP_SYNC verification report has PASS status.",
     ),
     RETRY_RECOVERABLE_MAPPINGS_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -440,6 +598,18 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities", "fixtures"}),
+        write_resources=frozenset(
+            {"team_provider_mappings", "competition_provider_mappings", "external_predictions"}
+        ),
+        progress_stages=(
+            "refresh_aliases",
+            "repair_coverage_gaps",
+            "converge_providers",
+            "recover_external_matches",
+        ),
+        completion_condition="Aliases refreshed, recoverable mappings retried, and external match recovery saved.",
     ),
     SETTLE_EXTERNAL_PREDICTIONS_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -457,6 +627,11 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_observations"}),
+        write_resources=frozenset({"external_predictions"}),
+        progress_stages=("reconcile_external_predictions", "verify_zero_failures"),
+        completion_condition="External predictions reconciled with 0 FAILED settlement items.",
     ),
     REQUALIFY_PROVISIONAL_FIXTURES_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -471,6 +646,11 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities"}),
+        write_resources=frozenset({"fixtures"}),
+        progress_stages=("requalify_provisional_batches", "verify_promotions"),
+        completion_condition="No eligible provisional fixtures remain to promote.",
     ),
     GOVERNED_DUPLICATE_DELETION_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -485,6 +665,13 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities"}),
+        write_resources=frozenset(
+            {"fixtures", "fixture_provider_mappings", "fixture_observations", "external_predictions"}
+        ),
+        progress_stages=("backup_and_plan", "delete_duplicate_batches", "verify_tombstones"),
+        completion_condition="All eligible DUPLICATE_RESOLVED copies are deleted and tombstoned.",
     ),
     CANONICAL_CONSOLIDATION_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -501,6 +688,27 @@ HANDLERS = {
         needs_migrations=True,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset(
+            {
+                "team_identities",
+                "team_provider_mappings",
+                "competition_identities",
+                "competition_provider_mappings",
+                "fixtures",
+                "standings_snapshots",
+                "opta_rankings",
+                "external_predictions",
+            }
+        ),
+        progress_stages=(
+            "discover_duplicates",
+            "consolidate_teams",
+            "consolidate_competitions",
+            "reconcile_opta",
+            "verify_consolidation",
+        ),
+        completion_condition="Confirmed duplicate teams and competitions consolidated with 0 failures.",
     ),
     REMEDIATE_RESOLUTION_BACKLOG_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -514,6 +722,19 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"team_identities", "competition_identities"}),
+        write_resources=frozenset(
+            {"fixtures", "fixture_provider_mappings", "fixture_observations", "external_predictions"}
+        ),
+        progress_stages=(
+            "baseline_dry_run",
+            "promote_provisional",
+            "reconcile_settled_natives",
+            "dispose_unbound_natives",
+            "verify_backlog_drained",
+        ),
+        completion_condition="All non-exempt Resolution Center backlog stages are drained and verified.",
     ),
     REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -527,6 +748,18 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset(
+            {"team_identities", "team_provider_mappings", "fixtures", "external_predictions"}
+        ),
+        progress_stages=(
+            "baseline_dry_run",
+            "seed_aliases_and_merges",
+            "reconcile_dates_and_duplicates",
+            "rematch_and_cleanup",
+            "verify_backlog_remediation",
+        ),
+        completion_condition="External Predictions backlog remediation stages completed and verified.",
     ),
     IDENTITY_STANDINGS_REMEDIATION_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -544,6 +777,18 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset(
+            {
+                "team_identities",
+                "team_provider_mappings",
+                "competition_identities",
+                "competition_provider_mappings",
+                "standings_snapshots",
+            }
+        ),
+        progress_stages=("apply_identity_repairs", "resync_standings", "verify_remediation"),
+        completion_condition="All targeted identity repairs and standings re-syncs completed.",
     ),
     IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -563,6 +808,17 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        write_resources=frozenset(
+            {
+                "team_identities",
+                "team_provider_mappings",
+                "competition_identities",
+                "standings_snapshots",
+            }
+        ),
+        progress_stages=("apply_soccerway_identity_repairs", "resync_standings", "verify_remediation"),
+        completion_condition="Remaining Soccerway identity, classification, and standings remediation completed.",
     ),
     STANDINGS_RECOVERY_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -579,12 +835,28 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset(
+            {
+                "competition_identities",
+                "competition_provider_mappings",
+                "team_identities",
+                "team_provider_mappings",
+            }
+        ),
+        write_resources=frozenset({"standings_snapshots"}),
+        progress_stages=(
+            "discover_eligible_competitions",
+            "recover_cross_provider_standings",
+            "verify_standings_snapshots",
+        ),
+        completion_condition="All eligible competitions have recovered standings snapshots or zero recoverable items remain.",
     ),
 }
 
 
 def check_handler_contract(handlers: dict[str, Handler]) -> None:
-    """Every handler states how it yields to releases; a command handler is DETACHED."""
+    """Every handler states how it yields to releases, its lifecycle, resources and stages."""
     for name, handler in handlers.items():
         if handler.execution not in EXECUTION_KINDS:
             raise ValueError(f"Handler {name} must declare execution in {sorted(EXECUTION_KINDS)}.")
@@ -592,6 +864,20 @@ def check_handler_contract(handlers: dict[str, Handler]) -> None:
             raise ValueError(f"Handler {name}: DETACHED is exactly the command handlers.")
         if handler.execution == "BOUNDED_STEP" and handler.batch_limit > MAX_BOUNDED_BATCH:
             raise ValueError(f"Handler {name}: BOUNDED_STEP batches are <= {MAX_BOUNDED_BATCH}.")
+        if handler.lifecycle not in LIFECYCLE_TYPES:
+            raise ValueError(f"Handler {name} must declare lifecycle in {sorted(LIFECYCLE_TYPES)}.")
+        if not handler.read_resources <= OPERATION_RESOURCES:
+            raise ValueError(f"Handler {name} has unknown read_resources.")
+        if not handler.write_resources <= OPERATION_RESOURCES:
+            raise ValueError(f"Handler {name} has unknown write_resources.")
+        if handler.execution != "NO_DATABASE" and not (
+            handler.read_resources or handler.write_resources
+        ):
+            raise ValueError(f"Handler {name} must declare read_resources or write_resources.")
+        if not handler.progress_stages:
+            raise ValueError(f"Handler {name} must declare progress_stages.")
+        if not handler.completion_condition.strip():
+            raise ValueError(f"Handler {name} must declare completion_condition.")
 
 
 check_handler_contract(HANDLERS)
@@ -692,9 +978,45 @@ def validate_issues(value: Any) -> None:
         raise ValueError("Expected one to five unique GitHub issue numbers.")
 
 
+OPTIONAL_OPERATION_FIELDS = frozenset(
+    {"issues", "lifecycle", "resources", "completion_condition"}
+)
+
+
+def validate_resources(value: Any, handler: Handler) -> None:
+    if not isinstance(value, dict) or value.keys() != {"read", "write"}:
+        raise ValueError("Operation resources must be an object with 'read' and 'write' lists.")
+    for mode in ("read", "write"):
+        items = value[mode]
+        if (
+            not isinstance(items, list)
+            or not all(isinstance(item, str) and item in OPERATION_RESOURCES for item in items)
+            or len(items) != len(set(items))
+        ):
+            raise ValueError(f"Operation resources.{mode} must list unique valid resource names.")
+    declared_read = set(value["read"])
+    declared_write = set(value["write"])
+    if CONSERVATIVE_WRITE_RESOURCE in declared_write:
+        return
+    if not handler.write_resources <= declared_write:
+        raise ValueError(
+            "Operation resources.write must include all handler write resources: "
+            f"{sorted(handler.write_resources)}."
+        )
+    if not handler.read_resources <= (declared_read | declared_write):
+        raise ValueError(
+            "Operation resources.read must include all handler read resources: "
+            f"{sorted(handler.read_resources)}."
+        )
+
+
 def validate_operation(value: Any, migrations: set[str]) -> dict[str, Any]:
-    # ``issues`` (optional) names the GitHub issues that receive the evidence.
-    if not isinstance(value, dict) or value.keys() - {"issues"} != V4_DECLARATION.keys():
+    # ``issues``, ``lifecycle``, ``resources``, ``completion_condition`` are optional on
+    # historical merged declarations, and required on new declarations via validate_new_declaration.
+    if (
+        not isinstance(value, dict)
+        or value.keys() - OPTIONAL_OPERATION_FIELDS != V4_DECLARATION.keys()
+    ):
         raise ValueError("Operation fields must match the version 1 contract.")
     if "issues" in value:
         validate_issues(value["issues"])
@@ -710,6 +1032,20 @@ def validate_operation(value: Any, migrations: set[str]) -> dict[str, Any]:
         or (value["handler"] == V4_DECLARATION["handler"] and value["id"] != V4_OPERATION)
     ):
         raise ValueError("Unsupported handler, classification or reserved operation ID.")
+    if "lifecycle" in value:
+        if value["lifecycle"] not in LIFECYCLE_TYPES:
+            raise ValueError(f"Operation lifecycle must be in {sorted(LIFECYCLE_TYPES)}.")
+        if value["lifecycle"] != handler.lifecycle:
+            raise ValueError(
+                f"Operation lifecycle {value['lifecycle']} does not match handler {value['handler']} "
+                f"lifecycle {handler.lifecycle}."
+            )
+    if "resources" in value:
+        validate_resources(value["resources"], handler)
+    if "completion_condition" in value:
+        cond = value["completion_condition"]
+        if not isinstance(cond, str) or not cond.strip() or len(cond) > 250:
+            raise ValueError("Operation completion_condition must be a nonempty string <= 250 chars.")
     if value["environment"] != "operating" or value["database"] != handler.database:
         raise ValueError("Operation target differs from the registered handler scope.")
     if not valid_ids(value["migrations"], re.compile(r"\d{12,14}")):
@@ -736,7 +1072,9 @@ def parse_manifest(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
     return [validate_operation(operation, migrations) for operation in operations]
 
 
-def validate_new_declaration(operation: dict[str, Any]) -> None:
+def validate_new_declaration(
+    operation: dict[str, Any], *, require_contract: bool = True
+) -> None:
     if operation["handler"] == LEDGER_HANDLER and operation["classification"] == "MANUAL":
         raise ValueError(
             "verify-migration-ledger@1 cannot verify manual work; select a handler "
@@ -746,6 +1084,17 @@ def validate_new_declaration(operation: dict[str, Any]) -> None:
         "handler"
     ] in {FIXTURE_KICKOFF_HANDLER, RESULT_REVIEW_HANDLER}:
         raise ValueError("This handler or operation ID is reserved for the reviewed merge.")
+    if require_contract:
+        if operation.get("lifecycle") not in LIFECYCLE_TYPES:
+            raise ValueError(
+                f"New operation {operation['id']} must explicitly declare lifecycle "
+                f"({', '.join(sorted(LIFECYCLE_TYPES))})."
+            )
+        if "resources" not in operation:
+            raise ValueError(
+                f"New operation {operation['id']} must explicitly declare resources "
+                "({'read': [...], 'write': [...]})."
+            )
 
 
 def parse_adopted(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
@@ -777,7 +1126,7 @@ def parse_adopted(raw: str, migrations: set[str]) -> list[dict[str, Any]]:
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
             raise ValueError(f"Adoption for {sha[:12]} needs the reviewed reason.")
         operation = validate_operation(entry["operation"], migrations)
-        validate_new_declaration(operation)
+        validate_new_declaration(operation, require_contract=False)
         if "issues" not in operation:
             raise ValueError(f"Adopted operation {operation['id']} needs its GitHub issues.")
         adopted.append(bind_origin(operation, sha, pull) | {"adopted_reason": reason.strip()})
@@ -794,13 +1143,59 @@ def unregistered(operations: list[dict[str, Any]], source: str) -> list[str]:
     return sorted(op["id"] for op in operations if f'"{op["handler"]}"' not in source)
 
 
+def effective_operation_contract(operation: dict[str, Any]) -> dict[str, Any]:
+    """Return authoritative lifecycle, resource claims, progress stages and completion condition.
+
+    Unknown/unverified handlers default conservatively to a broad write claim
+    (database_conservative_all) so no operation can bypass conflict protection.
+    """
+    handler = HANDLERS.get(str(operation.get("handler") or ""))
+    lifecycle = operation.get("lifecycle")
+    if lifecycle not in LIFECYCLE_TYPES:
+        lifecycle = handler.lifecycle if handler is not None else "TEMPORARY"
+    resources = operation.get("resources")
+    if isinstance(resources, dict) and "read" in resources and "write" in resources:
+        effective_resources = {
+            "read": sorted(set(resources["read"])),
+            "write": sorted(set(resources["write"])),
+        }
+    elif handler is not None:
+        effective_resources = {
+            "read": sorted(handler.read_resources),
+            "write": sorted(handler.write_resources),
+        }
+    else:
+        effective_resources = {"read": [], "write": [CONSERVATIVE_WRITE_RESOURCE]}
+    completion_condition = (
+        operation.get("completion_condition")
+        or (handler.completion_condition if handler is not None else "")
+        or operation.get("verification_requirement")
+        or "All declared work verified and completed."
+    )
+    progress_stages = list(
+        operation.get("progress_stages")
+        or (handler.progress_stages if handler is not None else ("execute",))
+    )
+    return {
+        "lifecycle": lifecycle,
+        "resources": effective_resources,
+        "completion_condition": completion_condition,
+        "progress_stages": progress_stages,
+    }
+
+
 def bind_origin(operation: dict[str, Any], sha: str, pull: int) -> dict[str, Any]:
     handler = HANDLERS[operation["handler"]]
+    contract = effective_operation_contract(operation)
     return operation | {
         "merge_sha": sha,
         "source_pr": pull,
         "verification_requirement": handler.verification,
         "recovery_instructions": handler.recovery,
+        "lifecycle": contract["lifecycle"],
+        "resources": contract["resources"],
+        "completion_condition": contract["completion_condition"],
+        "progress_stages": contract["progress_stages"],
     }
 
 

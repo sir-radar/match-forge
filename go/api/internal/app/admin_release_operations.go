@@ -16,8 +16,9 @@ import (
 type ReleaseOpStatus string
 
 const (
-	ReleaseOpPending        ReleaseOpStatus = "PENDING"
-	ReleaseOpRunning        ReleaseOpStatus = "RUNNING"
+	ReleaseOpPending             ReleaseOpStatus = "PENDING"
+	ReleaseOpWaitingForResources ReleaseOpStatus = "WAITING_FOR_RESOURCES"
+	ReleaseOpRunning             ReleaseOpStatus = "RUNNING"
 	ReleaseOpPaused         ReleaseOpStatus = "PAUSED"
 	ReleaseOpBlocked        ReleaseOpStatus = "BLOCKED"
 	ReleaseOpFailed         ReleaseOpStatus = "FAILED"
@@ -39,20 +40,93 @@ func (status ReleaseOpStatus) CanRetry() bool {
 	return status == ReleaseOpFailed
 }
 
+type ReleaseOperationResources struct {
+	Read  []string `json:"read"`
+	Write []string `json:"write"`
+}
+
+type ReleaseOperationStageDetail struct {
+	Status         string `json:"status"`
+	Description    string `json:"description,omitempty"`
+	CompletedUnits int    `json:"completed_units"`
+	TotalUnits     *int   `json:"total_units,omitempty"`
+	RemainingUnits *int   `json:"remaining_units,omitempty"`
+	FailedUnits    int    `json:"failed_units"`
+	SkippedUnits   int    `json:"skipped_units"`
+	Verified       bool   `json:"verified"`
+	StartedAt      string `json:"started_at,omitempty"`
+	CompletedAt    string `json:"completed_at,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+type ReleaseOperationProgressEvent struct {
+	At      string `json:"at"`
+	Kind    string `json:"kind"`
+	Stage   string `json:"stage,omitempty"`
+	Message string `json:"message"`
+	Count   *int   `json:"count,omitempty"`
+}
+
+type ReleaseOperationUniversalProgress struct {
+	CurrentStage           string                                 `json:"current_stage,omitempty"`
+	CurrentActivity        string                                 `json:"current_activity,omitempty"`
+	CompletedUnits         int                                    `json:"completed_units"`
+	TotalUnits             *int                                   `json:"total_units,omitempty"`
+	RemainingUnits         *int                                   `json:"remaining_units,omitempty"`
+	ProgressPercent        *float64                               `json:"progress_percent,omitempty"`
+	IndeterminateReason    string                                 `json:"indeterminate_reason,omitempty"`
+	ScopeExpanded          bool                                   `json:"scope_expanded,omitempty"`
+	SuccessfulUnits        int                                    `json:"successful_units"`
+	FailedUnits            int                                    `json:"failed_units"`
+	SkippedUnits           int                                    `json:"skipped_units"`
+	SkippedReasons         map[string]int                         `json:"skipped_reasons,omitempty"`
+	StartedAt              string                                 `json:"started_at,omitempty"`
+	LastProgressAt         string                                 `json:"last_progress_at,omitempty"`
+	EstimatedCompletion    string                                 `json:"estimated_completion,omitempty"`
+	NextStage              string                                 `json:"next_stage,omitempty"`
+	LastError              string                                 `json:"last_error,omitempty"`
+	Blocker                string                                 `json:"blocker,omitempty"`
+	CycleNumber            *int                                   `json:"cycle_number,omitempty"`
+	LastCompletedCycleAt   string                                 `json:"last_completed_cycle_at,omitempty"`
+	NextScheduledAt        string                                 `json:"next_scheduled_at,omitempty"`
+	StageDetails           map[string]ReleaseOperationStageDetail `json:"stage_details,omitempty"`
+	RecentEvents           []ReleaseOperationProgressEvent        `json:"recent_events,omitempty"`
+}
+
+type ReleaseOperationScheduling struct {
+	ExecutionToken            string                     `json:"execution_token,omitempty"`
+	HeldResources             *ReleaseOperationResources `json:"held_resources,omitempty"`
+	BlockingOperations        []string                   `json:"blocking_operations,omitempty"`
+	ConflictingResources      []string                   `json:"conflicting_resources,omitempty"`
+	WaitingSince              string                     `json:"waiting_since,omitempty"`
+	QueuePosition             *int                       `json:"queue_position,omitempty"`
+	LastSchedulerEvaluationAt string                     `json:"last_scheduler_evaluation_at,omitempty"`
+	LeaseExpiresAt            string                     `json:"lease_expires_at,omitempty"`
+}
+
+type ReleaseOperationStallAssessment struct {
+	State    string         `json:"state"`
+	Reason   string         `json:"reason,omitempty"`
+	Evidence map[string]any `json:"evidence,omitempty"`
+}
+
 // Operation definitions and progress are written by the release agent. The
 // Admin API projects bounded evidence and can request a retry of an issued token.
 type ReleaseOperationDefinition struct {
-	ID                      string   `json:"id"`
-	Handler                 string   `json:"handler"`
-	Classification          string   `json:"classification"`
-	Purpose                 string   `json:"purpose"`
-	Environment             string   `json:"environment"`
-	Database                string   `json:"database"`
-	SourcePR                int      `json:"source_pr"`
-	MergeSHA                string   `json:"merge_sha"`
-	VerificationRequirement string   `json:"verification_requirement,omitempty"`
-	RecoveryInstructions    string   `json:"recovery_instructions,omitempty"`
-	DependsOn               []string `json:"depends_on"`
+	ID                      string                     `json:"id"`
+	Handler                 string                     `json:"handler"`
+	Classification          string                     `json:"classification"`
+	Lifecycle               string                     `json:"lifecycle,omitempty"`
+	Purpose                 string                     `json:"purpose"`
+	CompletionCondition     string                     `json:"completion_condition,omitempty"`
+	Environment             string                     `json:"environment"`
+	Database                string                     `json:"database"`
+	Resources               *ReleaseOperationResources `json:"resources,omitempty"`
+	SourcePR                int                        `json:"source_pr"`
+	MergeSHA                string                     `json:"merge_sha"`
+	VerificationRequirement string                     `json:"verification_requirement,omitempty"`
+	RecoveryInstructions    string                     `json:"recovery_instructions,omitempty"`
+	DependsOn               []string                   `json:"depends_on"`
 	// Issues receive the operation's evidence as one comment per outcome.
 	Issues []int `json:"issues,omitempty"`
 }
@@ -213,7 +287,13 @@ type ReleaseOperationProgress struct {
 	ObservationError string `json:"observation_error,omitempty"`
 	// DuplicateSweep carries the duplicate history sweep's latest report (#1197).
 	DuplicateSweep *ReleaseDuplicateSweep `json:"duplicate_sweep,omitempty"`
-	Backup         *struct {
+	// Universal progress, lifecycle, resource scheduling, and stall assessment.
+	Lifecycle       string                             `json:"lifecycle,omitempty"`
+	Resources       *ReleaseOperationResources         `json:"resources,omitempty"`
+	Progress        *ReleaseOperationUniversalProgress `json:"progress,omitempty"`
+	Scheduling      *ReleaseOperationScheduling        `json:"scheduling,omitempty"`
+	StallAssessment *ReleaseOperationStallAssessment   `json:"stall_assessment,omitempty"`
+	Backup          *struct {
 		SnapshotID string `json:"snapshot_id"`
 		SHA256     string `json:"sha256"`
 		VerifiedAt string `json:"verified_at"`

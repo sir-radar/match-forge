@@ -771,14 +771,25 @@ def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
     operation = ledger_operation(classification="MANUAL")
     with pytest.raises(ValueError, match="cannot verify manual work"):
         operations.validate_new_declaration(operation)
-    operations.validate_new_declaration(ledger_operation())
+    operations.validate_new_declaration(
+        ledger_operation(
+            lifecycle="TEMPORARY",
+            resources={"read": ["migration_ledger"], "write": []},
+        )
+    )
 
 
 HOLD_MIGRATION = "20261202122241"
 
 
 def hold_operation(handler: str) -> dict[str, Any]:
-    return ledger_operation(id="holds-v2", handler=handler, migrations=[HOLD_MIGRATION])
+    return ledger_operation(
+        id="holds-v2",
+        handler=handler,
+        migrations=[HOLD_MIGRATION],
+        lifecycle="TEMPORARY",
+        resources={"read": ["fixtures"], "write": ["fixture_observations"]},
+    )
 
 
 def test_declared_hold_manifest_must_ship_with_its_declaration() -> None:
@@ -2313,9 +2324,19 @@ def test_resolve_mother_pr_operations_filters_deduplicates_and_preserves_safegua
         "id": "soccerway-remediation-drain-1018",
         "handler": "result-recovery-drain@1",
         "classification": "AUTOMATIC",
+        "lifecycle": "TEMPORARY",
         "purpose": "Run drain",
         "environment": "operating",
         "database": "football",
+        "resources": {
+            "read": [],
+            "write": [
+                "historical_recovery_ledger",
+                "fixtures",
+                "fixture_observations",
+                "external_predictions",
+            ],
+        },
         "migrations": ["20261122160000"],
         "depends_on": [],
     }
@@ -2324,8 +2345,15 @@ def test_resolve_mother_pr_operations_filters_deduplicates_and_preserves_safegua
         id="after-drain",
         depends_on=["soccerway-remediation-drain-duplicate"],
         migrations=["20261122160000"],
+        lifecycle="TEMPORARY",
+        resources={"read": ["migration_ledger"], "write": []},
     )
-    completed_op = ledger_operation(id="already-done", migrations=[VERSION])
+    completed_op = ledger_operation(
+        id="already-done",
+        migrations=[VERSION],
+        lifecycle="TEMPORARY",
+        resources={"read": ["migration_ledger"], "write": []},
+    )
     existing_defs = {completed_op["id"]: completed_op}
     existing_prog = {
         completed_op["id"]: {"status": "COMPLETED", "completed_at": "2026-12-01T00:00:00Z"}

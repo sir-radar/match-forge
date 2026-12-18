@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "operation-scheduling-progress-lifecycle",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "lifecycle": "TEMPORARY",
+      "purpose": "Verify migration 20261218163000 created football.release_operation_resource_claims for conflict-aware operation scheduling.",
+      "completion_condition": "Migration 20261218163000 is applied in goose_db_version.",
+      "environment": "operating",
+      "database": "football",
+      "resources": {
+        "read": ["migration_ledger"],
+        "write": []
+      },
+      "migrations": ["20261218163000"],
+      "depends_on": []
+    }
+  ]
+}

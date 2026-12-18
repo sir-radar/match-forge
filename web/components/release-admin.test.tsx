@@ -799,4 +799,78 @@ describe("Running version unblock icon button", () => {
     ));
     expect(await within(runningBox).findByText("Requested operation resume and retry.")).toBeVisible();
   });
+
+  it("renders PERMANENT (red) and TEMPORARY (green) badges, progress bar, and resource waiting details", () => {
+    const opView = parseReleaseView({
+      ...view(),
+      active_operations: [
+        {
+          id: "perm-sweep",
+          handler: "duplicate-history-sweep@1",
+          classification: "AUTOMATIC",
+          lifecycle: "PERMANENT",
+          purpose: "Sweep duplicate matchdays",
+          environment: "operating",
+          database: "football",
+          source_pr: 1197,
+          merge_sha: next,
+          depends_on: [],
+          status: "RUNNING",
+          progress: {
+            current_stage: "sweep_duplicate_days",
+            current_activity: "Sweeping 10 of 20 candidate days.",
+            completed_units: 10,
+            total_units: 20,
+            remaining_units: 10,
+            progress_percent: 50,
+            successful_units: 10,
+            failed_units: 0,
+            skipped_units: 0,
+            cycle_number: 3,
+          },
+        },
+        {
+          id: "temp-standings",
+          handler: "recover-standings@1",
+          classification: "AUTOMATIC",
+          lifecycle: "TEMPORARY",
+          purpose: "Recover standings",
+          environment: "operating",
+          database: "football",
+          source_pr: 1551,
+          merge_sha: next,
+          depends_on: [],
+          status: "WAITING_FOR_RESOURCES",
+          scheduling: {
+            blocking_operations: ["perm-sweep"],
+            conflicting_resources: ["fixtures"],
+            waiting_since: "2026-12-18T14:00:00Z",
+          },
+          progress: {
+            current_stage: "recover_cross_provider_standings",
+            current_activity: "Waiting for perm-sweep on fixtures.",
+            completed_units: 0,
+            total_units: 45,
+            remaining_units: 45,
+            progress_percent: 0,
+            successful_units: 0,
+            failed_units: 0,
+            skipped_units: 0,
+          },
+        },
+      ],
+    });
+
+    render(<ReleaseAdmin initial={opView} createSource={() => fakeSource().source} />);
+    const permBadge = screen.getAllByText("PERMANENT")[0];
+    expect(permBadge).toBeVisible();
+    expect(permBadge.className).toContain("red");
+
+    const tempBadge = screen.getAllByText("TEMPORARY")[0];
+    expect(tempBadge).toBeVisible();
+    expect(tempBadge.className).toContain("emerald");
+
+    expect(screen.getByRole("progressbar", { name: "perm-sweep progress" })).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByText(/Waiting for perm-sweep \(fixtures\)/)).toBeVisible();
+  });
 });

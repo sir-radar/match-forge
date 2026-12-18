@@ -2200,6 +2200,22 @@ def test_validate_snapshot_promotion_blocks_membership_substitution_and_played_r
     assert res3.allowed
     assert res3.reason is None
 
+    # Case 4: Previous 20-team COMPLETE snapshot matches 100%, even when expected_team_ids
+    # is inflated (>40) by unmerged duplicate fixture teams -> allowed (not EXPECTED_PARTICIPANTS_MISSING)
+    pl_teams = [uuid4() for _ in range(20)]
+    inflated_expected = frozenset(pl_teams + [uuid4() for _ in range(25)])
+    conn = MagicMock()
+    c_snap4 = MagicMock()
+    c_snap4.fetchone.return_value = (snap_id, 20)
+    c_entries4 = MagicMock()
+    c_entries4.fetchall.return_value = [(tid, 16) for tid in pl_teams]
+    conn.execute.side_effect = [c_snap4, c_entries4]
+    res4 = validate_snapshot_promotion(
+        conn, comp_id, "2026", _make_table(pl_teams, 16), expected_team_ids=inflated_expected
+    )
+    assert res4.allowed
+    assert res4.reason is None
+
 
 def test_persist_standings_snapshot_supports_incomplete_and_rejects_invalid_status() -> None:
     from unittest.mock import MagicMock

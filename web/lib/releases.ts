@@ -39,12 +39,38 @@ type IncludedMerge = { sha: string; pull_request: ReleasePull; ci_workflow: Rele
 const OPERATION_LABELS = {
   NOT_REQUIRED: "Not required", PENDING: "Pending", WAITING_FOR_PREREQUISITES: "Waiting for prerequisites",
   AWAITING_WORKER: "Awaiting the operation worker", WAITING_FOR_CUTOVER: "Waiting for release cutover",
-  WAITING_FOR_RESOURCES: "Waiting for an idle host", WAITING_FOR_EXECUTOR: "Following another executor",
+  WAITING_FOR_RESOURCES: "Waiting for resources", WAITING_FOR_EXECUTOR: "Following another executor",
   WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", PAUSED: "Paused", RETRY_SCHEDULED: "Retry scheduled",
   COMPLETED: "Completed", FAILED: "Failed", BLOCKED: "Blocked", CANCELLED: "Cancelled", SUPERSEDED: "Superseded",
 } as const;
+export type OperationResources = { read: string[]; write: string[] };
+export type OperationStageDetail = {
+  status: string; description?: string; completed_units: number; total_units?: number | null;
+  remaining_units?: number | null; failed_units: number; skipped_units: number; verified: boolean;
+  started_at?: string; completed_at?: string; error?: string;
+};
+export type OperationProgressEvent = { at: string; kind: string; stage?: string; message: string; count?: number };
+export type OperationUniversalProgress = {
+  current_stage?: string; current_activity?: string; completed_units: number; total_units?: number | null;
+  remaining_units?: number | null; progress_percent?: number | null; indeterminate_reason?: string;
+  scope_expanded?: boolean; successful_units: number; failed_units: number; skipped_units: number;
+  skipped_reasons?: Record<string, number>; started_at?: string; last_progress_at?: string;
+  estimated_completion?: string; next_stage?: string; last_error?: string; blocker?: string;
+  cycle_number?: number; last_completed_cycle_at?: string; next_scheduled_at?: string;
+  stage_details?: Record<string, OperationStageDetail>; recent_events?: OperationProgressEvent[];
+};
+export type OperationScheduling = {
+  execution_token?: string; held_resources?: OperationResources; blocking_operations?: string[];
+  conflicting_resources?: string[]; waiting_since?: string; queue_position?: number;
+  last_scheduler_evaluation_at?: string; lease_expires_at?: string;
+};
+export type OperationStallAssessment = {
+  state: string; reason?: string; evidence?: Record<string, unknown>;
+};
 export type ReleaseOperation = {
   id: string; handler: string; classification: "AUTOMATIC" | "APPROVAL_REQUIRED" | "MANUAL";
+  lifecycle?: "PERMANENT" | "TEMPORARY"; completion_condition?: string; resources?: OperationResources;
+  progress?: OperationUniversalProgress; scheduling?: OperationScheduling; stall_assessment?: OperationStallAssessment;
   purpose: string; environment: string; database: string; source_pr: number; merge_sha: string;
   verification_requirement?: string; recovery_instructions?: string; superseded_by?: string;
   verified_decisions?: number; depends_on: string[]; status: keyof typeof OPERATION_LABELS;
@@ -103,19 +129,38 @@ export function operationProgress(operation: ReleaseOperation, date: (value: str
     parts.push(`Paused ${date(operation.paused_at)}; resumes as ${statusText(operation.paused_status).toLowerCase()}`);
     if (operation.job_stopping) parts.push("the stopped job is still exiting");
   }
-  const stages = Object.entries(operation.stages ?? {});
-  if (stages.length > 0) {
-    const done = stages.filter(([, stage]) => stage.status === "COMPLETED").length;
-    const current = stages.find(([, stage]) => stage.status === "FAILED") ?? stages.find(([, stage]) => stage.status === "RUNNING");
-    parts.push(`${done} of ${stages.length} stages done` + (current ? ` · ${stageName(current[0])} ${current[1].status === "FAILED" ? "failed" : "running"}` : ""));
-  }
-  const { processed, remaining } = operation;
-  if (processed !== undefined && remaining !== undefined && processed + remaining > 0) {
-    parts.push(`${count(processed)} processed · ${count(remaining)} remaining (${Math.floor(processed * 100 / (processed + remaining))}%)`);
-  } else if (processed !== undefined) {
-    parts.push(`${count(processed)} processed`);
-  } else if (remaining !== undefined) {
-    parts.push(`${count(remaining)} remaining`);
+  const univ = operation.progress;
+  if (univ) {
+    if (univ.cycle_number !== undefined) {
+      parts.push(`Cycle ${count(univ.cycle_number)}`);
+    }
+    if (univ.current_stage) {
+      parts.push(`Stage: ${stageName(univ.current_stage)}`);
+    }
+    const { completed_units: done, total_units: total, remaining_units: rem, progress_percent: pct } = univ;
+    if (total !== undefined && total !== null && total > 0) {
+      const pctText = pct !== undefined && pct !== null ? ` (${pct}%)` : "";
+      parts.push(`${count(done)} / ${count(total)} units${pctText}` + (rem !== undefined && rem !== null ? ` · ${count(rem)} remaining` : ""));
+    } else if (done > 0 || (rem !== undefined && rem !== null)) {
+      parts.push(`${count(done)} completed` + (rem !== undefined && rem !== null ? ` · ${count(rem)} remaining` : "") + " · indeterminate total");
+    }
+    if (univ.failed_units > 0) parts.push(`${count(univ.failed_units)} failed`);
+    if (univ.skipped_units > 0) parts.push(`${count(univ.skipped_units)} skipped`);
+  } else {
+    const stages = Object.entries(operation.stages ?? {});
+    if (stages.length > 0) {
+      const done = stages.filter(([, stage]) => stage.status === "COMPLETED").length;
+      const current = stages.find(([, stage]) => stage.status === "FAILED") ?? stages.find(([, stage]) => stage.status === "RUNNING");
+      parts.push(`${done} of ${stages.length} stages done` + (current ? ` · ${stageName(current[0])} ${current[1].status === "FAILED" ? "failed" : "running"}` : ""));
+    }
+    const { processed, remaining } = operation;
+    if (processed !== undefined && remaining !== undefined && processed + remaining > 0) {
+      parts.push(`${count(processed)} processed · ${count(remaining)} remaining (${Math.floor(processed * 100 / (processed + remaining))}%)`);
+    } else if (processed !== undefined) {
+      parts.push(`${count(processed)} processed`);
+    } else if (remaining !== undefined) {
+      parts.push(`${count(remaining)} remaining`);
+    }
   }
   if (operation.retry_attempts !== undefined && operation.retry_attempts > 0) {
     parts.push(`attempt ${operation.retry_attempts}${operation.max_attempts ? ` of ${operation.max_attempts}` : ""} failed`);
@@ -139,7 +184,14 @@ export function operationNextStep(operation: ReleaseOperation, date: (value: str
     case "BLOCKED": return operation.recovery_instructions ?? "Resolve the blocker; the worker checks again every cycle.";
     case "WAITING_FOR_APPROVAL": return "Record the exact owner approval to continue.";
     case "WAITING_FOR_EXECUTOR": return `Another executor holds the run ledger; checking again ${date(operation.next_attempt_at)}.`;
-    case "WAITING_FOR_RESOURCES": return `Waiting for an idle host; checking again ${date(operation.next_attempt_at)}.`;
+    case "WAITING_FOR_RESOURCES": {
+      const blockers = operation.scheduling?.blocking_operations;
+      const resources = operation.scheduling?.conflicting_resources;
+      if (blockers?.length) {
+        return `Waiting for ${blockers.join(", ")}${resources?.length ? ` (${resources.join(", ")})` : ""}; starts automatically when resources clear.`;
+      }
+      return `Waiting for conflicting resources; checking again ${date(operation.next_attempt_at)}.`;
+    }
     case "AWAITING_WORKER": return "Check that the operation worker service is running.";
     default: return null;
   }

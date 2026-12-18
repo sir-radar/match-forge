@@ -2,7 +2,8 @@ import Link from "next/link";
 import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { operationLabel, operationProgress, operationWorkerLabel, parseReleaseView } from "@/lib/releases";
+import { LifecycleBadge } from "@/components/release-admin";
+import { operationLabel, operationNextStep, operationProgress, operationWorkerLabel, parseReleaseView } from "@/lib/releases";
 
 const CLOSED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED", "COMPLETED", "NOT_REQUIRED"]);
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -39,16 +40,22 @@ export async function ReleaseOperationsPanel() {
       {outstanding.length ? <ul aria-label="Outstanding release operations" className="grid gap-px bg-mf-high">
         {outstanding.map((operation) => {
           const progress = operationProgress(operation, date);
+          const next = operationNextStep(operation, date);
           const needsResumeReview = operation.resume_review?.state === "REVIEW_REQUIRED" ||
             operation.resume_review?.state === "STALE_RESUME_RECORD";
           return <li key={operation.id} className="min-w-0 wrap-break-word bg-mf-container p-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="font-semibold">{operation.purpose}</p>
+              <p className="flex flex-wrap items-center gap-2 font-semibold">
+                <LifecycleBadge lifecycle={operation.lifecycle} />
+                <span>{operation.purpose}</span>
+              </p>
               <p className="text-sm">{operationLabel(operation.status)}</p>
             </div>
+            {operation.progress?.current_activity && <p className="text-sm">{operation.progress.current_activity}</p>}
             {operation.reason && <p className="mf-muted text-sm">{operation.reason}</p>}
             {operation.failure && operation.failure.summary !== operation.reason && <p className="mf-muted text-sm">Last reported problem: {operation.failure.summary}</p>}
             {progress && <p className="mf-muted text-sm">{progress}</p>}
+            {next && <p className="mf-muted text-sm">{next}</p>}
             {needsResumeReview && <p className="text-sm">Resume checkpoint review required in Releases.</p>}
           </li>;
         })}
