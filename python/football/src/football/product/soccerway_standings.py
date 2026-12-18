@@ -1536,11 +1536,56 @@ def _compute_provider_routing(
     return recommended, rejected
 
 
+def _due_providers_for_item(
+    available_providers: Sequence[str],
+    rejected_providers: Mapping[str, str],
+    raw_next_attempts: Mapping[str, Any],
+    now: datetime,
+) -> list[str]:
+    """Return eligible providers whose backoff window has elapsed."""
+    due: list[str] = []
+    for code in _STANDINGS_PROVIDER_PRIORITY:
+        if code not in available_providers or code in rejected_providers:
+            continue
+        raw_next = raw_next_attempts.get(code)
+        if raw_next is not None:
+            try:
+                next_dt = (
+                    raw_next
+                    if isinstance(raw_next, datetime)
+                    else datetime.fromisoformat(str(raw_next).replace("Z", "+00:00"))
+                )
+                if next_dt > now:
+                    continue
+            except ValueError:
+                pass
+        due.append(code)
+    return due
+
+
+def _resolve_plan_action(
+    available_providers: Sequence[str],
+    recommended_provider: str | None,
+    provider_errors: Mapping[str, str],
+    last_error: str,
+    raw_action: str,
+) -> str:
+    if available_providers and recommended_provider is None:
+        if any(
+            err.startswith(_AMBIGUOUS_IDENTITY_ERROR)
+            for err in (*provider_errors.values(), last_error)
+        ):
+            return "WITHHELD_AMBIGUOUS"
+        return "NO_PROVIDER_ROUTE"
+    return raw_action
+
+
 def plan_standings_recovery(
     connection: Connection[Any],
     *,
     limit: int | None = None,
     competition: str | None = None,
+    due_only: bool = False,
 ) -> dict[str, Any]:
     """Build a read-only, cross-provider dry-run recovery inventory."""
     knockout_re = _KNOCKOUT_ROUND_RE
@@ -1554,17 +1599,18 @@ def plan_standings_recovery(
         knockout_re,
         _STANDINGS_SYNC_PREFIX,
         _STANDINGS_SYNC_PREFIX,
+        _STANDINGS_SYNC_PREFIX,
         SOCCERWAY_PROVIDER,
         _STANDINGS_SYNC_PREFIX,
         *filter_params,
         _NO_STANDINGS_EXPECTED_STATUS,
         _NO_FEED_ERROR,
-        _NO_FEED_ERROR,
         _AMBIGUOUS_IDENTITY_ERROR,
+        _NO_FEED_ERROR,
         _NO_FEED_ERROR,
     ]
     limit_sql = ""
-    if limit is not None:
+    if limit is not None and not due_only:
         limit_sql = "LIMIT %s"
         params.append(limit)
 
@@ -1584,8 +1630,7 @@ def plan_standings_recovery(
             SELECT DISTINCT ON (s.competition_id, s.stage, s.group_name)
                    s.competition_id, s.snapshot_id, s.captured_at
             FROM football.product_standings_snapshots s
-            WHERE s.competition_id IN (SELECT competition_id FROM active_comps)
-              AND s.source_kind = 'PROVIDER_OBSERVED'
+            WHERE s.source_kind = 'PROVIDER_OBSERVED'
               AND s.validation_status = 'COMPLETE'
               AND s.source_provider_code <> 'matchforge_results'
               AND s.captured_at >= clock_timestamp() - interval '14 days'
@@ -1620,12 +1665,15 @@ def plan_standings_recovery(
         provider_refresh_states AS (
             SELECT
                 substring(rs.resource_name from length(%s) + 1)::uuid AS competition_id,
-                jsonb_object_agg(rs.provider_code, rs.last_error) AS provider_errors
+                jsonb_object_agg(rs.provider_code, rs.last_error)
+                    FILTER (WHERE rs.last_error IS NOT NULL AND rs.last_error <> '')
+                    AS provider_errors,
+                jsonb_object_agg(rs.provider_code, rs.next_attempt_at)
+                    FILTER (WHERE rs.next_attempt_at IS NOT NULL)
+                    AS provider_next_attempts
             FROM football.product_provider_refresh_state rs
             WHERE rs.provider_code IN ('soccerway', 'api_football', 'football_data_org')
               AND rs.resource_name LIKE %s || '%%'
-              AND rs.last_error IS NOT NULL
-              AND rs.last_error <> ''
               AND substring(rs.resource_name from length(%s) + 1) ~
                   '^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}$'
             GROUP BY 1
@@ -1663,7 +1711,8 @@ def plan_standings_recovery(
                     ARRAY[]::text[]
                 ) AS available_providers,
                 COALESCE(r14.rejected_count, 0) AS rejected_snapshots_14d,
-                COALESCE(prs.provider_errors, '{{}}'::jsonb) AS provider_errors
+                COALESCE(prs.provider_errors, '{{}}'::jsonb) AS provider_errors,
+                COALESCE(prs.provider_next_attempts, '{{}}'::jsonb) AS provider_next_attempts
             FROM football.product_competitions c
             LEFT JOIN active_comps ac ON ac.competition_id = c.competition_id
             LEFT JOIN football.product_provider_refresh_state ss
@@ -1703,9 +1752,16 @@ def plan_standings_recovery(
                    WHEN cardinality(available_providers) = 0 THEN 'NO_PROVIDER_ROUTE'
                    ELSE 'RECOVER'
                END AS action,
-               provider_errors
+               provider_errors,
+               provider_next_attempts,
+               latest_snap_at
         FROM candidates
         WHERE (last_error IS NOT NULL AND last_error <> '' AND last_error <> %s)
+           OR (
+               last_error = %s
+               AND latest_snap_at IS NULL
+               AND available_providers && ARRAY['api_football', 'football_data_org']::text[]
+           )
            OR missing_teams > 0
            OR (
                is_active
@@ -1720,6 +1776,7 @@ def plan_standings_recovery(
         params,
     ).fetchall()
 
+    now = datetime.now(UTC)
     items = []
     for row in rows:
         (
@@ -1739,19 +1796,35 @@ def plan_standings_recovery(
         raw_action = str(row[12]) if len(row) > 12 and row[12] is not None else str(reason)
         raw_provider_errors = row[13] if len(row) > 13 and isinstance(row[13], Mapping) else {}
         provider_errors = {str(k): str(v) for k, v in raw_provider_errors.items()}
+        raw_next_attempts = row[14] if len(row) > 14 and isinstance(row[14], Mapping) else {}
+        latest_snap_at = row[15] if len(row) > 15 else None
         recommended_provider, rejected_providers = _compute_provider_routing(
             available_providers, provider_errors, str(last_error)
         )
-        if available_providers and recommended_provider is None:
-            if any(
-                err.startswith(_AMBIGUOUS_IDENTITY_ERROR)
-                for err in (*provider_errors.values(), str(last_error))
+        action = _resolve_plan_action(
+            available_providers,
+            recommended_provider,
+            provider_errors,
+            str(last_error),
+            raw_action,
+        )
+
+        if due_only:
+            if (
+                latest_snap_at is not None
+                and int(missing_teams) == 0
+                and latest_snap_at >= now - timedelta(hours=24)
             ):
-                action = "WITHHELD_AMBIGUOUS"
-            else:
-                action = "NO_PROVIDER_ROUTE"
-        else:
-            action = raw_action
+                continue
+            if action != "RECOVER":
+                continue
+            due_providers = _due_providers_for_item(
+                available_providers, rejected_providers, raw_next_attempts, now
+            )
+            if not due_providers:
+                continue
+            recommended_provider = due_providers[0]
+
         items.append(
             {
                 "competition_id": str(cid),
@@ -1775,6 +1848,8 @@ def plan_standings_recovery(
                 "rejected_providers": rejected_providers,
             }
         )
+        if due_only and limit is not None and len(items) >= limit:
+            break
     return {"dry_run": True, "total_candidates": len(items), "items": items}
 
 
@@ -2149,7 +2224,7 @@ def recover_standings(
     delay_seconds: float = 0.0,
 ) -> dict[str, Any]:
     """Execute bounded cross-provider standings recovery using plan_standings_recovery."""
-    plan = plan_standings_recovery(connection, limit=limit, competition=competition)
+    plan = plan_standings_recovery(connection, limit=limit, competition=competition, due_only=True)
     items = cast(list[dict[str, Any]], plan.get("items", []))
     summary: dict[str, Any] = {
         "planned": len(items),

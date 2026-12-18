@@ -72,6 +72,7 @@ class ConsolidationSummary:
     failed: int
     total_references_transferred: int
     failures: tuple[dict[str, str], ...]
+    pending_remaining: int = 0
 
 
 def _fold_name(name: str) -> str:
@@ -1304,6 +1305,7 @@ def consolidate_candidates(
     *,
     entity_type: str,
     batch_size: int = 100,
+    max_entities: int | None = None,
     dry_run: bool = False,
 ) -> ConsolidationSummary:
     """Execute resumable, idempotent consolidation and physical deletion."""
@@ -1322,8 +1324,10 @@ def consolidate_candidates(
     total_refs = 0
     failures: list[dict[str, str]] = []
 
-    pending = [c for c in candidates if c.deleted_canonical_id not in already_done]
-    skipped_done = len(candidates) - len(pending)
+    pending_all = [c for c in candidates if c.deleted_canonical_id not in already_done]
+    skipped_done = len(candidates) - len(pending_all)
+    pending = pending_all[: max(0, max_entities)] if max_entities is not None else pending_all
+    pending_remaining = max(0, len(pending_all) - len(pending))
 
     if dry_run:
         return ConsolidationSummary(
@@ -1336,6 +1340,7 @@ def consolidate_candidates(
             failed=0,
             total_references_transferred=0,
             failures=(),
+            pending_remaining=len(pending_all),
         )
 
     non_empty = _non_empty_team_tables(conn) if entity_type == "TEAM" else None
@@ -1444,6 +1449,7 @@ def consolidate_candidates(
         failed=failed,
         total_references_transferred=total_refs,
         failures=tuple(failures),
+        pending_remaining=pending_remaining,
     )
 
 
@@ -1451,15 +1457,26 @@ def run_canonical_consolidation(
     conn: psycopg.Connection,
     *,
     batch_size: int = 100,
+    max_entities: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, ConsolidationSummary]:
     """Run full team and competition canonical consolidation."""
     team_cands = discover_duplicate_teams(conn)
     team_summary = consolidate_candidates(
-        conn, team_cands, entity_type="TEAM", batch_size=batch_size, dry_run=dry_run
+        conn,
+        team_cands,
+        entity_type="TEAM",
+        batch_size=batch_size,
+        max_entities=max_entities,
+        dry_run=dry_run,
     )
     comp_cands = discover_duplicate_competitions(conn)
     comp_summary = consolidate_candidates(
-        conn, comp_cands, entity_type="COMPETITION", batch_size=batch_size, dry_run=dry_run
+        conn,
+        comp_cands,
+        entity_type="COMPETITION",
+        batch_size=batch_size,
+        max_entities=max_entities,
+        dry_run=dry_run,
     )
     return {"teams": team_summary, "competitions": comp_summary}

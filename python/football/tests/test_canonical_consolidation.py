@@ -170,3 +170,27 @@ def test_consolidation_idempotent_on_already_consolidated_ids() -> None:
         assert summary.consolidated == 0
         assert summary.skipped_already_done == 1
         assert summary.failed == 0
+
+
+def test_consolidate_candidates_max_entities_bounds_dry_run_and_pending_remaining() -> None:
+    cands = [
+        ConsolidationCandidate(
+            entity_type="TEAM",
+            deleted_canonical_id=uuid4(),
+            surviving_canonical_id=uuid4(),
+            reason="BOUND_TEST",
+            evidence={},
+        )
+        for _ in range(3)
+    ]
+    with _connect() as conn:
+        has_table = conn.execute(
+            "SELECT to_regclass('football.canonical_identity_consolidations') IS NOT NULL"
+        ).fetchone()
+        if not has_table or not has_table[0]:
+            pytest.skip("canonical_identity_consolidations not present in target DB")
+        summary = consolidate_candidates(
+            conn, cands, entity_type="TEAM", max_entities=1, dry_run=True
+        )
+        assert summary.candidates_total == 3
+        assert summary.pending_remaining == 3

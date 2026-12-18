@@ -1948,8 +1948,14 @@ class Worker:
         key = operation["id"]
         try:
             with self.connect(read_only=False, statement_timeout="300s", lock_timeout="10s") as db:
-                summaries = run_canonical_consolidation(db, batch_size=100, dry_run=False)
-                opta_recon = reconcile_opta_identities(db)
+                summaries = run_canonical_consolidation(
+                    db, batch_size=10, max_entities=2, dry_run=False
+                )
+                remaining = (
+                    summaries["teams"].pending_remaining
+                    + summaries["competitions"].pending_remaining
+                )
+                opta_recon = reconcile_opta_identities(db) if remaining == 0 else None
                 db.commit()
         except Exception as error:
             progress["error"] = f"{type(error).__name__}: {error}"[:500]
@@ -1977,11 +1983,15 @@ class Worker:
         if summaries["teams"].failed > 0 or summaries["competitions"].failed > 0:
             self.save(key, progress)
             raise Block("Canonical identity consolidation encountered failures; inspect report.")
+        if remaining > 0:
+            self.save(key, progress)
+            return False
         return self.complete(
             key,
             progress,
             running,
-            f"Canonical identity consolidation completed: {teams_done} teams, {comps_done} competitions deleted.",
+            f"Canonical identity consolidation completed: {teams_done} teams, "
+            f"{comps_done} competitions deleted.",
         )
 
     def remediate_identity_standings(
@@ -2111,7 +2121,7 @@ class Worker:
         totals["failed"] = int(totals.get("failed", 0)) + int(summary.get("failed", 0))
         progress["last_batch"] = summary
         progress["serving_sha"] = running.get("sha")
-        if int(summary.get("attempted", 0)) == 0 or int(summary.get("recovered", 0)) == 0:
+        if int(summary.get("attempted", 0)) == 0:
             return bool(
                 self.complete(
                     key,
