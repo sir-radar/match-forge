@@ -31,43 +31,62 @@ func normalizeStandingLabel(value string) string {
 	return strings.TrimSpace(standingSeparatorRe.ReplaceAllString(strings.ToLower(value), " "))
 }
 
+func extractStandingGroup(norm string) (groupKey, groupDisplay string) {
+	if norm == "" {
+		return "", ""
+	}
+	if matches := standingGroupRe.FindStringSubmatch(norm); len(matches) == 2 {
+		id := matches[1]
+		if id != "stage" && id != "phase" {
+			return "group " + id, "Group " + strings.ToUpper(id)
+		}
+	}
+	return "", ""
+}
+
 // classifyFixtureStandingScope determines whether a fixture's competition and
 // stage/round support a standings table, and which scope/group applies.
 func classifyFixtureStandingScope(
 	comp Competition,
 	round *string,
 ) (eligible bool, scope string, groupKey string, groupDisplay string) {
+	eligible, scope, groupKey, groupDisplay, _ = classifyFixtureStandingScopeWithFallback(comp, round)
+	return eligible, scope, groupKey, groupDisplay
+}
+
+func classifyFixtureStandingScopeWithFallback(
+	comp Competition,
+	round *string,
+) (eligible bool, scope string, groupKey string, groupDisplay string, allowUngroupedFallback bool) {
 	roundNorm := ""
 	if round != nil {
 		roundNorm = normalizeStandingLabel(*round)
 	}
 	if roundNorm != "" && standingKnockoutRe.MatchString(roundNorm) {
-		return false, "", "", ""
+		return false, "", "", "", false
 	}
 
 	compNorm := normalizeStandingLabel(comp.Name)
 	if (roundNorm != "" && standingLeaguePhaseRe.MatchString(roundNorm)) ||
 		standingLeaguePhaseRe.MatchString(compNorm) {
-		return true, standingScopeLeaguePhase, "", ""
+		return true, standingScopeLeaguePhase, "", "", false
 	}
 
 	if roundNorm != "" {
 		if standingGroupStageRe.MatchString(roundNorm) {
-			return true, standingScopeGroup, "", ""
+			return true, standingScopeGroup, "", "", false
 		}
-		if matches := standingGroupRe.FindStringSubmatch(roundNorm); len(matches) == 2 {
-			id := matches[1]
-			if id != "stage" && id != "phase" {
-				return true, standingScopeGroup, "group " + id, "Group " + strings.ToUpper(id)
-			}
+		if rKey, rDisplay := extractStandingGroup(roundNorm); rKey != "" {
+			cKey, _ := extractStandingGroup(compNorm)
+			return true, standingScopeGroup, rKey, rDisplay, cKey != "" && cKey == rKey
 		}
 	}
 
 	if strings.EqualFold(comp.Type, "LEAGUE") || strings.EqualFold(comp.Type, "UNKNOWN") {
-		return true, standingScopeLeague, "", ""
+		return true, standingScopeLeague, "", "", false
 	}
 
-	return false, "", "", ""
+	return false, "", "", "", false
 }
 
 func seasonMatchesStrict(competitionSeason, standingSeason string) bool {
@@ -534,26 +553,37 @@ func (store *PostgresProductStore) attachFixtureStandings(
 		compSnapshots := snapshotsByComp[comp.ID]
 		for fi := range groups[gi].Fixtures {
 			fix := &groups[gi].Fixtures[fi]
-			eligible, scope, groupKey, groupDisplay := classifyFixtureStandingScope(comp, fix.Round)
+			eligible, scope, groupKey, groupDisplay, allowUngroupedFallback := classifyFixtureStandingScopeWithFallback(comp, fix.Round)
 			if !eligible {
 				continue
 			}
 
 			var homePos, awayPos int
 			usedSnapshots := false
-			if len(compSnapshots) > 0 && hasEligibleSnapshot(compSnapshots, scope, groupKey, comp.Season, *fix, now) {
-				usedSnapshots = true
-				var resolvedKey string
-				resolvedKey, homePos, awayPos = resolveFromSnapshots(
-					compSnapshots, scope, groupKey, comp.Season, *fix, now,
-				)
-				if scope == standingScopeGroup && groupKey == "" && resolvedKey != "" {
-					groupDisplay = formatGroupDisplay(resolvedKey)
+			if len(compSnapshots) > 0 {
+				if hasEligibleSnapshot(compSnapshots, scope, groupKey, comp.Season, *fix, now) {
+					usedSnapshots = true
+					var resolvedKey string
+					resolvedKey, homePos, awayPos = resolveFromSnapshots(
+						compSnapshots, scope, groupKey, comp.Season, *fix, now,
+					)
+					if scope == standingScopeGroup && groupKey == "" && resolvedKey != "" {
+						groupDisplay = formatGroupDisplay(resolvedKey)
+					}
+				} else if allowUngroupedFallback && hasEligibleSnapshot(compSnapshots, standingScopeLeague, "", comp.Season, *fix, now) {
+					usedSnapshots = true
+					_, homePos, awayPos = resolveFromSnapshots(
+						compSnapshots, standingScopeLeague, "", comp.Season, *fix, now,
+					)
 				}
 			}
 			if !usedSnapshots {
 				homeEntry := legacyIndex.lookup(comp.ID, scope, groupKey, fix.Home.ID, comp.Season, *fix, now)
 				awayEntry := legacyIndex.lookup(comp.ID, scope, groupKey, fix.Away.ID, comp.Season, *fix, now)
+				if homeEntry == nil && awayEntry == nil && allowUngroupedFallback {
+					homeEntry = legacyIndex.lookup(comp.ID, standingScopeLeague, "", fix.Home.ID, comp.Season, *fix, now)
+					awayEntry = legacyIndex.lookup(comp.ID, standingScopeLeague, "", fix.Away.ID, comp.Season, *fix, now)
+				}
 				if (homeEntry == nil || awayEntry == nil) && groupKey == "" {
 					var sharedKey string
 					var sharedHome, sharedAway *standingEntry

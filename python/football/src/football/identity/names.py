@@ -68,10 +68,15 @@ _GENERIC_SHORT_TOKENS = frozenset(
 
 
 def fold(text: str) -> str:
-    """Casefolded text with accents removed and Latin letters transliterated; letters
-    of other scripts are kept. The one name fold every name comparison shares."""
+    """Casefolded text with accents removed, format characters stripped, and Latin
+    letters transliterated; letters of other scripts are kept. The one name fold
+    every name comparison shares."""
     decomposed = unicodedata.normalize("NFKD", text.casefold().translate(TRANSLITERATION))
-    return "".join(character for character in decomposed if not unicodedata.combining(character))
+    return "".join(
+        character
+        for character in decomposed
+        if not unicodedata.combining(character) and unicodedata.category(character) != "Cf"
+    )
 
 
 def _normalize_transliteration_token(token: str) -> str:

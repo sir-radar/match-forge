@@ -20,6 +20,7 @@ from football.product.standings_snapshots import (
     CompetitionTeamIndex,
     StandingRowInput,
     ValidatedStandingTable,
+    check_partial_table_regression,
     load_competition_team_index,
     persist_standings_snapshot,
     validate_standing_table,
@@ -157,7 +158,12 @@ def _resolve_table_team_ids(
             connection, SOCCERWAY_PROVIDER, row.provider_team_id, observed_at
         )
         mapped_ids.append(mapped_id)
-        if mapped_id is not None and mapped_id in team_index.verified_ids:
+        mapped_recent = (
+            team_index.verified_fixture_counts.get(mapped_id, 0)
+            if mapped_id is not None and team_index.verified_fixture_counts is not None
+            else 1
+        )
+        if mapped_id is not None and mapped_id in team_index.verified_ids and mapped_recent > 0:
             resolved_ids[idx] = mapped_id
             claimed_ids.add(mapped_id)
 
@@ -267,6 +273,44 @@ def _is_rate_limited_error(exc: Exception) -> bool:
     return "http_status=429" in text or "HTTP Error 429" in text
 
 
+def _validate_and_check_partial_table(
+    connection: Connection[Any],
+    team_index: CompetitionTeamIndex,
+    table: SoccerwayStandingTable,
+    *,
+    comp_id: UUID,
+    multi_group: bool,
+    multi_stage: bool,
+    season_label: str,
+    observed_at: datetime,
+) -> tuple[ValidatedStandingTable | None, str | None]:
+    validated, err = _resolve_soccerway_table(
+        connection,
+        team_index,
+        table,
+        multi_group=multi_group,
+        multi_stage=multi_stage,
+        season_label=season_label,
+        observed_at=observed_at,
+    )
+    if validated is None:
+        return None, err
+    is_partial, prev_count = check_partial_table_regression(
+        connection,
+        comp_id,
+        season_label,
+        validated.stage,
+        validated.group_name,
+        len(validated.rows),
+    )
+    if is_partial:
+        return (
+            None,
+            f"{_INCOMPLETE_TABLE_ERROR}: partial table ({len(validated.rows)} < {prev_count})",
+        )
+    return validated, None
+
+
 def _persist_competition_tables(
     connection: Connection[Any],
     comp_id: UUID,
@@ -305,10 +349,11 @@ def _persist_competition_tables(
         stage_multi_group = (
             len(groups_by_stage.get(stage_key, ())) > 1 or tables_by_stage.get(stage_key, 0) > 1
         )
-        validated, err = _resolve_soccerway_table(
+        validated, err = _validate_and_check_partial_table(
             connection,
             team_index,
             table,
+            comp_id=comp_id,
             multi_group=stage_multi_group,
             multi_stage=multi_stage,
             season_label=season_label,
@@ -1013,6 +1058,112 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         (_STANDINGS_SYNC_PREFIX, SOCCERWAY_PROVIDER, _NO_FEED_ERROR),
     ).fetchall()
 
+    incomplete_cov_rows = connection.execute(
+        """
+        WITH active_comps AS (
+            SELECT DISTINCT c.competition_id, c.name, c.country, c.season_label
+            FROM football.product_fixtures f
+            JOIN football.product_competitions c ON c.competition_id = f.competition_id
+            WHERE f.kickoff_at >= clock_timestamp() - interval '1 day'
+              AND f.kickoff_at <= clock_timestamp() + interval '14 days'
+              AND f.identity_status = 'VERIFIED'
+              AND c.competition_type IN ('LEAGUE', 'UNKNOWN')
+              AND lower(COALESCE(f.round_name, '')) !~ %s
+        ),
+        latest_snaps AS (
+            SELECT DISTINCT ON (s.competition_id, s.stage, s.group_name)
+                   s.competition_id, s.snapshot_id, s.source_provider_code,
+                   s.captured_at, s.team_count
+            FROM football.product_standings_snapshots s
+            WHERE s.competition_id IN (SELECT competition_id FROM active_comps)
+              AND s.source_kind = 'PROVIDER_OBSERVED'
+              AND s.validation_status = 'COMPLETE'
+              AND s.source_provider_code <> 'matchforge_results'
+              AND s.captured_at >= clock_timestamp() - interval '14 days'
+            ORDER BY s.competition_id, s.stage, s.group_name, s.captured_at DESC, s.snapshot_id DESC
+        ),
+        snap_teams AS (
+            SELECT DISTINCT ls.competition_id,
+                   football.product_team_merge_at(e.team_id, statement_timestamp()) AS team_id
+            FROM latest_snaps ls
+            JOIN football.product_standings_snapshot_entries e ON e.snapshot_id = ls.snapshot_id
+        ),
+        fixture_teams AS (
+            SELECT DISTINCT f.competition_id,
+                   football.product_team_merge_at(sides.team_id, statement_timestamp()) AS team_id
+            FROM football.product_fixtures f
+            CROSS JOIN LATERAL (VALUES (f.home_team_id), (f.away_team_id)) AS sides(team_id)
+            WHERE f.competition_id IN (SELECT competition_id FROM active_comps)
+              AND f.kickoff_at >= clock_timestamp() - interval '1 day'
+              AND f.kickoff_at <= clock_timestamp() + interval '14 days'
+              AND f.identity_status = 'VERIFIED'
+              AND lower(COALESCE(f.round_name, '')) !~ %s
+        ),
+        comp_stats AS (
+            SELECT ac.competition_id, ac.name, ac.country, ac.season_label,
+                   (SELECT MAX(ls.captured_at) FROM latest_snaps ls
+                    WHERE ls.competition_id = ac.competition_id) AS latest_snapshot_at,
+                   (SELECT MIN(ls.source_provider_code) FROM latest_snaps ls
+                    WHERE ls.competition_id = ac.competition_id) AS provider,
+                   (SELECT COALESCE(SUM(ls.team_count), 0) FROM latest_snaps ls
+                    WHERE ls.competition_id = ac.competition_id) AS snapshot_teams,
+                   (SELECT COUNT(*) FROM fixture_teams ft
+                    WHERE ft.competition_id = ac.competition_id) AS expected_teams,
+                   (SELECT COUNT(*) FROM fixture_teams ft
+                    WHERE ft.competition_id = ac.competition_id
+                      AND NOT EXISTS (
+                          SELECT 1 FROM snap_teams st
+                          WHERE st.competition_id = ft.competition_id AND st.team_id = ft.team_id
+                      )) AS missing_teams,
+                   (SELECT ARRAY_AGG(pt.name ORDER BY pt.name)
+                    FROM fixture_teams ft
+                    JOIN football.product_teams pt ON pt.team_id = ft.team_id
+                    WHERE ft.competition_id = ac.competition_id
+                      AND NOT EXISTS (
+                          SELECT 1 FROM snap_teams st
+                          WHERE st.competition_id = ft.competition_id AND st.team_id = ft.team_id
+                      )) AS missing_names
+            FROM active_comps ac
+            WHERE EXISTS (
+                SELECT 1 FROM latest_snaps ls WHERE ls.competition_id = ac.competition_id
+            )
+        )
+        SELECT competition_id::text, name, country, season_label,
+               expected_teams, snapshot_teams, missing_teams,
+               COALESCE(missing_names[1:10], ARRAY[]::text[]),
+               latest_snapshot_at, COALESCE(provider, '')
+        FROM comp_stats
+        WHERE missing_teams > 0
+        ORDER BY missing_teams DESC, country ASC, name ASC
+        """,
+        (knockout_re, knockout_re),
+    ).fetchall()
+
+    round_mismatch_row = connection.execute(
+        """
+        SELECT COUNT(DISTINCT f.competition_id)
+        FROM football.product_fixtures f
+        WHERE f.kickoff_at >= clock_timestamp() - interval '1 day'
+          AND f.kickoff_at <= clock_timestamp() + interval '14 days'
+          AND f.identity_status = 'VERIFIED'
+          AND f.round_name ~* '\\m(group|grupo|groupe|gruppe|girone|grp)\\s+[a-z0-9]+\\M'
+          AND EXISTS (
+              SELECT 1 FROM football.product_standings_snapshots s
+              WHERE s.competition_id = f.competition_id
+                AND s.source_kind = 'PROVIDER_OBSERVED'
+                AND s.validation_status = 'COMPLETE'
+                AND s.group_name = ''
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM football.product_standings_snapshots s
+              WHERE s.competition_id = f.competition_id
+                AND s.source_kind = 'PROVIDER_OBSERVED'
+                AND s.validation_status = 'COMPLETE'
+                AND s.group_name <> ''
+          )
+        """
+    ).fetchone()
+
     by_continent: dict[str, dict[str, int]] = {}
     aggregate: dict[str, int] = {
         "total_mapped_competitions": 0,
@@ -1142,6 +1293,35 @@ def standings_coverage_report(connection: Connection[Any]) -> dict[str, Any]:
         },
         "fixture_coverage": fixture_coverage,
         "team_coverage": team_coverage,
+        "round_group_mismatch_count": int(round_mismatch_row[0]) if round_mismatch_row else 0,
+        "incomplete_coverage_competitions": [
+            {
+                "competition_id": str(cid),
+                "name": str(name),
+                "country": str(country),
+                "season_label": str(season_label),
+                "expected_teams": int(expected_teams),
+                "snapshot_teams": int(snapshot_teams),
+                "missing_teams": int(missing_teams),
+                "missing_team_sample": list(missing_sample or []),
+                "latest_snapshot_at": (
+                    latest_at.isoformat() if hasattr(latest_at, "isoformat") else str(latest_at)
+                ),
+                "provider": str(provider),
+            }
+            for (
+                cid,
+                name,
+                country,
+                season_label,
+                expected_teams,
+                snapshot_teams,
+                missing_teams,
+                missing_sample,
+                latest_at,
+                provider,
+            ) in incomplete_cov_rows
+        ],
         "failing_competitions": [
             {
                 "competition_id": str(cid),

@@ -348,7 +348,7 @@ def sync_latest_product_standings_from_snapshots(
         newest_captured = max(row[5] for row in tables)
         existing_real = connection.execute(
             """
-            SELECT MAX(updated_at)
+            SELECT MAX(updated_at), COUNT(*)
             FROM football.product_standings
             WHERE competition_id = %s
               AND source_provider_code <> %s
@@ -363,6 +363,19 @@ def sync_latest_product_standings_from_snapshots(
             continue
 
         snap_ids = [row[0] for row in tables]
+        existing_count = int(existing_real[1]) if existing_real and existing_real[1] else 0
+        if existing_count >= 6:
+            new_count_row = connection.execute(
+                """
+                SELECT COUNT(DISTINCT e.team_id)
+                FROM football.product_standings_snapshot_entries e
+                WHERE e.snapshot_id = ANY(%s::uuid[])
+                """,
+                (snap_ids,),
+            ).fetchone()
+            new_count = int(new_count_row[0]) if new_count_row and new_count_row[0] else 0
+            if new_count < min(existing_count - 1, max(2, int(existing_count * 0.75))):
+                continue
         with connection.transaction(), connection.cursor() as cursor:
             cursor.execute(
                 "DELETE FROM football.product_standings WHERE competition_id = %s",

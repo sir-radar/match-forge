@@ -1885,4 +1885,175 @@ def test_strip_club_affixes_normalizes_reserve_suffix_without_senior_collision()
 
     assert _strip_club_affixes("velez sarsfield 2") == "velez sarsfield ii"
     assert _strip_club_affixes("velez sarsfield res") == "velez sarsfield ii"
+    assert _strip_club_affixes("anderlecht u23") == "anderlecht ii"
     assert _strip_club_affixes("velez sarsfield") == "velez sarsfield"
+
+
+def test_fold_strips_soft_hyphen_and_format_characters() -> None:
+    from football.identity.names import fold, normalize_team_name
+
+    assert fold("Ath\u00adlet\u00adic Club") == "athletic club"
+    assert normalize_team_name("Ath\u00adlet\u00adic Club") == "athletic"
+
+
+def test_competition_team_index_reserve_u23_equivalence_and_active_verified_preference() -> None:
+    from football.identity.names import normalize_team_name, team_category
+    from football.product.standings_snapshots import CompetitionTeamIndex, _strip_club_affixes
+
+    anderlecht_ii = uuid4()
+    gent_ii = uuid4()
+    atalanta_ii = uuid4()
+    atalanta_senior = uuid4()
+    frosinone_stale = uuid4()
+    frosinone_active = uuid4()
+    seraing_stale = uuid4()
+    seraing_active = uuid4()
+    xerez_active = uuid4()
+    standard_w = uuid4()
+
+    teams = {
+        anderlecht_ii: "RSC Anderlecht II",
+        gent_ii: "KAA Gent II",
+        atalanta_ii: "Atalanta II",
+        atalanta_senior: "Atalanta",
+        frosinone_stale: "Frosinone Calcio",
+        frosinone_active: "Frosinone",
+        seraing_stale: "Seraing",
+        seraing_active: "Seraing United",
+        xerez_active: "Xerez Deportivo",
+        standard_w: "Standard Liege W",
+    }
+    verified_by_name: dict[str, set[UUID]] = {}
+    verified_by_stripped: dict[str, set[UUID]] = {}
+    team_categories: dict[UUID, frozenset[str]] = {}
+    for tid, name in teams.items():
+        norm = normalize_team_name(name)
+        verified_by_name.setdefault(norm, set()).add(tid)
+        verified_by_stripped.setdefault(_strip_club_affixes(norm), set()).add(tid)
+        team_categories[tid] = team_category(name)
+
+    counts = {
+        anderlecht_ii: 5,
+        gent_ii: 5,
+        atalanta_ii: 5,
+        atalanta_senior: 5,
+        frosinone_stale: 0,
+        frosinone_active: 5,
+        seraing_stale: 0,
+        seraing_active: 5,
+        xerez_active: 5,
+        standard_w: 5,
+    }
+    all_ids = frozenset(teams.keys())
+    idx = CompetitionTeamIndex(
+        participant_ids=all_ids,
+        active_ids=all_ids,
+        active_by_name=verified_by_name,
+        all_by_name=verified_by_name,
+        active_by_stripped=verified_by_stripped,
+        all_by_stripped=verified_by_stripped,
+        verified_ids=all_ids,
+        verified_by_name=verified_by_name,
+        verified_by_stripped=verified_by_stripped,
+        verified_fixture_counts=counts,
+        team_categories=team_categories,
+        comp_is_youth=False,
+    )
+
+    assert idx.resolve(None, ("Anderlecht U23",)) == anderlecht_ii
+    assert idx.resolve(None, ("Gent U23",)) == gent_ii
+    # Reserve U23 matches Atalanta II, never Atalanta senior
+    assert idx.resolve(None, ("Atalanta U23",)) == atalanta_ii
+    assert idx.resolve(None, ("Atalanta",)) == atalanta_senior
+    # Active verified team preferred over stale 0-fixture mapped_id
+    assert idx.resolve(frosinone_stale, ("Frosinone Calcio",)) == frosinone_active
+    assert idx.resolve(seraing_stale, ("Seraing",)) == seraing_active
+    assert idx.resolve(None, ("Xerez Deportivo FC",)) == xerez_active
+    # Men's name must never match women's team
+    assert idx.resolve(None, ("Standard Liege",)) is None
+
+    # In a youth competition, U23 must NOT cross-match II
+    youth_idx = CompetitionTeamIndex(
+        participant_ids=all_ids,
+        active_ids=all_ids,
+        active_by_name=verified_by_name,
+        all_by_name=verified_by_name,
+        active_by_stripped=verified_by_stripped,
+        all_by_stripped=verified_by_stripped,
+        verified_ids=all_ids,
+        verified_by_name=verified_by_name,
+        verified_by_stripped=verified_by_stripped,
+        verified_fixture_counts=counts,
+        team_categories=team_categories,
+        comp_is_youth=True,
+    )
+    assert youth_idx.resolve(None, ("Anderlecht U23",)) is None
+
+
+def test_check_partial_table_regression_blocks_truncated_tables() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.standings_snapshots import check_partial_table_regression
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = (20,)
+    assert check_partial_table_regression(conn, uuid4(), "2026", "", "", 4) == (True, 20)
+    assert check_partial_table_regression(conn, uuid4(), "2026", "", "", 14) == (True, 20)
+    assert check_partial_table_regression(conn, uuid4(), "2026", "", "", 20) == (False, 20)
+
+    # Allow 1-team withdrawal (e.g. 16 -> 15)
+    conn.execute.return_value.fetchone.return_value = (16,)
+    assert check_partial_table_regression(conn, uuid4(), "2026", "", "", 15) == (False, 16)
+    assert check_partial_table_regression(conn, uuid4(), "2026", "", "", 5) == (True, 16)
+
+
+def test_standings_coverage_report_includes_incomplete_and_round_mismatch() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.soccerway_standings import standings_coverage_report
+
+    conn = MagicMock()
+    # 7 sequential execute() calls in standings_coverage_report:
+    # 1: totals.fetchall(), 2: provider_rows.fetchall(), 3: mapped_by_provider_rows.fetchall(),
+    # 4: fixture_row.fetchone(), 5: team_cov_row.fetchone(), 6: drilldown_rows.fetchall(),
+    # 7: incomplete_cov_rows.fetchall(), 8: round_mismatch_row.fetchone()
+    c1 = MagicMock()
+    c1.fetchall.return_value = []
+    c2 = MagicMock()
+    c2.fetchall.return_value = []
+    c3 = MagicMock()
+    c3.fetchall.return_value = []
+    c4 = MagicMock()
+    c4.fetchone.return_value = (10, 8, 1, 1, 0, 2, 0, 0, 0, 2, 0, 0, 0)
+    c5 = MagicMock()
+    c5.fetchone.return_value = (20, 18)
+    c6 = MagicMock()
+    c6.fetchall.return_value = []
+    c7 = MagicMock()
+    now = datetime.now(UTC)
+    c7.fetchall.return_value = [
+        (
+            "676e6788-daf3-5555-b1a0-ca35a2d06819",
+            "Challenger Pro League",
+            "Belgium",
+            "2026",
+            16,
+            15,
+            2,
+            ["RSC Anderlecht II", "Seraing United"],
+            now,
+            "soccerway",
+        )
+    ]
+    c8 = MagicMock()
+    c8.fetchone.return_value = (67,)
+    conn.execute.side_effect = [c1, c2, c3, c4, c5, c6, c7, c8]
+
+    report = standings_coverage_report(conn)
+    assert report["round_group_mismatch_count"] == 67
+    assert len(report["incomplete_coverage_competitions"]) == 1
+    assert report["incomplete_coverage_competitions"][0]["missing_teams"] == 2
+    assert report["incomplete_coverage_competitions"][0]["missing_team_sample"] == [
+        "RSC Anderlecht II",
+        "Seraing United",
+    ]
