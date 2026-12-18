@@ -46,6 +46,24 @@
    "Exact goals",
    "Total goals exact"
   ],
+  "EXCLUDED_AWAY_GOALS": [
+   "Excluded Number of Goals - Away",
+   "excluded_away_goals",
+   "Excluded Goals - Away",
+   "Excluded Away Goals"
+  ],
+  "EXCLUDED_HOME_GOALS": [
+   "Excluded Number of Goals - Home",
+   "excluded_home_goals",
+   "Excluded Goals - Home",
+   "Excluded Home Goals"
+  ],
+  "EXCLUDED_TOTAL_GOALS": [
+   "Excluded Number of Goals",
+   "excluded_total_goals",
+   "Excluded Goals",
+   "Excluded Total Goals"
+  ],
   "GOALS_BTTS": [
    "Over/Under & GG/NG"
   ],
@@ -3623,6 +3641,201 @@
      "key": "7_PLUS",
      "label": "7+ goals",
      "probability": null,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Excluded Number of Goals",
+   "market_id": "EXCLUDED_TOTAL_GOALS",
+   "meaning": "Betting against a specific regulation total-goals bucket.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.9530375019818803,
+      "upper": 0.9530375019818803
+     },
+     "exact": true,
+     "key": "NOT_0",
+     "label": "Not 0",
+     "probability": 0.9530375019818803,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8563696184997108,
+      "upper": 0.8563696184997108
+     },
+     "exact": true,
+     "key": "NOT_1",
+     "label": "Not 1",
+     "probability": 0.8563696184997108,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7803599961616289,
+      "upper": 0.7803599961616289
+     },
+     "exact": true,
+     "key": "NOT_2",
+     "label": "Not 2",
+     "probability": 0.7803599961616289,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7760839047086867,
+      "upper": 0.7760839047086867
+     },
+     "exact": true,
+     "key": "NOT_3",
+     "label": "Not 3",
+     "probability": 0.7760839047086867,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8287934226883673,
+      "upper": 0.8287934226883673
+     },
+     "exact": true,
+     "key": "NOT_4",
+     "label": "Not 4",
+     "probability": 0.8287934226883673,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.8053555559597262,
+      "upper": 0.8053555559597262
+     },
+     "exact": true,
+     "key": "NOT_5_PLUS",
+     "label": "Not 5+",
+     "probability": 0.8053555559597262,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Excluded Number of Goals - Home",
+   "market_id": "EXCLUDED_HOME_GOALS",
+   "meaning": "Betting against a specific regulation home team goal bucket.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.8730757465249775,
+      "upper": 0.8730757465249775
+     },
+     "exact": true,
+     "key": "NOT_0",
+     "label": "Not 0",
+     "probability": 0.8730757465249775,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.7380074237373868,
+      "upper": 0.7380074237373868
+     },
+     "exact": true,
+     "key": "NOT_1",
+     "label": "Not 1",
+     "probability": 0.7380074237373868,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.729602073136365,
+      "upper": 0.729602073136365
+     },
+     "exact": true,
+     "key": "NOT_2",
+     "label": "Not 2",
+     "probability": 0.729602073136365,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6593147566012707,
+      "upper": 0.6593147566012707
+     },
+     "exact": true,
+     "key": "NOT_3_PLUS",
+     "label": "Not 3+",
+     "probability": 0.6593147566012707,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    }
+   ]
+  },
+  {
+   "group": "GOALS",
+   "label": "Excluded Number of Goals - Away",
+   "market_id": "EXCLUDED_AWAY_GOALS",
+   "meaning": "Betting against a specific regulation away team goal bucket.",
+   "parameters": {},
+   "selections": [
+    {
+     "bounds": {
+      "lower": 0.6299958697227119,
+      "upper": 0.6299958697227119
+     },
+     "exact": true,
+     "key": "NOT_0",
+     "label": "Not 0",
+     "probability": 0.6299958697227119,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.6321266826255271,
+      "upper": 0.6321266826255271
+     },
+     "exact": true,
+     "key": "NOT_1",
+     "label": "Not 1",
+     "probability": 0.6321266826255271,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.817122612206139,
+      "upper": 0.817122612206139
+     },
+     "exact": true,
+     "key": "NOT_2",
+     "label": "Not 2",
+     "probability": 0.817122612206139,
+     "settlement": "BINARY",
+     "source": "SCORE_DISTRIBUTION"
+    },
+    {
+     "bounds": {
+      "lower": 0.9207548354456221,
+      "upper": 0.9207548354456221
+     },
+     "exact": true,
+     "key": "NOT_3_PLUS",
+     "label": "Not 3+",
+     "probability": 0.9207548354456221,
      "settlement": "BINARY",
      "source": "SCORE_DISTRIBUTION"
     }

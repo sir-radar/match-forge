@@ -842,6 +842,12 @@ def test_adoption_of_an_exempted_declaration_is_one_operation() -> None:
     operation.pop("issues")
     adopted[0] = operation | {"issues": [812]}
     operations.check_pr(git, "base", "head")
+    contract = operations.effective_operation_contract(operation)
+    operation.update(
+        {key: contract[key] for key in ("lifecycle", "resources", "completion_condition")}
+    )
+    adopted[0] = {key: operation[key] for key in operations.V4_DECLARATION} | {"issues": [812]}
+    operations.check_pr(git, "base", "head")
     adopted[0] = operation | {"issues": [812], "purpose": "A different operation, same ID."}
     with pytest.raises(ValueError, match="Duplicate operation ID"):
         operations.check_pr(git, "base", "head")

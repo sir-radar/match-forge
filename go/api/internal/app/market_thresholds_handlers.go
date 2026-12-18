@@ -59,6 +59,19 @@ func (application *App) updateGlobalMarketThreshold(response http.ResponseWriter
 	application.respondThresholdResult(response, view, err)
 }
 
+func (application *App) updateRecommendedMinOdds(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+	if !application.requireThresholdOwner(response, request) {
+		return
+	}
+	var body UpdateRecommendedMinOddsRequest
+	if !application.decodeResolution(response, request, &body) {
+		return
+	}
+	view, err := application.product.UpdateRecommendedMinOdds(request.Context(), body, thresholdActor(request))
+	application.respondThresholdResult(response, view, err)
+}
+
 func (application *App) setMarketThresholdOverride(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
 	if !application.requireThresholdOwner(response, request) {
@@ -151,6 +164,8 @@ func (application *App) respondThresholdResult(response http.ResponseWriter, val
 		application.writeJSON(response, http.StatusOK, value)
 	case errors.Is(err, errInvalidThreshold):
 		application.resolutionError(response, http.StatusBadRequest, "invalid_threshold", err.Error(), false, "")
+	case errors.Is(err, errInvalidMinOdds):
+		application.resolutionError(response, http.StatusBadRequest, "invalid_min_odds", err.Error(), false, "")
 	case errors.Is(err, errConflict):
 		application.resolutionError(response, http.StatusConflict, "stale_version", err.Error(), true, "")
 	case errors.Is(err, errProductNotFound):

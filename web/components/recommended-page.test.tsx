@@ -718,4 +718,28 @@ describe("RecommendedPage", () => {
     expect(screen.getByText("Odds unavailable")).toBeInTheDocument();
     expect(screen.getByText("Unavailable")).toBeInTheDocument();
   });
+
+  it("renders Excluded Goals recommendations and effective minimum odds floor", async () => {
+    const base = baseResponse({ min_recommended_odds: 1.08 });
+    base.fixtures[0].selections = [
+      {
+        ...base.fixtures[0].selections[0],
+        market_id: "EXCLUDED_TOTAL_GOALS",
+        market_name: "Excluded Number of Goals",
+        category: "GOALS",
+        selection_key: "NOT_2",
+        selection_label: "Not 2",
+        decimal_odds: 1.28,
+        probability: 0.84,
+        probability_pct: 84.0,
+      },
+    ];
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(base);
+
+    render(<RecommendedPage />);
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    expect(screen.getByText(/Min odds 1\.08\+/)).toBeInTheDocument();
+    expect(screen.getByText("Excluded Number of Goals")).toBeInTheDocument();
+    expect(screen.getByText("Not 2")).toBeInTheDocument();
+  });
 });

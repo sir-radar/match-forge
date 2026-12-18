@@ -255,3 +255,110 @@ func TestCachedProviderSingleflightAndTTL(t *testing.T) {
 		t.Fatalf("expected cache hit without upstream call, got %d calls", up.calls.Load())
 	}
 }
+
+func TestNormalizeExcludedGoalsMarkets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		marketKey string
+		outcome   OutcomeOdds
+		wantOK    bool
+		wantMkt   string
+		wantSel   string
+	}{
+		{"total 0", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.09}, true, "EXCLUDED_TOTAL_GOALS", "NOT_0"},
+		{"total 2 alias", "Excluded Goals", OutcomeOdds{Name: "Not 2", Price: 1.25}, true, "EXCLUDED_TOTAL_GOALS", "NOT_2"},
+		{"total 5+", "excluded_total_goals", OutcomeOdds{Name: "5+", Price: 1.15}, true, "EXCLUDED_TOTAL_GOALS", "NOT_5_PLUS"},
+		{"home 1", "Excluded Number of Goals - Home", OutcomeOdds{Name: "1", Price: 1.45}, true, "EXCLUDED_HOME_GOALS", "NOT_1"},
+		{"home 3+", "Excluded Goals - Home", OutcomeOdds{Name: "3+", Price: 1.18}, true, "EXCLUDED_HOME_GOALS", "NOT_3_PLUS"},
+		{"away 0", "Excluded Number of Goals - Away", OutcomeOdds{Name: "0", Price: 1.32}, true, "EXCLUDED_AWAY_GOALS", "NOT_0"},
+		{"away 3+", "excluded_away_goals", OutcomeOdds{Name: "3_plus", Price: 1.10}, true, "EXCLUDED_AWAY_GOALS", "NOT_3_PLUS"},
+		{"reject 1h period", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.30, Period: "1H"}, false, "", ""},
+		{"reject 2h period", "Excluded Number of Goals", OutcomeOdds{Name: "1", Price: 1.30, Period: "2H"}, false, "", ""},
+		{"reject 1h market name", "1st Half Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.30}, false, "", ""},
+		{"reject 2h market name", "2nd Half Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.30}, false, "", ""},
+		{"reject out of range total 6+", "Excluded Number of Goals", OutcomeOdds{Name: "6+", Price: 1.10}, false, "", ""},
+		{"reject out of range total 5", "Excluded Number of Goals", OutcomeOdds{Name: "5", Price: 1.10}, false, "", ""},
+		{"reject invalid home bucket", "Excluded Number of Goals - Home", OutcomeOdds{Name: "4", Price: 1.10}, false, "", ""},
+		{"reject invalid away bucket", "Excluded Number of Goals - Away", OutcomeOdds{Name: "5+", Price: 1.10}, false, "", ""},
+		{"reject non-goal unit", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.20, Unit: "corners"}, false, "", ""},
+		{"reject invalid price", "Excluded Number of Goals", OutcomeOdds{Name: "0", Price: 1.00}, false, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mkt, sel, ok := NormalizeMarketSelection(tc.marketKey, tc.outcome)
+			if ok != tc.wantOK || mkt != tc.wantMkt || sel != tc.wantSel {
+				t.Fatalf("got (%q, %q, %v), want (%q, %q, %v)", mkt, sel, ok, tc.wantMkt, tc.wantSel, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestFetchSoccerDayOddsExcludedGoalsRoundTrip(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"meta": {"processed_at": "2026-12-18T10:00:00Z"},
+			"data": [{
+				"id": "sr_match_72221500",
+				"sport_key": "soccer_epl",
+				"sport_title": "Premier League",
+				"competition_key": "soccer_epl",
+				"commence_time": "2026-12-18T15:00:00Z",
+				"home_team": "Brentford",
+				"away_team": "Newcastle",
+				"bookmakers": [{
+					"key": "sportybet_ng",
+					"title": "SportyBet NG",
+					"last_update": "2026-12-18T09:55:00Z",
+					"last_read": "2026-12-18T09:59:00Z",
+					"markets": [
+						{"key": "Excluded Number of Goals", "last_update": "2026-12-18T09:55:00Z", "outcomes": [
+							{"name": "0", "price": 1.09}, {"name": "2", "price": 1.28}, {"name": "5+", "price": 1.15}
+						]},
+						{"key": "Excluded Number of Goals - Home", "last_update": "2026-12-18T09:55:00Z", "outcomes": [
+							{"name": "1", "price": 1.45}, {"name": "3+", "price": 1.18}
+						]},
+						{"key": "Excluded Number of Goals - Away", "last_update": "2026-12-18T09:55:00Z", "outcomes": [
+							{"name": "0", "price": 1.32}, {"name": "3+", "price": 1.10}
+						]}
+					]
+				}]
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	client := NewClient("test-key", srv.URL)
+	snap, err := client.FetchSoccerDayOdds(context.Background(), time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC), false)
+	if err != nil {
+		t.Fatalf("FetchSoccerDayOdds error: %v", err)
+	}
+	if len(snap.Events) != 1 || len(snap.Events[0].Markets) != 3 {
+		t.Fatalf("unexpected events/markets: %+v", snap.Events)
+	}
+	mapped := make(map[string]float64)
+	for _, mk := range snap.Events[0].Markets {
+		for _, oc := range mk.Outcomes {
+			mktID, selKey, ok := NormalizeMarketSelection(mk.Key, oc)
+			if !ok {
+				t.Fatalf("failed to normalize %q / %+v", mk.Key, oc)
+			}
+			mapped[mktID+"|"+selKey] = oc.Price
+		}
+	}
+	for _, wantKey := range []string{
+		"EXCLUDED_TOTAL_GOALS|NOT_0",
+		"EXCLUDED_TOTAL_GOALS|NOT_2",
+		"EXCLUDED_TOTAL_GOALS|NOT_5_PLUS",
+		"EXCLUDED_HOME_GOALS|NOT_1",
+		"EXCLUDED_HOME_GOALS|NOT_3_PLUS",
+		"EXCLUDED_AWAY_GOALS|NOT_0",
+		"EXCLUDED_AWAY_GOALS|NOT_3_PLUS",
+	} {
+		if mapped[wantKey] <= 1.0 {
+			t.Fatalf("missing or invalid mapped price for %s: %+v", wantKey, mapped)
+		}
+	}
+}

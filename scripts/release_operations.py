@@ -1713,7 +1713,11 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
             # release; it is one operation. Adoptions must name issues, so a
             # declaration without them matches when everything else is equal.
             plain = {key: value for key, value in adopted.items() if key != "issues"}
-            if adopted not in operations and plain not in operations:
+            if not any(
+                plain == {key: value for key, value in existing.items() if key in V4_DECLARATION}
+                and ("issues" not in existing or existing["issues"] == adopted.get("issues"))
+                for existing in operations
+            ):
                 operations.append(adopted)
     validate_graph(operations)
 

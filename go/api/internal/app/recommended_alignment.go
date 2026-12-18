@@ -232,9 +232,14 @@ func alignmentMarketFamily(marketID, selectionKey string) string {
 	switch {
 	case strings.HasPrefix(marketID, "TOTAL_GOALS_"),
 		marketID == "EXACT_TOTAL_GOALS",
+		marketID == "EXCLUDED_TOTAL_GOALS",
 		marketID == "GOAL_RANGE",
 		marketID == "ODD_EVEN_GOALS":
 		return "TOTAL_GOALS"
+	case marketID == "EXCLUDED_HOME_GOALS":
+		return "HOME_TEAM_GOALS"
+	case marketID == "EXCLUDED_AWAY_GOALS":
+		return "AWAY_TEAM_GOALS"
 	case marketID == "RESULT_1X2",
 		marketID == "DOUBLE_CHANCE",
 		marketID == "DRAW_NO_BET",

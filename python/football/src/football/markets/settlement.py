@@ -315,6 +315,34 @@ def _settle_team_exact_goals(selection: str, h: int, a: int) -> SettlementOutcom
     return None
 
 
+def _settle_excluded_total_goals(selection: str, h: int, a: int) -> SettlementOutcome | None:
+    total = h + a
+    if selection in {"NOT_5_PLUS", "5_PLUS"}:
+        return _from_bool(total < 5)
+    if match := re.fullmatch(r"(?:NOT_)?([0-4])", selection):
+        return _from_bool(total != int(match[1]))
+    return None
+
+
+def _settle_excluded_team_goals(
+    team: str, selection: str, h: int, a: int
+) -> SettlementOutcome | None:
+    goals = h if team == "HOME" else a
+    if selection in {"NOT_3_PLUS", "3_PLUS"}:
+        return _from_bool(goals < 3)
+    if match := re.fullmatch(r"(?:NOT_)?([0-2])", selection):
+        return _from_bool(goals != int(match[1]))
+    return None
+
+
+def _settle_excluded_home_goals(selection: str, h: int, a: int) -> SettlementOutcome | None:
+    return _settle_excluded_team_goals("HOME", selection, h, a)
+
+
+def _settle_excluded_away_goals(selection: str, h: int, a: int) -> SettlementOutcome | None:
+    return _settle_excluded_team_goals("AWAY", selection, h, a)
+
+
 def _settle_team_goal_range(selection: str, h: int, a: int) -> SettlementOutcome | None:
     if match := re.fullmatch(r"(HOME|AWAY)_(\d+)_(\d+)", selection):
         goals = h if match[1] == "HOME" else a
@@ -354,6 +382,9 @@ _PARAMETRIC_HANDLERS: dict[str, Callable[[str, int, int], SettlementOutcome | No
     "TOTAL_GOALS": _settle_total_goals,
     "TEAM_GOALS": _settle_team_goals,
     "EXACT_TOTAL_GOALS": _settle_exact_goals,
+    "EXCLUDED_TOTAL_GOALS": _settle_excluded_total_goals,
+    "EXCLUDED_HOME_GOALS": _settle_excluded_home_goals,
+    "EXCLUDED_AWAY_GOALS": _settle_excluded_away_goals,
     "GOAL_RANGE": _settle_goal_range,
     "TEAM_EXACT_GOALS": _settle_team_exact_goals,
     "TEAM_GOAL_RANGE": _settle_team_goal_range,

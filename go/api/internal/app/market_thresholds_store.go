@@ -72,28 +72,33 @@ func (store *PostgresProductStore) loadThresholdPolicyAndCatalogue(
 	querier productQuerier,
 ) (ThresholdPolicy, GlobalThresholdSetting, map[string]MarketCatalogueEntry, []MarketCatalogueEntry, error) {
 	policy := ThresholdPolicy{
-		GlobalDefaultPct: defaultGlobalThresholdPct,
-		PolicyVersion:    1,
-		Overrides:        map[string]float64{},
+		GlobalDefaultPct:   defaultGlobalThresholdPct,
+		MinRecommendedOdds: defaultMinRecommendedOdds,
+		PolicyVersion:      1,
+		Overrides:          map[string]float64{},
 	}
 	var global GlobalThresholdSetting
 	err := querier.QueryRow(ctx, `
-		SELECT default_threshold_pct::double precision, version, updated_at, updated_by, change_reason
+		SELECT default_threshold_pct::double precision,
+		       COALESCE(min_recommended_odds, 1.08)::double precision,
+		       version, updated_at, updated_by, change_reason
 		FROM football.market_threshold_global_settings
 		WHERE singleton = true
-	`).Scan(&global.DefaultThresholdPct, &global.Version, &global.UpdatedAt, &global.UpdatedBy, &global.ChangeReason)
+	`).Scan(&global.DefaultThresholdPct, &global.MinRecommendedOdds, &global.Version, &global.UpdatedAt, &global.UpdatedBy, &global.ChangeReason)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return policy, global, nil, nil, productQueryError(err)
 		}
 		global = GlobalThresholdSetting{
 			DefaultThresholdPct: defaultGlobalThresholdPct,
+			MinRecommendedOdds:  defaultMinRecommendedOdds,
 			Version:             1,
 			UpdatedAt:           time.Now().UTC(),
 			UpdatedBy:           "system",
 		}
 	}
 	policy.GlobalDefaultPct = global.DefaultThresholdPct
+	policy.MinRecommendedOdds = global.MinRecommendedOdds
 	policy.PolicyVersion = global.Version
 
 	rows, err := querier.Query(ctx, `
@@ -1201,6 +1206,64 @@ func (store *PostgresProductStore) RestoreMarketThreshold(
 		}
 	default:
 		return MarketThresholdsView{}, errors.New("only global default and individual market threshold events can be restored")
+	}
+
+	if err := stageThresholdChangeProductEvents(ctx, tx); err != nil {
+		return MarketThresholdsView{}, err
+	}
+	view, err := store.buildMarketThresholdsView(ctx, tx, 50)
+	if err != nil {
+		return MarketThresholdsView{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MarketThresholdsView{}, err
+	}
+	return view, nil
+}
+
+func (store *PostgresProductStore) UpdateRecommendedMinOdds(
+	ctx context.Context,
+	req UpdateRecommendedMinOddsRequest,
+	actor string,
+) (MarketThresholdsView, error) {
+	minOdds, err := validateRecommendedMinOdds(req.MinOdds)
+	if err != nil {
+		return MarketThresholdsView{}, err
+	}
+	actorID := formatThresholdActor(actor)
+	reason := formatOptionalReason(req.Reason)
+
+	tx, err := store.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		return MarketThresholdsView{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	var currentVersion int64
+	err = tx.QueryRow(ctx, `
+		SELECT version
+		FROM football.market_threshold_global_settings
+		WHERE singleton = true
+		FOR UPDATE
+	`).Scan(&currentVersion)
+	if err != nil {
+		return MarketThresholdsView{}, productQueryError(err)
+	}
+	if req.ExpectedVersion > 0 && req.ExpectedVersion != currentVersion {
+		return MarketThresholdsView{}, errConflict
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE football.market_threshold_global_settings
+		SET min_recommended_odds = $1,
+		    version = version + 1,
+		    updated_at = now(),
+		    updated_by = $2,
+		    change_reason = $3
+		WHERE singleton = true
+	`, minOdds, actorID, reason)
+	if err != nil {
+		return MarketThresholdsView{}, err
 	}
 
 	if err := stageThresholdChangeProductEvents(ctx, tx); err != nil {

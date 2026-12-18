@@ -166,6 +166,7 @@ export type FixtureHighProbabilityMarkets = {
 
 type GlobalThresholdSetting = {
   default_threshold_pct: number;
+  min_recommended_odds: number;
   version: number;
   updated_at: string;
   updated_by: string;
@@ -3059,6 +3060,9 @@ export function parseMarketThresholdsView(value: unknown): MarketThresholdsView 
   return {
     global: {
       default_threshold_pct: percentage(g.default_threshold_pct, "default_threshold_pct"),
+      min_recommended_odds: g.min_recommended_odds === undefined || g.min_recommended_odds === null
+        ? 1.08
+        : numeric(g.min_recommended_odds, "min_recommended_odds"),
       version: integer(g.version, "version", 1),
       updated_at: timestamp(g.updated_at, "updated_at"),
       updated_by: text(g.updated_by, "updated_by"),
@@ -3208,6 +3212,7 @@ export type RecommendedDayResponse = {
   date: string;
   timezone: string;
   global_default_threshold_pct: number;
+  min_recommended_odds?: number;
   policy_version: number;
   snapshot_id?: string;
   snapshot_status?: string;
@@ -3300,6 +3305,7 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
     date: text(root.date, "date"),
     timezone: text(root.timezone, "timezone"),
     global_default_threshold_pct: percentage(root.global_default_threshold_pct, "global_default_threshold_pct"),
+    ...(root.min_recommended_odds === undefined || root.min_recommended_odds === null ? {} : { min_recommended_odds: numeric(root.min_recommended_odds, "min_recommended_odds") }),
     policy_version: integer(root.policy_version, "policy_version", 0),
     ...(root.snapshot_id === undefined || root.snapshot_id === null ? {} : { snapshot_id: String(root.snapshot_id) }),
     ...(root.snapshot_status === undefined || root.snapshot_status === null ? {} : { snapshot_status: String(root.snapshot_status) }),

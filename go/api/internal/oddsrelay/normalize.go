@@ -131,9 +131,95 @@ func NormalizeMarketSelection(marketKey string, outcome OutcomeOdds) (marketID, 
 		}
 		lineSuffix := strings.ReplaceAll(formatNumber(normalizeZero(*outcome.Point)), ".", "_")
 		return "TEAM_GOALS", teamPrefix + "_" + strings.ToUpper(side) + "_" + lineSuffix, true
+
+	case "excluded_total_goals", "excluded_number_of_goals", "excluded_goals",
+		"excluded number of goals", "excluded goals", "excluded total goals":
+		if !isFullTimePeriod(outcome.Period) || (unit != "" && unit != "goals") {
+			return "", "", false
+		}
+		if selKey, ok := normalizeExcludedTotalBucket(name, side); ok {
+			return "EXCLUDED_TOTAL_GOALS", selKey, true
+		}
+		return "", "", false
+
+	case "excluded_home_goals", "excluded_number_of_goals_home", "excluded_goals_home",
+		"excluded number of goals - home", "excluded goals - home", "excluded home goals",
+		"home excluded goals", "home excluded number of goals":
+		if !isFullTimePeriod(outcome.Period) || (unit != "" && unit != "goals") {
+			return "", "", false
+		}
+		if selKey, ok := normalizeExcludedTeamBucket(name, side); ok {
+			return "EXCLUDED_HOME_GOALS", selKey, true
+		}
+		return "", "", false
+
+	case "excluded_away_goals", "excluded_number_of_goals_away", "excluded_goals_away",
+		"excluded number of goals - away", "excluded goals - away", "excluded away goals",
+		"away excluded goals", "away excluded number of goals":
+		if !isFullTimePeriod(outcome.Period) || (unit != "" && unit != "goals") {
+			return "", "", false
+		}
+		if selKey, ok := normalizeExcludedTeamBucket(name, side); ok {
+			return "EXCLUDED_AWAY_GOALS", selKey, true
+		}
+		return "", "", false
 	}
 
 	return "", "", false
+}
+
+func isFullTimePeriod(period string) bool {
+	p := strings.ToLower(strings.TrimSpace(period))
+	switch p {
+	case "", "ft", "full_time", "fulltime", "regulation", "regulation_90", "match", "regular_time":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeExcludedBucketToken(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "not ")
+	s = strings.TrimSuffix(s, " goals")
+	s = strings.TrimSuffix(s, " goal")
+	return strings.TrimSpace(s)
+}
+
+func normalizeExcludedTotalBucket(name, side string) (string, bool) {
+	for _, candidate := range []string{name, side} {
+		switch normalizeExcludedBucketToken(candidate) {
+		case "0":
+			return "NOT_0", true
+		case "1":
+			return "NOT_1", true
+		case "2":
+			return "NOT_2", true
+		case "3":
+			return "NOT_3", true
+		case "4":
+			return "NOT_4", true
+		case "5+", "5_plus", "5 or more":
+			return "NOT_5_PLUS", true
+		}
+	}
+	return "", false
+}
+
+func normalizeExcludedTeamBucket(name, side string) (string, bool) {
+	for _, candidate := range []string{name, side} {
+		switch normalizeExcludedBucketToken(candidate) {
+		case "0":
+			return "NOT_0", true
+		case "1":
+			return "NOT_1", true
+		case "2":
+			return "NOT_2", true
+		case "3+", "3_plus", "3 or more":
+			return "NOT_3_PLUS", true
+		}
+	}
+	return "", false
 }
 
 func totalGoalsMarketID(line float64) (string, bool) {
