@@ -752,3 +752,66 @@ func TestResolveFromSnapshotsGroupFallbackEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyFixtureStandingScopeSingleGroupFallback(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	t.Run("single-group competition with matching round group allows ungrouped fallback", func(t *testing.T) {
+		cases := []struct {
+			compName string
+			round    string
+			wantKey  string
+			wantDisp string
+		}{
+			{"Tercera División RFEF - Group 3", "Group 3 - 16", "group 3", "Group 3"},
+			{"Primera División RFEF - Group 2", "Group 2 - 16", "group 2", "Group 2"},
+			{"Serie C - Girone B", "Girone B - 18", "group b", "Group B"},
+		}
+		for _, tc := range cases {
+			comp := Competition{ID: "comp-1", Name: tc.compName, Type: "LEAGUE", Season: "2026"}
+			eligible, scope, gKey, gDisp, allowFallback := classifyFixtureStandingScopeWithFallback(comp, strPtr(tc.round))
+			if !eligible || scope != standingScopeGroup || gKey != tc.wantKey || gDisp != tc.wantDisp || !allowFallback {
+				t.Fatalf("%s / %s: got (%v, %q, %q, %q, %v)", tc.compName, tc.round, eligible, scope, gKey, gDisp, allowFallback)
+			}
+
+			// Verify ungrouped snapshot resolves when group-specific snapshot is absent.
+			ungrouped := newStandingSnapshot("s-1", comp.ID, "2026", "", "", now.Add(-1*time.Hour))
+			ungrouped.addEntry("t1", 3)
+			ungrouped.addEntry("t2", 11)
+			fix := Fixture{
+				ID:        "f1",
+				Status:    "SCHEDULED",
+				KickoffAt: now.Add(2 * time.Hour),
+				Home:      Team{ID: "t1", Name: "Team 1"},
+				Away:      Team{ID: "t2", Name: "Team 2"},
+			}
+			snaps := []*standingSnapshot{ungrouped}
+			if hasEligibleSnapshot(snaps, scope, gKey, comp.Season, fix, now) {
+				t.Fatal("expected exact groupKey lookup to miss ungrouped snapshot")
+			}
+			if !hasEligibleSnapshot(snaps, standingScopeLeague, "", comp.Season, fix, now) {
+				t.Fatal("expected ungrouped league fallback to find snapshot")
+			}
+			_, h, a := resolveFromSnapshots(snaps, standingScopeLeague, "", comp.Season, fix, now)
+			if h != 3 || a != 11 {
+				t.Fatalf("expected (3, 11), got (%d, %d)", h, a)
+			}
+		}
+	})
+
+	t.Run("multi-group competition never allows ungrouped fallback", func(t *testing.T) {
+		comp := Competition{ID: "ucl", Name: "UEFA Champions League", Type: "CUP", Season: "2026"}
+		eligible, scope, gKey, _, allowFallback := classifyFixtureStandingScopeWithFallback(comp, strPtr("Group A - Matchday 3"))
+		if !eligible || scope != standingScopeGroup || gKey != "group a" || allowFallback {
+			t.Fatalf("multi-group must not allow ungrouped fallback: got (%v, %q, %q, %v)", eligible, scope, gKey, allowFallback)
+		}
+	})
+
+	t.Run("single-group competition with mismatched round group does not allow ungrouped fallback", func(t *testing.T) {
+		comp := Competition{ID: "rfef-1", Name: "Primera División RFEF - Group 1", Type: "LEAGUE", Season: "2026"}
+		_, _, _, _, allowFallback := classifyFixtureStandingScopeWithFallback(comp, strPtr("Group 2 - 16"))
+		if allowFallback {
+			t.Fatal("mismatched group must not allow ungrouped fallback")
+		}
+	})
+}

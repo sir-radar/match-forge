@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from football.identity.names import normalize_team_name, team_category
+from football.identity.names import normalize_team_name, similar_names, team_category
 from football.identity.resolver import IdentityResolver
 from football.product.domain import sha256_json
 
@@ -29,11 +29,14 @@ _CLUB_AFFIXES = frozenset(
         "acd",
         "acf",
         "ad",
+        "afc",
         "as",
         "asd",
         "bk",
         "ca",
+        "calcio",
         "cd",
+        "cf",
         "cfc",
         "club",
         "cp",
@@ -45,6 +48,8 @@ _CLUB_AFFIXES = frozenset(
         "e",
         "ec",
         "fbc",
+        "fc",
+        "fcv",
         "fk",
         "fsv",
         "gd",
@@ -53,6 +58,10 @@ _CLUB_AFFIXES = frozenset(
         "hnk",
         "if",
         "ik",
+        "k",
+        "kaa",
+        "krc",
+        "ksc",
         "kv",
         "lisboa",
         "nk",
@@ -61,23 +70,30 @@ _CLUB_AFFIXES = frozenset(
         "rb",
         "rc",
         "rcd",
+        "rfc",
         "rsc",
         "sbv",
+        "sc",
         "sd",
         "se",
         "sfc",
         "sk",
         "sl",
         "sport",
+        "sporting",
         "ss",
         "ssc",
         "sv",
         "tsg",
         "tsv",
         "ud",
+        "united",
         "us",
+        "utd",
         "vfb",
         "vfl",
+        "vv",
+        "youth",
     }
 )
 _YEAR_TOKEN_RE = re.compile(r"^\d{4}$")
@@ -86,7 +102,7 @@ _DOTTED_CLUB_AFFIX_RE = re.compile(
 )
 
 
-_RESERVE_SUFFIX_RE = re.compile(r"(?<=[a-z])\s+(?:2|res|reserves|b)$")
+_RESERVE_SUFFIX_RE = re.compile(r"(?<=[a-z])\s+(?:2|res|reserves|b|u ?21|u ?23)$")
 
 
 def _strip_club_affixes(normalized: str) -> str:
@@ -117,6 +133,29 @@ _NON_NATION_COUNTRIES = frozenset(
 )
 
 
+def _categories_compatible(
+    candidate_cats: frozenset[frozenset[str]],
+    team_cat: frozenset[str],
+    *,
+    comp_is_youth: bool,
+) -> bool:
+    """Allow U21/U23 <-> II/B reserve equivalence in senior competitions."""
+    if team_cat in candidate_cats:
+        return True
+    if comp_is_youth:
+        return False
+    equiv_pairs = (
+        (frozenset({"reserve"}), frozenset({"youth"})),
+        (frozenset({"women", "reserve"}), frozenset({"women", "youth"})),
+    )
+    for left, right in equiv_pairs:
+        if (team_cat == left and right in candidate_cats) or (
+            team_cat == right and left in candidate_cats
+        ):
+            return True
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class CompetitionTeamIndex:
     """Competition-scoped canonical team lookup for resolving standings rows."""
@@ -133,6 +172,22 @@ class CompetitionTeamIndex:
     country_by_name: dict[str, set[UUID]] | None = None
     verified_fixture_counts: dict[UUID, int] | None = None
     team_categories: dict[UUID, frozenset[str]] | None = None
+    comp_is_youth: bool = False
+
+    @staticmethod
+    def _pick_unique_or_dominant(
+        matched: set[UUID],
+        counts: dict[UUID, int] | None,
+    ) -> UUID | None:
+        if len(matched) == 1:
+            return next(iter(matched))
+        if len(matched) > 1 and counts:
+            ranked = sorted(matched, key=lambda uid: counts.get(uid, 0), reverse=True)
+            top = counts.get(ranked[0], 0)
+            second = counts.get(ranked[1], 0)
+            if top >= 3 and top >= 3 * second:
+                return ranked[0]
+        return None
 
     @staticmethod
     def _unique_match(
@@ -142,6 +197,7 @@ class CompetitionTeamIndex:
         counts: dict[UUID, int] | None = None,
         candidate_categories: frozenset[frozenset[str]] = frozenset(),
         team_categories: dict[UUID, frozenset[str]] | None = None,
+        comp_is_youth: bool = False,
     ) -> UUID | None:
         for index, keys in lookups:
             matched: set[UUID] = set()
@@ -153,16 +209,16 @@ class CompetitionTeamIndex:
                 matched = {
                     uid
                     for uid in matched
-                    if uid not in team_categories or team_categories[uid] in candidate_categories
+                    if uid not in team_categories
+                    or _categories_compatible(
+                        candidate_categories,
+                        team_categories[uid],
+                        comp_is_youth=comp_is_youth,
+                    )
                 }
-            if len(matched) == 1:
-                return next(iter(matched))
-            if len(matched) > 1 and counts:
-                ranked = sorted(matched, key=lambda uid: counts.get(uid, 0), reverse=True)
-                top = counts.get(ranked[0], 0)
-                second = counts.get(ranked[1], 0)
-                if top >= 3 and top >= 3 * second:
-                    return ranked[0]
+            picked = CompetitionTeamIndex._pick_unique_or_dominant(matched, counts)
+            if picked is not None:
+                return picked
         return None
 
     def _match_verified(
@@ -179,13 +235,53 @@ class CompetitionTeamIndex:
         ]
         if self.verified_by_stripped is not None:
             lookups.append((self.verified_by_stripped, stripped))
-        return self._unique_match(
+        direct = self._unique_match(
             lookups,
             exclude_ids=exclude_ids,
             counts=self.verified_fixture_counts,
             candidate_categories=candidate_categories,
             team_categories=self.team_categories,
+            comp_is_youth=self.comp_is_youth,
         )
+        if direct is not None:
+            return direct
+        return self._match_verified_similar(normalized, stripped, exclude_ids, candidate_categories)
+
+    def _match_verified_similar(
+        self,
+        normalized: list[str],
+        stripped: list[str],
+        exclude_ids: frozenset[UUID],
+        candidate_categories: frozenset[frozenset[str]],
+    ) -> UUID | None:
+        if self.verified_by_name is None:
+            return None
+        candidate_forms = set(normalized) | set(stripped)
+        if not candidate_forms:
+            return None
+        matched: set[UUID] = set()
+        for index in (self.verified_by_name, self.verified_by_stripped):
+            if index is None:
+                continue
+            for known_name, uids in index.items():
+                if not similar_names(candidate_forms, {known_name}):
+                    continue
+                for uid in uids:
+                    if uid in exclude_ids:
+                        continue
+                    if (
+                        candidate_categories
+                        and self.team_categories is not None
+                        and uid in self.team_categories
+                        and not _categories_compatible(
+                            candidate_categories,
+                            self.team_categories[uid],
+                            comp_is_youth=self.comp_is_youth,
+                        )
+                    ):
+                        continue
+                    matched.add(uid)
+        return self._pick_unique_or_dominant(matched, self.verified_fixture_counts)
 
     def _match_fallback(
         self,
@@ -207,6 +303,7 @@ class CompetitionTeamIndex:
             exclude_ids=exclude_ids,
             candidate_categories=candidate_categories,
             team_categories=self.team_categories,
+            comp_is_youth=self.comp_is_youth,
         )
 
     def resolve(
@@ -216,13 +313,30 @@ class CompetitionTeamIndex:
         *,
         exclude_ids: frozenset[UUID] = frozenset(),
     ) -> UUID | None:
-        if mapped_team_id is not None and mapped_team_id in self.verified_ids:
-            return mapped_team_id
-
         raw_strings = [raw for raw in candidate_names if isinstance(raw, str) and raw.strip()]
         normalized = [norm for raw in raw_strings if (norm := normalize_team_name(raw))]
         stripped = [_strip_club_affixes(norm) for norm in normalized]
         candidate_categories = frozenset(team_category(raw) for raw in raw_strings)
+
+        if mapped_team_id is not None and mapped_team_id in self.verified_ids:
+            mapped_recent = (
+                self.verified_fixture_counts.get(mapped_team_id, 0)
+                if self.verified_fixture_counts is not None
+                else 1
+            )
+            if mapped_recent > 0:
+                return mapped_team_id
+            # Mapped team has 0 recent verified fixtures; prefer an active verified match if unique.
+            verified_match = self._match_verified(
+                normalized, stripped, exclude_ids | {mapped_team_id}, candidate_categories
+            )
+            if (
+                verified_match is not None
+                and self.verified_fixture_counts is not None
+                and self.verified_fixture_counts.get(verified_match, 0) >= 2
+            ):
+                return verified_match
+            return mapped_team_id
 
         verified_match = self._match_verified(
             normalized, stripped, exclude_ids, candidate_categories
@@ -242,6 +356,7 @@ class CompetitionTeamIndex:
                 exclude_ids=exclude_ids,
                 candidate_categories=candidate_categories,
                 team_categories=self.team_categories,
+                comp_is_youth=self.comp_is_youth,
             )
             if active_match is not None:
                 return active_match
@@ -362,11 +477,13 @@ def load_competition_team_index(
 ) -> CompetitionTeamIndex:
     """Load canonical teams participating in a competition's fixtures."""
     comp_cursor = connection.execute(
-        "SELECT country FROM football.product_competitions WHERE competition_id = %s",
+        "SELECT country, name FROM football.product_competitions WHERE competition_id = %s",
         (competition_id,),
     )
     comp_row = comp_cursor.fetchone() if hasattr(comp_cursor, "fetchone") else None
     comp_country = str(comp_row[0]).strip() if comp_row and comp_row[0] else ""
+    comp_name = str(comp_row[1]).strip() if comp_row and len(comp_row) > 1 and comp_row[1] else ""
+    comp_is_youth = "youth" in team_category(comp_name) if comp_name else False
 
     cursor = connection.execute(
         """
@@ -469,6 +586,7 @@ def load_competition_team_index(
         ),
         verified_fixture_counts=verified_fixture_counts,
         team_categories=team_categories,
+        comp_is_youth=comp_is_youth,
     )
 
 
@@ -618,6 +736,41 @@ def validate_standing_table(
         content_sha256=digest,
         provider_updated_at=max_provider_updated_at,
     )
+
+
+def check_partial_table_regression(
+    connection: Connection[Any],
+    competition_id: UUID,
+    season_label: str,
+    stage: str,
+    group_name: str,
+    row_count: int,
+) -> tuple[bool, int]:
+    """Return (is_partial, previous_team_count) if row_count regresses sharply."""
+    season = season_label.strip()
+    if not season:
+        return False, 0
+    row = connection.execute(
+        """
+        SELECT team_count
+        FROM football.product_standings_snapshots
+        WHERE competition_id = %s
+          AND season_label = %s
+          AND stage = %s
+          AND group_name = %s
+          AND source_kind = 'PROVIDER_OBSERVED'
+          AND validation_status = 'COMPLETE'
+        ORDER BY captured_at DESC
+        LIMIT 1
+        """,
+        (competition_id, season, stage, group_name),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return False, 0
+    prev_count = int(row[0])
+    if prev_count >= 6 and row_count < min(prev_count - 1, max(2, int(prev_count * 0.75))):
+        return True, prev_count
+    return False, prev_count
 
 
 def persist_standings_snapshot(
