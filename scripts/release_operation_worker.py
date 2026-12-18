@@ -1558,9 +1558,8 @@ class Worker:
             operations.IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER: (
                 self.remediate_identity_standings_v2
             ),
-            operations.CANONICAL_CONSOLIDATION_HANDLER: (
-                self.canonical_identity_consolidation
-            ),
+            operations.STANDINGS_RECOVERY_HANDLER: self.recover_standings_batch,
+            operations.CANONICAL_CONSOLIDATION_HANDLER: (self.canonical_identity_consolidation),
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -2048,6 +2047,81 @@ class Worker:
             running,
             "Remaining Soccerway identity, classification, and standings remediation completed.",
         )
+
+    def recover_standings_batch(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product.api_football import ApiFootballClient, PostgresApiFootballBudget
+        from football.product.football_data_org import FootballDataOrgClient
+        from football.product.provider_admission import (
+            ProviderSuspendedError,
+            require_provider_permission,
+        )
+        from football.product.soccerway_standings import recover_standings
+        from football.providers.soccerway import SoccerwayClient
+        from football.providers.sources.soccerway import SoccerwaySource
+
+        key = operation["id"]
+        limit = operations.HANDLERS[operations.STANDINGS_RECOVERY_HANDLER].batch_limit
+        try:
+            with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
+                sw_client: SoccerwayClient | None = None
+                try:
+                    require_provider_permission(db, "soccerway")
+                    sw_client = SoccerwayClient(SoccerwaySource())
+                except ProviderSuspendedError:
+                    sw_client = None
+                api_key = os.environ.get("API_FOOTBALL_API_KEY", "").strip()
+                af_client = (
+                    ApiFootballClient(
+                        api_key,
+                        request_budget=PostgresApiFootballBudget(self.environment["DATABASE_URL"]),
+                    )
+                    if api_key
+                    else None
+                )
+                fd_token = os.environ.get("FOOTBALL_DATA_DOT_ORG_API_TOKEN", "").strip()
+                fd_client = FootballDataOrgClient(fd_token) if fd_token else None
+                summary = recover_standings(
+                    db,
+                    soccerway_client=sw_client,
+                    api_football_client=af_client,
+                    football_data_client=fd_client,
+                    limit=limit,
+                )
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(f"Cross-provider standings recovery failed: {progress['error']}") from error
+
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", summary)
+        totals = progress.setdefault(
+            "totals",
+            {"batches": 0, "attempted": 0, "recovered": 0, "rejected": 0, "failed": 0},
+        )
+        totals["batches"] = int(totals.get("batches", 0)) + 1
+        totals["attempted"] = int(totals.get("attempted", 0)) + int(summary.get("attempted", 0))
+        totals["recovered"] = int(totals.get("recovered", 0)) + int(summary.get("recovered", 0))
+        totals["rejected"] = int(totals.get("rejected", 0)) + int(summary.get("rejected", 0))
+        totals["failed"] = int(totals.get("failed", 0)) + int(summary.get("failed", 0))
+        progress["last_batch"] = summary
+        progress["serving_sha"] = running.get("sha")
+        if int(summary.get("attempted", 0)) == 0 or int(summary.get("recovered", 0)) == 0:
+            return bool(
+                self.complete(
+                    key,
+                    progress,
+                    running,
+                    "Cross-provider standings recovery completed.",
+                )
+            )
+        self.save(key, progress)
+        return False
 
     def reconcile_global_fixtures(
         self,

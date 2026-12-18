@@ -2411,3 +2411,269 @@ def test_plan_standings_recovery_surfaces_withheld_ambiguous_and_providers() -> 
     assert item["action"] == "WITHHELD_AMBIGUOUS"
     assert item["available_providers"] == ["api_football", "soccerway"]
     assert item["rejected_snapshots_14d"] == 1
+
+
+def test_plan_standings_recovery_computes_cross_provider_routing() -> None:
+    from unittest.mock import MagicMock
+
+    from football.product.soccerway_standings import plan_standings_recovery
+
+    conn = MagicMock()
+    now = datetime.now(UTC)
+    conn.execute.return_value.fetchall.return_value = [
+        (
+            "11111111-1111-5111-8111-111111111111",
+            "Cross-Provider League",
+            "England",
+            "2026",
+            "NO_STANDINGS_FEED",
+            now,
+            None,
+            1,
+            2,
+            "INCOMPLETE_COVERAGE",
+            ["api_football", "fotmob", "soccerway"],
+            0,
+            "RECOVER",
+            {"soccerway": "NO_STANDINGS_FEED"},
+        ),
+        (
+            "22222222-2222-5222-8222-222222222222",
+            "No Route League",
+            "England",
+            "2026",
+            "NO_STANDINGS_FEED",
+            now,
+            None,
+            1,
+            2,
+            "INCOMPLETE_COVERAGE",
+            ["fotmob", "soccerway"],
+            0,
+            "RECOVER",
+            {"soccerway": "NO_STANDINGS_FEED"},
+        ),
+    ]
+    plan = plan_standings_recovery(conn, limit=10)
+    assert plan["total_candidates"] == 2
+    first, second = plan["items"]
+    assert first["action"] == "RECOVER"
+    assert first["recommended_provider"] == "api_football"
+    assert first["rejected_providers"] == {
+        "fotmob": "NOT_STANDINGS_PROVIDER",
+        "soccerway": "NO_STANDINGS_FEED",
+    }
+    assert second["action"] == "NO_PROVIDER_ROUTE"
+    assert second["recommended_provider"] is None
+
+
+def test_recover_standings_cross_provider_fallback_and_resilience_in_db(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from football.product.fixture_attribution import fixture_attribution
+    from football.product.football_data_org import FootballDataResponse
+    from football.product.soccerway_standings import recover_standings
+    from football.product.standings_snapshots import (
+        StandingRowInput,
+        validate_and_persist_standings_snapshot,
+        validate_standing_table,
+    )
+
+    from tests.integration.provider_control import admit_provider
+
+    with _db_connection() as conn:
+        conn.rollback()
+        conn.autocommit = True
+        comp_id = uuid4()
+        team_ids = [uuid4() for _ in range(6)]
+        now = datetime.now(UTC)
+        season_id = uuid4()
+        comp_name = f"Test Cross Provider {comp_id.hex[:8]}"
+
+        with conn.transaction():
+            admit_provider(conn, "api_football")
+            admit_provider(conn, "football_data_org")
+            conn.execute("INSERT INTO football.competitions (id) VALUES (%s)", (comp_id,))
+            conn.execute(
+                """
+                INSERT INTO football.product_competitions (
+                    competition_id, name, country, continent, season_label,
+                    competition_type, availability_status, source_roles, updated_at
+                ) VALUES (
+                    %s, %s, 'England', 'Europe', '2026', 'LEAGUE',
+                    'NO_STANDINGS', '{}'::jsonb, %s
+                )
+                """,
+                (comp_id, comp_name, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO football.seasons (id, competition_id)
+                VALUES (%s, %s)
+                ON CONFLICT DO NOTHING
+                """,
+                (season_id, comp_id),
+            )
+            for idx, tid in enumerate(team_ids):
+                conn.execute("INSERT INTO football.teams (id) VALUES (%s)", (tid,))
+                conn.execute(
+                    """
+                    INSERT INTO football.product_teams (team_id, name, country, updated_at)
+                    VALUES (%s, %s, 'England', %s)
+                    """,
+                    (tid, f"Recovery Team {idx} {tid.hex[:6]}", now),
+                )
+            src_snap_id = uuid4()
+            for p_code, p_comp_id in (
+                ("soccerway", f"sw-{comp_id.hex[:8]}"),
+                ("football_data_org", "TST"),
+            ):
+                pid = uuid4()
+                conn.execute(
+                    """
+                    INSERT INTO football.providers (id, code, name, source_type)
+                    VALUES (%s, %s, %s, 'manual')
+                    ON CONFLICT (code) DO NOTHING
+                    """,
+                    (pid, p_code, p_code),
+                )
+                real_pid = conn.execute(
+                    "SELECT id FROM football.providers WHERE code = %s", (p_code,)
+                ).fetchone()[0]
+                snap_for_prov = uuid4()
+                src_snap_id = snap_for_prov
+                conn.execute(
+                    """
+                    INSERT INTO football.source_snapshots (
+                        id, provider_id, source_identity, source_revision,
+                        acquired_at, manifest_path, manifest_sha256, status
+                    ) VALUES (
+                        %s, %s, %s, 'rev-1', %s, 'raw/fix.json', repeat('d', 64), 'validated'
+                    )
+                    """,
+                    (snap_for_prov, real_pid, f"recovery-seed-{p_code}-{comp_id}", now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO football.competition_provider_mappings (
+                        id, competition_id, provider_id, provider_competition_id,
+                        valid_from, first_seen_at, last_seen_at,
+                        mapping_method, mapping_confidence, source_snapshot_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'manual', 1.0, %s)
+                    """,
+                    (uuid4(), comp_id, real_pid, p_comp_id, now, now, now, snap_for_prov),
+                )
+            for idx in range(0, len(team_ids), 2):
+                fid = uuid4()
+                conn.execute(
+                    "INSERT INTO football.matches (id, competition_id, season_id)"
+                    " VALUES (%s, %s, %s)",
+                    (fid, comp_id, season_id),
+                )
+                with fixture_attribution(conn, src_snap_id):
+                    conn.execute(
+                        """
+                        INSERT INTO football.product_fixtures (
+                            fixture_id, competition_id, home_team_id, away_team_id,
+                            kickoff_at, status, forecast_availability,
+                            identity_status, updated_at
+                        ) VALUES (
+                            %s, %s, %s, %s, %s, 'SCHEDULED',
+                            'NOT_ENOUGH_HISTORY', 'VERIFIED', %s
+                        )
+                        """,
+                        (
+                            fid,
+                            comp_id,
+                            team_ids[idx],
+                            team_ids[idx + 1],
+                            now + timedelta(days=2),
+                            now,
+                        ),
+                    )
+            conn.execute(
+                """
+                INSERT INTO football.product_provider_refresh_state (
+                    provider_code, resource_name, last_attempt_at, next_attempt_at,
+                    failed_requests, last_error
+                ) VALUES ('soccerway', %s, %s, %s, 1, 'NO_STANDINGS_FEED')
+                """,
+                (f"standings-sync:{comp_id}", now, now + timedelta(days=7)),
+            )
+
+        class _FakeFootballDataClient:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def standings(self, competition_code: str, season: int) -> FootballDataResponse:
+                self.calls += 1
+                rows = [
+                    {
+                        "position": idx + 1,
+                        "playedGames": 10,
+                        "won": 5,
+                        "draw": 2,
+                        "lost": 3,
+                        "goalsFor": 15,
+                        "goalsAgainst": 10,
+                        "goalDifference": 5,
+                        "points": 17 - idx,
+                        "team": {"id": 9000 + idx, "name": f"Recovery Team {idx} {tid.hex[:6]}"},
+                    }
+                    for idx, tid in enumerate(team_ids)
+                ]
+                return FootballDataResponse(
+                    path=f"/competitions/{competition_code}/standings",
+                    fetched_at=now,
+                    raw=b"{}",
+                    rows=tuple(rows),
+                )
+
+        fd_client = _FakeFootballDataClient()
+        monkeypatch.setattr(
+            "football.product.sync_storage.ProductStorageMixin._fallback_team_id",
+            lambda _self, team, _snap_id, _obs: team_ids[int(team["id"]) - 9000],
+        )
+
+        # 1. Cross-provider recovery: Soccerway NO_STANDINGS_FEED -> football_data_org succeeds.
+        summary = recover_standings(
+            conn,
+            football_data_client=fd_client,
+            data_root=tmp_path,
+            competition=comp_name,
+            limit=5,
+        )
+        assert summary["recovered"] == 1, summary["results"][0]["detail"]
+        assert summary["by_provider"] == {"football_data_org": 1}
+
+        # 2. Idempotent retry: re-running after recovery finds no incomplete work for this comp.
+        retry_summary = recover_standings(
+            conn,
+            football_data_client=fd_client,
+            data_root=tmp_path,
+            competition=comp_name,
+            limit=5,
+        )
+        assert retry_summary["attempted"] == 0
+
+        # 3. Conflicting second-provider snapshot with played regression is rejected INCOMPLETE.
+        regressed = validate_standing_table(
+            "",
+            "",
+            [
+                StandingRowInput(tid, idx + 1, 2, 1, 0, 1, 2, 2, 0, 3)
+                for idx, tid in enumerate(team_ids)
+            ],
+            season_label="2026",
+        )
+        assert regressed is not None
+        _, check = validate_and_persist_standings_snapshot(
+            conn,
+            comp_id,
+            "2026",
+            regressed,
+            "api_football",
+            now + timedelta(minutes=5),
+        )
+        assert check.allowed is False
+        assert check.reason == "PLAYED_REGRESSION"

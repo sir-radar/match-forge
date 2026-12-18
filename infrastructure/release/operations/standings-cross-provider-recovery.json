@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "standings-cross-provider-recovery",
+      "handler": "recover-standings@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Execute bounded cross-provider standings recovery across Soccerway, API-Football, and football-data.org after PR #1550 deployment.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}

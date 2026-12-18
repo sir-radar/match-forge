@@ -739,6 +739,7 @@ def build_parser() -> argparse.ArgumentParser:
     sw_standings.add_argument("--force", action="store_true")
     sw_standings.add_argument("--report", action="store_true")
     sw_standings.add_argument("--dry-run", action="store_true")
+    sw_standings.add_argument("--recover", action="store_true")
     review = commands.add_parser("provider-mapping-review")
     review.add_argument("--provider", choices=("fotmob", "pitchapi"))
     review.add_argument("--limit", type=int, default=100)
@@ -2313,6 +2314,7 @@ def _repair_coverage_gaps(
 def _run_soccerway_standings(args: argparse.Namespace) -> int:
     from football.product.soccerway_standings import (
         plan_standings_recovery,
+        recover_standings,
         standings_coverage_report,
         sync_soccerway_standings,
     )
@@ -2326,6 +2328,33 @@ def _run_soccerway_standings(args: argparse.Namespace) -> int:
                     connection,
                     limit=None if args.all else args.limit,
                     competition=args.competition,
+                )
+            elif getattr(args, "recover", False):
+                sw_client: SoccerwayClient | None = None
+                try:
+                    require_provider_permission(connection, "soccerway")
+                    sw_client = SoccerwayClient(SoccerwaySource())
+                except ProviderSuspendedError:
+                    sw_client = None
+                api_key = os.environ.get("API_FOOTBALL_API_KEY", "").strip()
+                af_client = (
+                    ApiFootballClient(
+                        api_key, request_budget=PostgresApiFootballBudget(args.database_url)
+                    )
+                    if api_key
+                    else None
+                )
+                fd_token = os.environ.get("FOOTBALL_DATA_DOT_ORG_API_TOKEN", "").strip()
+                fd_client = FootballDataOrgClient(fd_token) if fd_token else None
+                summary = recover_standings(
+                    connection,
+                    soccerway_client=sw_client,
+                    api_football_client=af_client,
+                    football_data_client=fd_client,
+                    data_root=getattr(args, "data_root", None),
+                    limit=None if args.all else args.limit,
+                    competition=args.competition,
+                    delay_seconds=max(0, args.delay_ms) / 1000.0,
                 )
             else:
                 require_provider_permission(connection, "soccerway")
@@ -2453,7 +2482,7 @@ def _run_sync_standings(args: argparse.Namespace) -> int:
             JOIN football.providers p ON p.id = cpm.provider_id
             WHERE p.code = 'api_football'
               AND cpm.valid_to IS NULL
-              AND {' AND '.join(filters)}
+              AND {" AND ".join(filters)}
             ORDER BY c.name
             LIMIT %s
             """,
