@@ -294,7 +294,7 @@ def _apply_auto_restriction(
         scope_value=scope_value,
         canonical_level="CONFIRMED_ONLY",
         model_input_level="CONFIRMED_ONLY",
-        policy_version=int(policy_version),
+        policy_version=str(policy_version),
         incident_id=incident_id,
     )
     try:

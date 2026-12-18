@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -16,7 +15,6 @@ from football.product.provider_admission import (
     ProviderDecisionError,
     record_provider_decision,
 )
-from football.product.provider_integrity import policies
 from football.product.provider_integrity.policy import (
     append_incident_event,
     escalate_overdue_incidents,
@@ -24,7 +22,6 @@ from football.product.provider_integrity.policy import (
 )
 from psycopg import Connection
 
-POLICY = policies.load_policy(Path(policies.POLICY_V1))
 DIGEST = hashlib.sha256(b"x").hexdigest()
 
 
@@ -34,7 +31,12 @@ def connection() -> Any:
         psycopg.connect(os.environ["TEST_DATABASE_URL"]) as c,
         c.transaction(force_rollback=True),
     ):
-        policies.register(c, POLICY)
+        c.execute(
+            """INSERT INTO football.provider_integrity_policies (version, sha256, body)
+               VALUES (1, %s, '{"version": 1}')
+               ON CONFLICT (version) DO NOTHING""",
+            (DIGEST,),
+        )
         yield c
 
 
@@ -111,7 +113,7 @@ def test_incident_lifecycle_and_guards(connection: Connection[Any]) -> None:
     inc_id = UUID(str(inc_row[0]))
 
     # Direct state update outside event trigger is refused.
-    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
+    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState), connection.transaction():
         connection.execute(
             "UPDATE football.provider_integrity_incidents "
             "SET current_state = 'RESOLVED' WHERE incident_id = %s",
@@ -119,12 +121,12 @@ def test_incident_lifecycle_and_guards(connection: Connection[Any]) -> None:
         )
 
     # First event must be DETECTED.
-    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
+    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState), connection.transaction():
         append_incident_event(connection, inc_id, kind="CONTAINED", actor="test", reason="bad")
 
     append_incident_event(connection, inc_id, kind="DETECTED", actor="policy:v1", reason="detected")
     # Duplicate open incident on same dedup key is refused.
-    with pytest.raises(psycopg.errors.UniqueViolation):
+    with pytest.raises(psycopg.errors.UniqueViolation), connection.transaction():
         connection.execute(
             """INSERT INTO football.provider_integrity_incidents
                    (provider_code, root_cause_key, scope_kind, scope_value,
@@ -146,7 +148,7 @@ def test_incident_lifecycle_and_guards(connection: Connection[Any]) -> None:
         connection, inc_id, kind="CONTAINED", actor="policy:v1", reason="contained"
     )
     # VERIFYING requires REMEDIATION_EXECUTED.
-    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
+    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState), connection.transaction():
         append_incident_event(connection, inc_id, kind="VERIFYING", actor="op", reason="no receipt")
 
     append_incident_event(
@@ -166,7 +168,7 @@ def test_incident_lifecycle_and_guards(connection: Connection[Any]) -> None:
         started_at=receipt_time - timedelta(minutes=5),
     )
     _finish_assessment(connection, stale_verif)
-    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
+    with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState), connection.transaction():
         append_incident_event(
             connection,
             inc_id,
@@ -254,10 +256,10 @@ def test_automated_decision_and_policy_evaluation(connection: Connection[Any]) -
         expected_control_seq=int(seq2[0]),
         canonical_level="FULL",
         model_input_level="FULL",
-        policy_version=1,
+        policy_version="1",
         incident_id=inc_id[0],
     )
-    with pytest.raises(ProviderDecisionError):
+    with pytest.raises(ProviderDecisionError), connection.transaction():
         record_provider_decision(connection, bad_raise)
 
     # Escalation fires for unacknowledged CRITICAL or overdue incidents.

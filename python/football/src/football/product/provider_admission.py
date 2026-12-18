@@ -203,7 +203,7 @@ class ProviderDecision:
     # The completed assessment that admits a provider registered after rollout.
     assessment_id: str | None = None
     origin: str = "OPERATION"
-    policy_version: int | None = None
+    policy_version: str | None = None
     incident_id: str | None = None
 
     def validate(self) -> None:

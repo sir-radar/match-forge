@@ -353,8 +353,12 @@ BEGIN
         RAISE EXCEPTION 'owner_confirmation_id cannot be verified until reinstatement is enabled'
             USING ERRCODE = 'MFP03';
     END IF;
-    IF NEW.policy_version IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM football.provider_integrity_policies p WHERE p.version = NEW.policy_version
+    IF NEW.policy_version IS NOT NULL AND NOT (
+        NEW.policy_version ~ '^[0-9]+$'
+        AND EXISTS (
+            SELECT 1 FROM football.provider_integrity_policies p
+            WHERE p.version = NEW.policy_version::integer
+        )
     ) THEN
         RAISE EXCEPTION 'unknown provider integrity policy version %', NEW.policy_version
             USING ERRCODE = 'MFP03';

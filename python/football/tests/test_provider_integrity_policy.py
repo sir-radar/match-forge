@@ -51,12 +51,12 @@ def test_automated_provider_decision_payload() -> None:
         scope_value="comp-1",
         canonical_level="CONFIRMED_ONLY",
         model_input_level="CONFIRMED_ONLY",
-        policy_version=1,
+        policy_version="1",
         incident_id="00000000-0000-0000-0000-000000000001",
     )
     payload = decision.payload()
     assert payload["origin"] == "AUTOMATED"
-    assert payload["policy_version"] == 1
+    assert payload["policy_version"] == "1"
     assert payload["incident_id"] == "00000000-0000-0000-0000-000000000001"
 
     bad = ProviderDecision(
