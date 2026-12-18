@@ -262,6 +262,11 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "canonical_identity_consolidations": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "canonical_team_aliases": {
       "domain": "identity",
       "kind": "identity_decision",

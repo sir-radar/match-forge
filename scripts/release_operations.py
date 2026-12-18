@@ -61,6 +61,7 @@ REMEDIATE_RESOLUTION_BACKLOG_HANDLER = "remediate-resolution-backlog@1"
 REMEDIATE_EXTERNAL_PREDICTIONS_BACKLOG_HANDLER = "remediate-external-predictions-backlog@1"
 IDENTITY_STANDINGS_REMEDIATION_HANDLER = "remediate-identity-standings@1"
 IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER = "remediate-identity-standings@2"
+CANONICAL_CONSOLIDATION_HANDLER = "canonical-identity-consolidation@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -480,6 +481,22 @@ HANDLERS = {
         "Inspect the recorded deletion manifest and retention reasons, then retry"
         " the operation from Admin.",
         needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
+    ),
+    CANONICAL_CONSOLIDATION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/canonical_consolidation.py",
+            "python/football/src/football/product/opta_power_rankings_sync.py",
+        ),
+        1,
+        "Confirmed duplicate canonical teams and competitions consolidated with full"
+        " dependency transfer, audit records, physical deletion, and Opta reconciliation.",
+        "Inspect the recorded consolidation report and resume from the saved checkpoint.",
+        needs_migrations=True,
         follows_release=True,
         execution="BOUNDED_STEP",
     ),

@@ -435,6 +435,7 @@ def load_opta_club_observations(
                current_rating, global_rank
         FROM {table}
         WHERE canonical_team_id IS NOT NULL
+          AND mapping_status = 'MATCHED'
         ORDER BY observed_date ASC
         """
     ).fetchall()
@@ -473,6 +474,7 @@ def load_opta_league_observations(
                league_size, rating_source
         FROM {table}
         WHERE canonical_competition_id IS NOT NULL
+          AND mapping_status = 'MATCHED'
         ORDER BY observed_date ASC
         """
     ).fetchall()

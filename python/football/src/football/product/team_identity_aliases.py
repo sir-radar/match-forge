@@ -1234,6 +1234,13 @@ CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
         country="USA",
         team_category="women",
     ),
+    ConfirmedAliasSeed(
+        "Deportivo La Coruna",
+        "Deportivo de A Coruña",
+        "MULTILINGUAL",
+        "Galician/Spanish variant of RC Deportivo de La Coruña",
+        country="Spain",
+    ),
 )
 
 

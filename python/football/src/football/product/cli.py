@@ -891,6 +891,9 @@ def build_parser() -> argparse.ArgumentParser:
     opta_sync.add_argument("--no-derive-leagues", action="store_true")
     opta_sync.add_argument("--coverage-report", action="store_true")
     commands.add_parser("opta-power-rankings-audit")
+    consolidate_cmd = commands.add_parser("consolidate-identities")
+    consolidate_cmd.add_argument("--dry-run", action="store_true")
+    consolidate_cmd.add_argument("--batch-size", type=int, default=100)
     club_strength_eval = commands.add_parser("club-strength-evaluate")
     club_strength_eval.add_argument("--provider", choices=("statsultra",), default="statsultra")
     club_strength_eval.add_argument("--season-start", default="2026-07-01T00:00:00+00:00")
@@ -918,6 +921,7 @@ def main(argv: list[str] | None = None) -> int:
         "club-strength-sync",
         "opta-power-rankings-sync",
         "opta-power-rankings-audit",
+        "consolidate-identities",
         "club-strength-evaluate",
     }:
         return {
@@ -930,6 +934,7 @@ def main(argv: list[str] | None = None) -> int:
             "club-strength-sync": _run_club_strength_sync,
             "opta-power-rankings-sync": _run_opta_power_rankings_sync,
             "opta-power-rankings-audit": _run_opta_power_rankings_audit,
+            "consolidate-identities": _run_consolidate_identities,
             "club-strength-evaluate": _run_club_strength_evaluate,
         }[args.command](args)
     if args.command in {
@@ -4479,6 +4484,21 @@ def _run_opta_power_rankings_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_consolidate_identities(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from football.product.canonical_consolidation import run_canonical_consolidation
+
+    with psycopg.connect(args.database_url) as conn:
+        summaries = run_canonical_consolidation(
+            conn,
+            batch_size=args.batch_size,
+            dry_run=args.dry_run,
+        )
+    print(json.dumps({k: asdict(v) for k, v in summaries.items()}, default=str))
+    return 0
+
+
 def _run_club_strength_evaluate(args: argparse.Namespace) -> int:
     from football.forecasting.club_strength_evaluation import (
         evaluate_current_season_club_strength,
@@ -4495,6 +4515,21 @@ def _run_club_strength_evaluate(args: argparse.Namespace) -> int:
             min_eval_matches=args.min_eval_matches,
         )
     print(json.dumps(report, default=str))
+    return 0
+
+
+def _run_consolidate_identities(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from football.product.canonical_consolidation import run_canonical_consolidation
+
+    with psycopg.connect(args.database_url) as conn:
+        summaries = run_canonical_consolidation(
+            conn,
+            batch_size=args.batch_size,
+            dry_run=args.dry_run,
+        )
+    print(json.dumps({k: asdict(v) for k, v in summaries.items()}, default=str))
     return 0
 
 

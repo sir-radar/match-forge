@@ -1558,6 +1558,9 @@ class Worker:
             operations.IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER: (
                 self.remediate_identity_standings_v2
             ),
+            operations.CANONICAL_CONSOLIDATION_HANDLER: (
+                self.canonical_identity_consolidation
+            ),
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1930,6 +1933,56 @@ class Worker:
             progress,
             running,
             f"Governed duplicate deletion completed: {total_deleted} duplicate fixtures deleted.",
+        )
+
+    def canonical_identity_consolidation(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from dataclasses import asdict
+
+        from football.product.canonical_consolidation import run_canonical_consolidation
+        from football.product.opta_power_rankings_sync import reconcile_opta_identities
+
+        key = operation["id"]
+        try:
+            with self.connect(read_only=False, statement_timeout="300s", lock_timeout="10s") as db:
+                summaries = run_canonical_consolidation(db, batch_size=100, dry_run=False)
+                opta_recon = reconcile_opta_identities(db)
+                db.commit()
+        except Exception as error:
+            progress["error"] = f"{type(error).__name__}: {error}"[:500]
+            self.save(key, progress)
+            raise Block(f"Canonical identity consolidation failed: {progress['error']}") from error
+
+        teams_done = int(progress.get("teams_consolidated", 0)) + summaries["teams"].consolidated
+        comps_done = (
+            int(progress.get("competitions_consolidated", 0))
+            + summaries["competitions"].consolidated
+        )
+        progress["teams_consolidated"] = teams_done
+        progress["competitions_consolidated"] = comps_done
+        report = {
+            "serving_sha": running.get("sha"),
+            "teams": asdict(summaries["teams"]),
+            "competitions": asdict(summaries["competitions"]),
+            "opta_reconciliation": opta_recon,
+        }
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "report.json", report)
+        progress["report"] = report
+        progress["serving_sha"] = running.get("sha")
+        if summaries["teams"].failed > 0 or summaries["competitions"].failed > 0:
+            self.save(key, progress)
+            raise Block("Canonical identity consolidation encountered failures; inspect report.")
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Canonical identity consolidation completed: {teams_done} teams, {comps_done} competitions deleted.",
         )
 
     def remediate_identity_standings(
