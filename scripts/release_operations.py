@@ -67,6 +67,7 @@ IDENTITY_STANDINGS_REMEDIATION_HANDLER = "remediate-identity-standings@1"
 IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER = "remediate-identity-standings@2"
 STANDINGS_RECOVERY_HANDLER = "recover-standings@1"
 CANONICAL_CONSOLIDATION_HANDLER = "canonical-identity-consolidation@1"
+REPAIR_SOCCERVITAL_EVENTS_HANDLER = "repair-soccervital-events@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -944,6 +945,35 @@ HANDLERS = {
             "verify_standings_snapshots",
         ),
         completion_condition="All eligible competitions have recovered standings snapshots or zero recoverable items remain.",
+    ),
+    REPAIR_SOCCERVITAL_EVENTS_HANDLER: Handler(
+        frozenset({"APPROVAL_REQUIRED"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/soccervital_event_repair.py",
+            "python/football/src/football/product/operational_store.py",
+            "python/football/src/football/providers/soccervital.py",
+        ),
+        25,
+        "Zero eligible AUTO_ACCEPTED SoccerVital event observations remain unlinked and zero"
+        " historical NORMALIZED_EVENTS penalty goals remain misclassified.",
+        "Committed batches are idempotent and preserved. Resume the same operation from Admin"
+        " to continue from the remaining candidates.",
+        needs_migrations=False,
+        follows_release=False,
+        execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_provider_mappings"}),
+        write_resources=frozenset({"fixture_observations"}),
+        progress_stages=(
+            "require_approval",
+            "dry_run_inventory",
+            "repair_associations",
+            "repair_penalties",
+            "verify_complete",
+        ),
+        completion_condition="Zero eligible AUTO_ACCEPTED unlinked SoccerVital event matches and zero misclassified historical penalty-goal rows remain.",
     ),
 }
 

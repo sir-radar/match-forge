@@ -436,6 +436,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    repair_sv = commands.add_parser(
+        "repair-soccervital-events",
+        help="Temporary governed repair for SoccerVital event associations and penalty flags",
+    )
+    repair_sv.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply one bounded repair batch (default is read-only dry-run)",
+    )
+    repair_sv.add_argument("--batch-size", type=int, default=25)
+    repair_sv.add_argument(
+        "--scope",
+        choices=("all", "associations", "penalties"),
+        default="all",
+    )
     btfscores_sync = commands.add_parser(
         "btfscores-sync",
         help="BTFScores fixtures, results, and match-detail synchronization",
@@ -1071,6 +1086,7 @@ def main(argv: list[str] | None = None) -> int:
         "soccerway-fixtures",
         "soccervital-sync",
         "soccervital-live",
+        "repair-soccervital-events",
         "btfscores-sync",
         "btfscores-live",
         "refresh-forecasts",
@@ -2805,6 +2821,9 @@ _DATA_OPERATIONS: dict[
     "soccerway-fixtures": lambda connection, args: _soccerway_fixtures(connection, args),
     "soccervital-sync": lambda connection, args: _soccervital_sync_cmd(connection, args),
     "soccervital-live": lambda connection, args: _soccervital_live_cmd(connection, args),
+    "repair-soccervital-events": lambda connection, args: _repair_soccervital_events_cmd(
+        connection, args
+    ),
     "btfscores-sync": lambda connection, args: _btfscores_sync_cmd(connection, args),
     "btfscores-live": lambda connection, args: _btfscores_live_cmd(connection, args),
 }
@@ -2920,6 +2939,19 @@ def _soccervital_live_cmd(
         sync,
         client,
         live_details_limit=args.live_details_limit,
+    )
+
+
+def _repair_soccervital_events_cmd(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    from football.product.soccervital_event_repair import run_repair
+
+    return run_repair(
+        connection,
+        apply=bool(args.apply),
+        batch_size=int(args.batch_size),
+        scope=str(args.scope),
     )
 
 
