@@ -113,6 +113,12 @@ export const api = {
     return response;
   }, { signal }),
   recommendedDay: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/recommended?${query}`, parseRecommendedDay, { signal }),
+  evaluateRecommendedDay: (body: { date: string; timezone: string }, signal?: AbortSignal) =>
+    request("/v1/recommended/evaluate", parseRecommendedDay, {
+      method: "POST",
+      body,
+      signal,
+    }),
   marketReliability: (competitionId: string, signal?: AbortSignal) => request(`/v1/competitions/${encodeURIComponent(competitionId)}/market-reliability`, (value) => {
     const response = parseMarketReliability(value);
     if (response.competition_id !== competitionId) throw new Error("reliability competition mismatch");

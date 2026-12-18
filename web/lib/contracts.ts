@@ -3161,7 +3161,7 @@ export type RecommendedSelection = {
   original_recommended_odds?: number;
   current_odds?: number;
   locked_odds?: number;
-  odds_lifecycle_state?: "DYNAMIC" | "TEMPORARILY_UNAVAILABLE" | "LOCKED";
+  odds_lifecycle_state?: "DYNAMIC" | "TEMPORARILY_UNAVAILABLE" | "LOCKED" | "UNAVAILABLE";
   odds_locked_at?: string;
   odds_lock_reason?: string;
   odds_availability_note?: string;
@@ -3196,6 +3196,14 @@ export type ProbabilityOnlyFixture = {
   top_market_label: string;
 };
 
+export type SnapshotStatus =
+  | "NOT_EVALUATED"
+  | "GENERATING"
+  | "FAILED"
+  | "PUBLISHED"
+  | "PUBLISHED_EMPTY"
+  | "NOT_STARTED";
+
 export type RecommendedDayResponse = {
   date: string;
   timezone: string;
@@ -3203,7 +3211,11 @@ export type RecommendedDayResponse = {
   policy_version: number;
   snapshot_id?: string;
   snapshot_status?: string;
+  evaluation_started_at?: string;
+  data_cutoff_at?: string;
   published_at?: string;
+  failure_reason?: string;
+  revision_number?: number;
   is_empty_snapshot?: boolean;
   odds_provider: RecommendedOddsProviderStatus;
   summary: RecommendedSummary;
@@ -3272,7 +3284,7 @@ function parseRecommendedSelection(rawSel: unknown): RecommendedSelection {
     ...(s.original_recommended_odds === undefined || s.original_recommended_odds === null ? {} : { original_recommended_odds: numeric(s.original_recommended_odds, "original_recommended_odds") }),
     ...(s.current_odds === undefined || s.current_odds === null ? {} : { current_odds: numeric(s.current_odds, "current_odds") }),
     ...(s.locked_odds === undefined || s.locked_odds === null ? {} : { locked_odds: numeric(s.locked_odds, "locked_odds") }),
-    ...(s.odds_lifecycle_state === undefined || s.odds_lifecycle_state === null ? {} : { odds_lifecycle_state: oneOf(s.odds_lifecycle_state, "odds_lifecycle_state", ["DYNAMIC", "TEMPORARILY_UNAVAILABLE", "LOCKED"] as const) }),
+    ...(s.odds_lifecycle_state === undefined || s.odds_lifecycle_state === null ? {} : { odds_lifecycle_state: oneOf(s.odds_lifecycle_state, "odds_lifecycle_state", ["DYNAMIC", "TEMPORARILY_UNAVAILABLE", "LOCKED", "UNAVAILABLE"] as const) }),
     ...(s.odds_locked_at === undefined || s.odds_locked_at === null ? {} : { odds_locked_at: timestamp(s.odds_locked_at, "odds_locked_at") }),
     ...(s.odds_lock_reason === undefined || s.odds_lock_reason === null ? {} : { odds_lock_reason: String(s.odds_lock_reason) }),
     ...(s.odds_availability_note === undefined || s.odds_availability_note === null ? {} : { odds_availability_note: String(s.odds_availability_note) }),
@@ -3291,7 +3303,11 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
     policy_version: integer(root.policy_version, "policy_version", 0),
     ...(root.snapshot_id === undefined || root.snapshot_id === null ? {} : { snapshot_id: String(root.snapshot_id) }),
     ...(root.snapshot_status === undefined || root.snapshot_status === null ? {} : { snapshot_status: String(root.snapshot_status) }),
+    ...(root.evaluation_started_at === undefined || root.evaluation_started_at === null ? {} : { evaluation_started_at: timestamp(root.evaluation_started_at, "evaluation_started_at") }),
+    ...(root.data_cutoff_at === undefined || root.data_cutoff_at === null ? {} : { data_cutoff_at: timestamp(root.data_cutoff_at, "data_cutoff_at") }),
     ...(root.published_at === undefined || root.published_at === null ? {} : { published_at: timestamp(root.published_at, "published_at") }),
+    ...(root.failure_reason === undefined || root.failure_reason === null ? {} : { failure_reason: String(root.failure_reason) }),
+    ...(root.revision_number === undefined || root.revision_number === null ? {} : { revision_number: integer(root.revision_number, "revision_number", 0) }),
     ...(root.is_empty_snapshot === undefined || root.is_empty_snapshot === null ? {} : { is_empty_snapshot: boolean(root.is_empty_snapshot, "is_empty_snapshot") }),
     odds_provider: {
       provider: text(prov.provider, "provider"),

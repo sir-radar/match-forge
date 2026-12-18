@@ -614,4 +614,108 @@ describe("RecommendedPage", () => {
     expect(screen.getByText("Unavailable")).toBeInTheDocument();
     expect(screen.getByTestId("odds-lifecycle-badge")).toHaveTextContent("Locked");
   });
+
+  it("keeps GET strictly read-only, distinguishes lifecycle states, and triggers POST only on Evaluate", async () => {
+    const notEvaluated = baseResponse({
+      snapshot_status: "NOT_EVALUATED",
+      fixtures: [],
+      feature_picks: [],
+      summary: {
+        total_fixtures: 0,
+        qualifying_fixtures: 0,
+        recommended_fixtures: 0,
+        total_recommendations: 0,
+        qualifying_markets_evaluated: 0,
+        odds_matched_markets: 0,
+        probability_only_fixtures: 0,
+      },
+    });
+    const getSpy = vi.spyOn(api, "recommendedDay").mockResolvedValue(notEvaluated);
+    const evalSpy = vi.spyOn(api, "evaluateRecommendedDay").mockResolvedValue(baseResponse({
+      snapshot_status: "PUBLISHED",
+      snapshot_id: "snap-1",
+      published_at: "2026-12-17T10:05:00Z",
+    }));
+
+    render(<RecommendedPage />);
+    await waitFor(() => expect(screen.getByTestId("snapshot-not-evaluated")).toBeInTheDocument());
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(evalSpy).not.toHaveBeenCalled();
+
+    // Navigating dates never triggers evaluateRecommendedDay.
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+    expect(evalSpy).not.toHaveBeenCalled();
+
+    // Clicking Evaluate Recommendations triggers POST once and renders both tabs.
+    fireEvent.click(screen.getByTestId("evaluate-recommendations-btn"));
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    expect(evalSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("tab-one-per-feature"));
+    expect(screen.getByTestId("feature-picks-grid")).toBeInTheDocument();
+  });
+
+  it("distinguishes FAILED, GENERATING, PUBLISHED_EMPTY, and UNAVAILABLE odds state", async () => {
+    const failedResp = baseResponse({
+      snapshot_status: "FAILED",
+      failure_reason: "Odds provider timed out",
+      fixtures: [],
+      feature_picks: [],
+      summary: {
+        total_fixtures: 0,
+        qualifying_fixtures: 0,
+        recommended_fixtures: 0,
+        total_recommendations: 0,
+        qualifying_markets_evaluated: 0,
+        odds_matched_markets: 0,
+        probability_only_fixtures: 0,
+      },
+    });
+    const emptyPublished = baseResponse({
+      snapshot_status: "PUBLISHED_EMPTY",
+      is_empty_snapshot: true,
+      published_at: "2026-12-17T10:05:00Z",
+      fixtures: [],
+      feature_picks: [],
+      summary: {
+        total_fixtures: 12,
+        qualifying_fixtures: 0,
+        recommended_fixtures: 0,
+        total_recommendations: 0,
+        qualifying_markets_evaluated: 0,
+        odds_matched_markets: 0,
+        probability_only_fixtures: 0,
+      },
+    });
+
+    vi.spyOn(api, "recommendedDay").mockResolvedValueOnce(failedResp);
+    const evalSpy = vi.spyOn(api, "evaluateRecommendedDay").mockResolvedValueOnce(emptyPublished);
+
+    render(<RecommendedPage />);
+    await waitFor(() => expect(screen.getByTestId("snapshot-failed")).toBeInTheDocument());
+    expect(screen.getByText(/Odds provider timed out/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("retry-evaluation-btn"));
+    await waitFor(() => expect(screen.getByTestId("snapshot-published-empty")).toBeInTheDocument());
+    expect(evalSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Evaluated — no eligible recommendations")).toBeInTheDocument();
+  });
+
+  it("renders a published item with UNAVAILABLE odds state without fabricating odds", async () => {
+    const base = baseResponse({ snapshot_status: "PUBLISHED" });
+    base.fixtures[0].selections[0] = {
+      ...base.fixtures[0].selections[0],
+      decimal_odds: 0,
+      implied_probability_pct: 0,
+      estimated_ev_pct: 0,
+      odds_lifecycle_state: "UNAVAILABLE",
+      odds_availability_note: "Odds state record unavailable.",
+    };
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(base);
+
+    render(<RecommendedPage />);
+    await waitFor(() => expect(screen.getByTestId("recommended-fixture-fix-1")).toBeInTheDocument());
+    expect(screen.getByText("Odds unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+  });
 });

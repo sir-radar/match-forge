@@ -17,14 +17,21 @@ const (
 	dailySnapshotDefaultScope = "DEFAULT"
 	dailyStrategyVersion      = "v1"
 
-	SnapshotStatusNotStarted = "NOT_STARTED"
-	SnapshotStatusGenerating = "GENERATING"
-	SnapshotStatusFailed     = "FAILED"
-	SnapshotStatusPublished  = "PUBLISHED"
+	SnapshotStatusNotStarted     = "NOT_STARTED"
+	SnapshotStatusNotEvaluated   = "NOT_EVALUATED"
+	SnapshotStatusGenerating     = "GENERATING"
+	SnapshotStatusFailed         = "FAILED"
+	SnapshotStatusPublished      = "PUBLISHED"
+	SnapshotStatusPublishedEmpty = "PUBLISHED_EMPTY"
 
 	OddsStateDynamic                = "DYNAMIC"
 	OddsStateTemporarilyUnavailable = "TEMPORARILY_UNAVAILABLE"
 	OddsStateLocked                 = "LOCKED"
+	OddsStateUnavailable            = "UNAVAILABLE"
+
+	EvaluationTriggerExplicitUser        = "EXPLICIT_USER"
+	EvaluationTriggerAuditedRevision     = "AUDITED_REVISION"
+	EvaluationTriggerHistoricalRecovery = "HISTORICAL_RECOVERY"
 
 	LockReasonFixtureStarted            = "FIXTURE_STARTED"
 	LockReasonFixtureFinished           = "FIXTURE_FINISHED"
@@ -68,6 +75,15 @@ type DailyRecommendationSnapshot struct {
 	PublishedAt                *time.Time
 	FailureReason              *string
 	GenerationAttempt          int
+	RevisionNumber             int
+	IsActive                   bool
+	SupersedesSnapshotID       *string
+	SupersededBySnapshotID     *string
+	SupersededAt               *time.Time
+	RevisionReason             *string
+	RevisionAuthorizedBy       *string
+	DataCutoffAt               *time.Time
+	EvaluationTrigger          string
 }
 
 // DailyRecommendationItem is an immutable published recommendation decision for either
@@ -244,6 +260,7 @@ type dailySnapshotClaimResult struct {
 
 type dailyRecommendationSnapshotStore interface {
 	LoadPublishedDailyRecommendationSnapshot(ctx context.Context, date, timezone, scope string) (*DailyRecommendationSnapshotBundle, error)
+	LoadActiveDailyRecommendationSnapshotState(ctx context.Context, date, timezone, scope string) (*DailyRecommendationSnapshotBundle, error)
 	ClaimDailyRecommendationGeneration(ctx context.Context, date, timezone, scope string, now time.Time, staleTimeout time.Duration) (dailySnapshotClaimResult, error)
 	PublishDailyRecommendationSnapshot(ctx context.Context, snapshotID string, attempt int, header DailyRecommendationSnapshot, items []DailyRecommendationItem, oddsStates []DailyRecommendationOddsState) (*DailyRecommendationSnapshotBundle, error)
 	MarkDailyRecommendationGenerationFailed(ctx context.Context, snapshotID string, attempt int, reason string) error
@@ -517,13 +534,23 @@ func dailySnapshotLockKey(date, timezone, scope string) string {
 	return "daily_rec_snapshot:" + date + "|" + timezone + "|" + scope
 }
 
-// LoadPublishedDailyRecommendationSnapshot loads the authoritative PUBLISHED snapshot
+// LoadPublishedDailyRecommendationSnapshot loads the authoritative active PUBLISHED snapshot
 // for (date, timezone, scope), or returns nil, nil if none is published yet.
 func (store *PostgresProductStore) LoadPublishedDailyRecommendationSnapshot(
 	ctx context.Context,
 	date, timezone, scope string,
 ) (*DailyRecommendationSnapshotBundle, error) {
 	return loadPublishedSnapshotWithQuerier(ctx, store.pool, date, timezone, scope)
+}
+
+// LoadActiveDailyRecommendationSnapshotState loads the active snapshot header (any status:
+// GENERATING, FAILED, or PUBLISHED) for (date, timezone, scope), and loads its items when PUBLISHED.
+// Returns nil, nil when the date has never been evaluated.
+func (store *PostgresProductStore) LoadActiveDailyRecommendationSnapshotState(
+	ctx context.Context,
+	date, timezone, scope string,
+) (*DailyRecommendationSnapshotBundle, error) {
+	return loadActiveSnapshotStateWithQuerier(ctx, store.pool, date, timezone, scope, false)
 }
 
 func loadPublishedSnapshotWithQuerier(
@@ -534,8 +561,24 @@ func loadPublishedSnapshotWithQuerier(
 	},
 	date, timezone, scope string,
 ) (*DailyRecommendationSnapshotBundle, error) {
+	return loadActiveSnapshotStateWithQuerier(ctx, q, date, timezone, scope, true)
+}
+
+func loadActiveSnapshotStateWithQuerier(
+	ctx context.Context,
+	q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	},
+	date, timezone, scope string,
+	publishedOnly bool,
+) (*DailyRecommendationSnapshotBundle, error) {
 	var snap DailyRecommendationSnapshot
 	var probOnlyRaw, summaryMetaRaw []byte
+	statusClause := ""
+	if publishedOnly {
+		statusClause = "AND generation_status = 'PUBLISHED'"
+	}
 	err := q.QueryRow(ctx, `
 		SELECT snapshot_id::text, recommendation_date::text, timezone, scope, generation_status,
 		       policy_version, global_default_threshold_pct, model_version_summary, strategy_version,
@@ -543,12 +586,15 @@ func loadPublishedSnapshotWithQuerier(
 		       total_fixtures, qualifying_fixtures, recommended_fixtures, total_recommendations,
 		       qualifying_markets_evaluated, odds_matched_markets,
 		       probability_only_fixtures_json, summary_metadata_json, is_empty,
-		       generation_started_at, generated_at, published_at, failure_reason, generation_attempt
+		       generation_started_at, generated_at, published_at, failure_reason, generation_attempt,
+		       revision_number, is_active, supersedes_snapshot_id::text, superseded_by_snapshot_id::text,
+		       superseded_at, revision_reason, revision_authorized_by, data_cutoff_at, evaluation_trigger
 		FROM football.daily_recommendation_snapshots
 		WHERE recommendation_date = $1::date
 		  AND timezone = $2
 		  AND scope = $3
-		  AND generation_status = 'PUBLISHED'
+		  AND is_active = true
+		  `+statusClause+`
 	`, date, timezone, scope).Scan(
 		&snap.SnapshotID, &snap.RecommendationDate, &snap.Timezone, &snap.Scope, &snap.GenerationStatus,
 		&snap.PolicyVersion, &snap.GlobalDefaultThresholdPct, &snap.ModelVersionSummary, &snap.StrategyVersion,
@@ -557,6 +603,8 @@ func loadPublishedSnapshotWithQuerier(
 		&snap.QualifyingMarketsEvaluated, &snap.OddsMatchedMarkets,
 		&probOnlyRaw, &summaryMetaRaw, &snap.IsEmpty,
 		&snap.GenerationStartedAt, &snap.GeneratedAt, &snap.PublishedAt, &snap.FailureReason, &snap.GenerationAttempt,
+		&snap.RevisionNumber, &snap.IsActive, &snap.SupersedesSnapshotID, &snap.SupersededBySnapshotID,
+		&snap.SupersededAt, &snap.RevisionReason, &snap.RevisionAuthorizedBy, &snap.DataCutoffAt, &snap.EvaluationTrigger,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -573,6 +621,15 @@ func loadPublishedSnapshotWithQuerier(
 		snap.ProbabilityOnlyFixtures = []ProbabilityOnlyFixture{}
 	}
 	snap.SummaryMetadataJSON = summaryMetaRaw
+
+	bundle := &DailyRecommendationSnapshotBundle{
+		Snapshot:   snap,
+		Items:      make([]DailyRecommendationItem, 0),
+		OddsByItem: make(map[string]DailyRecommendationOddsState),
+	}
+	if snap.GenerationStatus != SnapshotStatusPublished {
+		return bundle, nil
+	}
 
 	rows, err := q.Query(ctx, `
 		SELECT i.item_id::text, i.snapshot_id::text, i.strategy_id, i.fixture_id::text,
@@ -598,7 +655,7 @@ func loadPublishedSnapshotWithQuerier(
 		       o.locked_odds, o.locked_odds_provider, o.locked_bookmaker_key, o.locked_bookmaker_name,
 		       o.locked_odds_observed_at, o.odds_locked_at, o.lock_reason, o.updated_at
 		FROM football.daily_recommendation_items i
-		JOIN football.daily_recommendation_odds_state o ON o.item_id = i.item_id
+		LEFT JOIN football.daily_recommendation_odds_state o ON o.item_id = i.item_id
 		WHERE i.snapshot_id = $1::uuid
 		ORDER BY i.strategy_id ASC, i.fixture_rank_order ASC, i.rank_position ASC, i.item_id ASC
 	`, snap.SnapshotID)
@@ -607,11 +664,6 @@ func loadPublishedSnapshotWithQuerier(
 	}
 	defer rows.Close()
 
-	bundle := &DailyRecommendationSnapshotBundle{
-		Snapshot:   snap,
-		Items:      make([]DailyRecommendationItem, 0),
-		OddsByItem: make(map[string]DailyRecommendationOddsState),
-	}
 	for rows.Next() {
 		item, odds, scanErr := scanDailySnapshotItemRow(rows)
 		if scanErr != nil {
@@ -630,6 +682,8 @@ func scanDailySnapshotItemRow(row interface{ Scan(...any) error }) (DailyRecomme
 	var item DailyRecommendationItem
 	var odds DailyRecommendationOddsState
 	var compRaw, fixRaw, qualRaw, reasonsRaw, alignRaw, metaRaw []byte
+	var oddsLifecycleState *string
+	var oddsUpdatedAt *time.Time
 	if err := row.Scan(
 		&item.ItemID, &item.SnapshotID, &item.StrategyID, &item.FixtureID,
 		&item.RecommendationDate, &item.Timezone,
@@ -647,14 +701,28 @@ func scanDailySnapshotItemRow(row interface{ Scan(...any) error }) (DailyRecomme
 		&item.OriginalRecommendedOdds, &item.OriginalOddsProvider, &item.OriginalBookmakerKey, &item.OriginalBookmakerName,
 		&item.OriginalOddsObservedAt, &item.OriginalImpliedProbabilityPct, &item.OriginalEstimatedEVPct,
 		&item.GeneratedAt, &item.PublishedAt,
-		&odds.OddsLifecycleState,
+		&oddsLifecycleState,
 		&odds.CurrentOdds, &odds.CurrentOddsProvider, &odds.CurrentBookmakerKey, &odds.CurrentBookmakerName,
 		&odds.CurrentOddsObservedAt, &odds.CurrentOddsUpdatedAt, &odds.CurrentImpliedProbabilityPct, &odds.CurrentEstimatedEVPct,
 		&odds.AvailabilityNote,
 		&odds.LockedOdds, &odds.LockedOddsProvider, &odds.LockedBookmakerKey, &odds.LockedBookmakerName,
-		&odds.LockedOddsObservedAt, &odds.OddsLockedAt, &odds.LockReason, &odds.UpdatedAt,
+		&odds.LockedOddsObservedAt, &odds.OddsLockedAt, &odds.LockReason, &oddsUpdatedAt,
 	); err != nil {
 		return DailyRecommendationItem{}, DailyRecommendationOddsState{}, err
+	}
+	if oddsLifecycleState != nil && strings.TrimSpace(*oddsLifecycleState) != "" {
+		odds.OddsLifecycleState = *oddsLifecycleState
+	} else {
+		odds.OddsLifecycleState = OddsStateUnavailable
+		if odds.AvailabilityNote == nil {
+			note := "Odds state record unavailable."
+			odds.AvailabilityNote = &note
+		}
+	}
+	if oddsUpdatedAt != nil {
+		odds.UpdatedAt = *oddsUpdatedAt
+	} else {
+		odds.UpdatedAt = item.PublishedAt
 	}
 	if len(compRaw) > 0 {
 		_ = json.Unmarshal(compRaw, &item.CompetitionSnapshot)
@@ -727,6 +795,7 @@ func (store *PostgresProductStore) ClaimDailyRecommendationGeneration(
 		WHERE recommendation_date = $1::date
 		  AND timezone = $2
 		  AND scope = $3
+		  AND is_active = true
 	`, date, timezone, scope).Scan(&snapshotID, &status, &startedAt, &attempt)
 
 	nowUTC := now.UTC()
@@ -735,10 +804,10 @@ func (store *PostgresProductStore) ClaimDailyRecommendationGeneration(
 		err = tx.QueryRow(ctx, `
 			INSERT INTO football.daily_recommendation_snapshots (
 				recommendation_date, timezone, scope, generation_status,
-				generation_started_at, generation_attempt, updated_at
-			) VALUES ($1::date, $2, $3, 'GENERATING', $4, $5, $4)
+				generation_started_at, data_cutoff_at, evaluation_trigger, generation_attempt, updated_at
+			) VALUES ($1::date, $2, $3, 'GENERATING', $4, $4, $5, $6, $4)
 			RETURNING snapshot_id::text
-		`, date, timezone, scope, nowUTC, attempt).Scan(&snapshotID)
+		`, date, timezone, scope, nowUTC, EvaluationTriggerExplicitUser, attempt).Scan(&snapshotID)
 		if err != nil {
 			return dailySnapshotClaimResult{}, productQueryError(err)
 		}
@@ -774,12 +843,15 @@ func (store *PostgresProductStore) ClaimDailyRecommendationGeneration(
 		UPDATE football.daily_recommendation_snapshots
 		SET generation_status = 'GENERATING',
 		    generation_started_at = $2,
+		    data_cutoff_at = $2,
+		    evaluation_trigger = $4,
 		    failure_reason = NULL,
 		    generation_attempt = $3,
 		    updated_at = $2
 		WHERE snapshot_id = $1::uuid
 		  AND generation_status <> 'PUBLISHED'
-	`, snapshotID, nowUTC, nextAttempt); err != nil {
+		  AND is_active = true
+	`, snapshotID, nowUTC, nextAttempt, EvaluationTriggerExplicitUser); err != nil {
 		return dailySnapshotClaimResult{}, productQueryError(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -834,6 +906,72 @@ func (store *PostgresProductStore) PublishDailyRecommendationSnapshot(
 		return nil, fmt.Errorf("snapshot generation attempt %d superseded by attempt %d", attempt, currentAttempt)
 	}
 
+	if err := insertSnapshotItemsAndOdds(ctx, tx, snapshotID, items, oddsStates); err != nil {
+		return nil, err
+	}
+
+	probOnlyJSON, _ := json.Marshal(header.ProbabilityOnlyFixtures)
+	if len(probOnlyJSON) == 0 {
+		probOnlyJSON = []byte("[]")
+	}
+	trigger := fallbackNonEmpty(header.EvaluationTrigger, EvaluationTriggerExplicitUser)
+	if _, err := tx.Exec(ctx, `
+		UPDATE football.daily_recommendation_snapshots
+		SET generation_status = 'PUBLISHED',
+		    policy_version = $2,
+		    global_default_threshold_pct = $3,
+		    model_version_summary = $4,
+		    strategy_version = $5,
+		    odds_provider = $6,
+		    odds_bookmaker_key = $7,
+		    odds_bookmaker_name = $8,
+		    total_fixtures = $9,
+		    qualifying_fixtures = $10,
+		    recommended_fixtures = $11,
+		    total_recommendations = $12,
+		    qualifying_markets_evaluated = $13,
+		    odds_matched_markets = $14,
+		    probability_only_fixtures_json = $15::jsonb,
+		    summary_metadata_json = $16::jsonb,
+		    is_empty = $17,
+		    generated_at = $18,
+		    published_at = $19,
+		    data_cutoff_at = COALESCE($21, data_cutoff_at, $18),
+		    evaluation_trigger = $22,
+		    failure_reason = NULL,
+		    updated_at = $19
+		WHERE snapshot_id = $1::uuid
+		  AND generation_status = 'GENERATING'
+		  AND generation_attempt = $20
+	`,
+		snapshotID,
+		header.PolicyVersion, header.GlobalDefaultThresholdPct, header.ModelVersionSummary, header.StrategyVersion,
+		header.OddsProvider, header.OddsBookmakerKey, header.OddsBookmakerName,
+		header.TotalFixtures, header.QualifyingFixtures, header.RecommendedFixtures, header.TotalRecommendations,
+		header.QualifyingMarketsEvaluated, header.OddsMatchedMarkets,
+		string(probOnlyJSON), defaultJSONString(header.SummaryMetadataJSON, "{}"), header.IsEmpty,
+		header.GeneratedAt, header.PublishedAt, attempt, header.DataCutoffAt, trigger,
+	); err != nil {
+		return nil, productQueryError(err)
+	}
+
+	bundle, err := loadPublishedSnapshotWithQuerier(ctx, tx, header.RecommendationDate, header.Timezone, header.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, productQueryError(err)
+	}
+	return bundle, nil
+}
+
+func insertSnapshotItemsAndOdds(
+	ctx context.Context,
+	tx pgx.Tx,
+	snapshotID string,
+	items []DailyRecommendationItem,
+	oddsStates []DailyRecommendationOddsState,
+) error {
 	for idx, item := range items {
 		compJSON, _ := json.Marshal(item.CompetitionSnapshot)
 		fixJSON, _ := json.Marshal(item.FixtureSnapshot)
@@ -843,7 +981,7 @@ func (store *PostgresProductStore) PublishDailyRecommendationSnapshot(
 			alignJSON, _ = json.Marshal(item.Alignment)
 		}
 		var itemID string
-		err = tx.QueryRow(ctx, `
+		err := tx.QueryRow(ctx, `
 			INSERT INTO football.daily_recommendation_items (
 				snapshot_id, strategy_id, fixture_id, recommendation_date, timezone,
 				competition_id, competition_name, competition_country, competition_continent, competition_season, competition_snapshot_json,
@@ -887,7 +1025,7 @@ func (store *PostgresProductStore) PublishDailyRecommendationSnapshot(
 			item.GeneratedAt.UTC(), item.PublishedAt.UTC(),
 		).Scan(&itemID)
 		if err != nil {
-			return nil, productQueryError(err)
+			return productQueryError(err)
 		}
 
 		odds := oddsStates[idx]
@@ -897,68 +1035,167 @@ func (store *PostgresProductStore) PublishDailyRecommendationSnapshot(
 				original_recommended_odds, original_odds_provider, original_bookmaker_key, original_bookmaker_name, original_odds_observed_at,
 				current_odds, current_odds_provider, current_bookmaker_key, current_bookmaker_name,
 				current_odds_observed_at, current_odds_updated_at, current_implied_probability_pct, current_estimated_ev_pct,
-				availability_note, updated_at
+				availability_note, locked_odds, locked_odds_provider, locked_bookmaker_key, locked_bookmaker_name,
+				locked_odds_observed_at, odds_locked_at, lock_reason, updated_at
 			) VALUES (
 				$1::uuid, $2::uuid, $3, $4, $5,
 				$6, $7, $8, $9, $10,
 				$11, $12, $13, $14,
 				$15, $16, $17, $18,
-				$19, $20
+				$19, $20, $21, $22, $23,
+				$24, $25, $26, $27
 			)
 		`,
 			itemID, item.FixtureID, item.MarketID, item.SelectionKey, odds.OddsLifecycleState,
 			odds.OriginalRecommendedOdds, odds.OriginalOddsProvider, odds.OriginalBookmakerKey, odds.OriginalBookmakerName, odds.OriginalOddsObservedAt,
 			odds.CurrentOdds, odds.CurrentOddsProvider, odds.CurrentBookmakerKey, odds.CurrentBookmakerName,
 			odds.CurrentOddsObservedAt, odds.CurrentOddsUpdatedAt, odds.CurrentImpliedProbabilityPct, odds.CurrentEstimatedEVPct,
-			odds.AvailabilityNote, odds.UpdatedAt.UTC(),
+			odds.AvailabilityNote, odds.LockedOdds, odds.LockedOddsProvider, odds.LockedBookmakerKey, odds.LockedBookmakerName,
+			odds.LockedOddsObservedAt, odds.OddsLockedAt, odds.LockReason, odds.UpdatedAt.UTC(),
 		); err != nil {
-			return nil, productQueryError(err)
+			return productQueryError(err)
 		}
 	}
+	return nil
+}
 
+// SupersedeAndPublishDailyRecommendationSnapshot performs an explicit, auditable revision of an
+// existing active snapshot while preserving the original snapshot and its full lineage.
+func (store *PostgresProductStore) SupersedeAndPublishDailyRecommendationSnapshot(
+	ctx context.Context,
+	date, timezone, scope, reason, authorizedBy, trigger string,
+	header DailyRecommendationSnapshot,
+	items []DailyRecommendationItem,
+	oddsStates []DailyRecommendationOddsState,
+) (*DailyRecommendationSnapshotBundle, error) {
+	reason = strings.TrimSpace(reason)
+	authorizedBy = strings.TrimSpace(authorizedBy)
+	if reason == "" || authorizedBy == "" {
+		return nil, fmt.Errorf("revision_reason and revision_authorized_by are required")
+	}
+	if strings.TrimSpace(trigger) == "" {
+		trigger = EvaluationTriggerAuditedRevision
+	}
+
+	tx, err := store.pool.Begin(ctx)
+	if err != nil {
+		return nil, productQueryError(err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, dailySnapshotLockKey(date, timezone, scope)); err != nil {
+		return nil, productQueryError(err)
+	}
+
+	var prevID string
+	var prevStatus string
+	var prevRevision int
+	err = tx.QueryRow(ctx, `
+		SELECT snapshot_id::text, generation_status, revision_number
+		FROM football.daily_recommendation_snapshots
+		WHERE recommendation_date = $1::date
+		  AND timezone = $2
+		  AND scope = $3
+		  AND is_active = true
+	`, date, timezone, scope).Scan(&prevID, &prevStatus, &prevRevision)
+	hasPrev := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, productQueryError(err)
+	}
+
+	nextRevision := 1
+	var supersedesID *string
+	if hasPrev {
+		nextRevision = prevRevision + 1
+		supersedesID = &prevID
+	}
+
+	nowUTC := time.Now().UTC()
+	if header.GeneratedAt == nil {
+		header.GeneratedAt = &nowUTC
+	}
+	if header.PublishedAt == nil {
+		header.PublishedAt = &nowUTC
+	}
+	if header.DataCutoffAt == nil {
+		header.DataCutoffAt = header.PublishedAt
+	}
 	probOnlyJSON, _ := json.Marshal(header.ProbabilityOnlyFixtures)
 	if len(probOnlyJSON) == 0 {
 		probOnlyJSON = []byte("[]")
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE football.daily_recommendation_snapshots
-		SET generation_status = 'PUBLISHED',
-		    policy_version = $2,
-		    global_default_threshold_pct = $3,
-		    model_version_summary = $4,
-		    strategy_version = $5,
-		    odds_provider = $6,
-		    odds_bookmaker_key = $7,
-		    odds_bookmaker_name = $8,
-		    total_fixtures = $9,
-		    qualifying_fixtures = $10,
-		    recommended_fixtures = $11,
-		    total_recommendations = $12,
-		    qualifying_markets_evaluated = $13,
-		    odds_matched_markets = $14,
-		    probability_only_fixtures_json = $15::jsonb,
-		    summary_metadata_json = $16::jsonb,
-		    is_empty = $17,
-		    generated_at = $18,
-		    published_at = $19,
-		    failure_reason = NULL,
-		    updated_at = $19
-		WHERE snapshot_id = $1::uuid
-		  AND generation_status = 'GENERATING'
-		  AND generation_attempt = $20
+
+	var newSnapshotID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO football.daily_recommendation_snapshots (
+			recommendation_date, timezone, scope, generation_status,
+			policy_version, global_default_threshold_pct, model_version_summary, strategy_version,
+			odds_provider, odds_bookmaker_key, odds_bookmaker_name,
+			total_fixtures, qualifying_fixtures, recommended_fixtures, total_recommendations,
+			qualifying_markets_evaluated, odds_matched_markets,
+			probability_only_fixtures_json, summary_metadata_json, is_empty,
+			generation_started_at, generated_at, published_at, data_cutoff_at,
+			evaluation_trigger, generation_attempt, revision_number, is_active,
+			supersedes_snapshot_id, revision_reason, revision_authorized_by, updated_at
+		) VALUES (
+			$1::date, $2, $3, 'GENERATING',
+			$4, $5, $6, $7,
+			$8, $9, $10,
+			$11, $12, $13, $14,
+			$15, $16,
+			$17::jsonb, $18::jsonb, $19,
+			$20, $21, $22, $23,
+			$24, 1, $25, false,
+			$26::uuid, $27, $28, $22
+		)
+		RETURNING snapshot_id::text
 	`,
-		snapshotID,
-		header.PolicyVersion, header.GlobalDefaultThresholdPct, header.ModelVersionSummary, header.StrategyVersion,
+		date, timezone, scope,
+		header.PolicyVersion, header.GlobalDefaultThresholdPct, header.ModelVersionSummary, fallbackNonEmpty(header.StrategyVersion, dailyStrategyVersion),
 		header.OddsProvider, header.OddsBookmakerKey, header.OddsBookmakerName,
 		header.TotalFixtures, header.QualifyingFixtures, header.RecommendedFixtures, header.TotalRecommendations,
 		header.QualifyingMarketsEvaluated, header.OddsMatchedMarkets,
-		string(probOnlyJSON), defaultJSONString(header.SummaryMetadataJSON, "{}"), header.IsEmpty,
-		header.GeneratedAt, header.PublishedAt, attempt,
-	); err != nil {
+		string(probOnlyJSON), defaultJSONString(header.SummaryMetadataJSON, "{}"), len(items) == 0,
+		header.GeneratedAt, header.GeneratedAt, header.PublishedAt, header.DataCutoffAt,
+		trigger, nextRevision,
+		supersedesID, reason, authorizedBy,
+	).Scan(&newSnapshotID)
+	if err != nil {
 		return nil, productQueryError(err)
 	}
 
-	bundle, err := loadPublishedSnapshotWithQuerier(ctx, tx, header.RecommendationDate, header.Timezone, header.Scope)
+	if hasPrev {
+		if _, err := tx.Exec(ctx, `
+			UPDATE football.daily_recommendation_snapshots
+			SET is_active = false,
+			    superseded_by_snapshot_id = $2::uuid,
+			    superseded_at = $3,
+			    revision_reason = $4,
+			    revision_authorized_by = $5,
+			    updated_at = $3
+			WHERE snapshot_id = $1::uuid
+		`, prevID, newSnapshotID, nowUTC, reason, authorizedBy); err != nil {
+			return nil, productQueryError(err)
+		}
+	}
+
+	if err := insertSnapshotItemsAndOdds(ctx, tx, newSnapshotID, items, oddsStates); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE football.daily_recommendation_snapshots
+		SET generation_status = 'PUBLISHED',
+		    is_active = true,
+		    updated_at = $2
+		WHERE snapshot_id = $1::uuid
+	`, newSnapshotID, nowUTC); err != nil {
+		return nil, productQueryError(err)
+	}
+
+	bundle, err := loadPublishedSnapshotWithQuerier(ctx, tx, date, timezone, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -967,6 +1204,184 @@ func (store *PostgresProductStore) PublishDailyRecommendationSnapshot(
 	}
 	return bundle, nil
 }
+
+// RecoverDailySnapshotFromDecisionSnapshots idempotently reconstructs a daily snapshot
+// (both STANDARD and ONE_PICK_PER_FEATURE) from retained immutable recommendation_decision_snapshots
+// without rerunning current models. Returns an error if no retained selected decisions exist.
+func (store *PostgresProductStore) RecoverDailySnapshotFromDecisionSnapshots(
+	ctx context.Context,
+	date, timezone, scope, reason, authorizedBy string,
+	now time.Time,
+) (*DailyRecommendationSnapshotBundle, error) {
+	existing, err := store.LoadActiveDailyRecommendationSnapshotState(ctx, date, timezone, scope)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil && existing.Snapshot.GenerationStatus == SnapshotStatusPublished &&
+		existing.Snapshot.EvaluationTrigger == EvaluationTriggerHistoricalRecovery &&
+		!existing.Snapshot.IsEmpty {
+		return existing, nil
+	}
+
+	rows, err := store.pool.Query(ctx, `
+		SELECT d.strategy_id, d.policy_version, d.threshold_pct, d.fixture_id::text,
+		       d.kickoff_at, d.decision_at, d.forecast_id::text, d.model_id, d.model_version,
+		       d.feature_key, d.market_id, d.selection_key, d.raw_probability,
+		       d.odds_provider, d.decimal_odds, d.odds_observed_at,
+		       COALESCE(d.ranking_position, 1),
+		       COALESCE(pf.competition_id::text, ''), COALESCE(c.name, 'Unknown Competition'),
+		       COALESCE(c.country, ''), COALESCE(c.continent, ''), COALESCE(c.season_label, ''),
+		       COALESCE(pf.home_team_id::text, ''), COALESCE(ht.name, 'Home Team'),
+		       COALESCE(pf.away_team_id::text, ''), COALESCE(at.name, 'Away Team'),
+		       COALESCE(pf.status, 'SCHEDULED'), pf.home_score, pf.away_score, COALESCE(pf.result_score_basis, '')
+		FROM football.recommendation_decision_snapshots d
+		LEFT JOIN football.product_fixtures pf ON pf.fixture_id = d.fixture_id
+		LEFT JOIN football.product_competitions c ON c.competition_id = pf.competition_id
+		LEFT JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
+		LEFT JOIN football.product_teams at ON at.team_id = pf.away_team_id
+		WHERE d.matchday_date = $1::date
+		  AND d.matchday_timezone = $2
+		  AND d.decision_status = 'SELECTED'
+		ORDER BY d.strategy_id ASC, d.kickoff_at ASC, COALESCE(d.ranking_position, 1) ASC, d.snapshot_id ASC
+	`, date, timezone)
+	if err != nil {
+		return nil, productQueryError(err)
+	}
+	defer rows.Close()
+
+	nowUTC := now.UTC()
+	var items []DailyRecommendationItem
+	var oddsStates []DailyRecommendationOddsState
+	var policyVer int64
+	var thresholdPct float64
+	modelSet := make(map[string]struct{})
+	recFixSet := make(map[string]struct{})
+	var earliestDecision *time.Time
+
+	for rows.Next() {
+		var strategyID, fixID, forecastID, modelID, modelVersion, featureKey, marketID, selKey string
+		var kickoffAt, decisionAt time.Time
+		var rawProb float64
+		var oddsProvider *string
+		var decOdds *float64
+		var oddsObs *time.Time
+		var rankPos int
+		var compID, compName, compCountry, compContinent, compSeason string
+		var homeID, homeName, awayID, awayName, fixStatus, scoreBasis string
+		var homeScore, awayScore *int
+		var pVer int64
+		var thresh float64
+		if scanErr := rows.Scan(
+			&strategyID, &pVer, &thresh, &fixID,
+			&kickoffAt, &decisionAt, &forecastID, &modelID, &modelVersion,
+			&featureKey, &marketID, &selKey, &rawProb,
+			&oddsProvider, &decOdds, &oddsObs,
+			&rankPos,
+			&compID, &compName, &compCountry, &compContinent, &compSeason,
+			&homeID, &homeName, &awayID, &awayName,
+			&fixStatus, &homeScore, &awayScore, &scoreBasis,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		if policyVer == 0 {
+			policyVer = pVer
+			thresholdPct = thresh
+		}
+		if earliestDecision == nil || decisionAt.Before(*earliestDecision) {
+			t := decisionAt.UTC()
+			earliestDecision = &t
+		}
+		modelSet[modelID+":"+modelVersion] = struct{}{}
+		recFixSet[fixID] = struct{}{}
+		if compID == "" {
+			compID = fixID
+		}
+		if homeID == "" {
+			homeID = fixID
+		}
+		if awayID == "" {
+			awayID = fixID
+		}
+		comp := Competition{ID: compID, Name: compName, Country: compCountry, Continent: compContinent, Season: compSeason, Sources: map[string][]string{}}
+		fix := Fixture{
+			ID: fixID, KickoffAt: kickoffAt.UTC(), Status: fixStatus,
+			Home: Team{ID: homeID, Name: homeName}, Away: Team{ID: awayID, Name: awayName},
+			HomeScore: homeScore, AwayScore: awayScore, ResultScoreBasis: scoreBasis,
+			GoalScorers: []LiveEvent{},
+		}
+		probPct := math.Round(rawProb*10000.0) / 100.0
+		item := DailyRecommendationItem{
+			StrategyID: strategyID, FixtureID: fixID, RecommendationDate: date, Timezone: timezone,
+			CompetitionID: compID, CompetitionName: compName, CompetitionCountry: compCountry,
+			CompetitionContinent: compContinent, CompetitionSeason: compSeason, CompetitionSnapshot: comp,
+			HomeTeamID: homeID, HomeTeamName: homeName, AwayTeamID: awayID, AwayTeamName: awayName,
+			OriginalKickoffAt: kickoffAt.UTC(), FixtureSnapshot: fix,
+			FeatureKey: featureKey, FeatureLabel: featureKey,
+			MarketID: marketID, MarketName: marketID, MarketCategory: "RECOVERED",
+			MarketLine: ExtractMarketLine(marketID, selKey), SelectionKey: selKey, SelectionLabel: selKey,
+			FixtureRankOrder: len(items) + 1, RankPosition: rankPos,
+			EligibleMarketCount: 1, OddsMatchedCount: 1, QualifyingMarketsCount: 1,
+			ModelProbability: rawProb, ProbabilityPct: probPct, ThresholdPct: thresh,
+			ThresholdSource: "RECOVERED_SNAPSHOT", ModelID: modelID, ModelVersion: modelVersion,
+			ForecastID: forecastID, ModelAgreementCount: 1, StrategyVersion: dailyStrategyVersion,
+			Reasons: []string{"Recovered from immutable recommendation_decision_snapshots."},
+			OriginalRecommendedOdds: decOdds, OriginalOddsProvider: oddsProvider, OriginalOddsObservedAt: oddsObs,
+			GeneratedAt: decisionAt.UTC(), PublishedAt: nowUTC,
+		}
+		oddsState := DailyRecommendationOddsState{
+			FixtureID: fixID, MarketID: marketID, SelectionKey: selKey,
+			OddsLifecycleState: OddsStateLocked,
+			OriginalRecommendedOdds: decOdds, OriginalOddsProvider: oddsProvider, OriginalOddsObservedAt: oddsObs,
+			LockedOdds: decOdds, LockedOddsProvider: oddsProvider, LockedOddsObservedAt: oddsObs,
+			OddsLockedAt: &nowUTC, LockReason: snapshotStrPtr(LockReasonFixtureFinished), UpdatedAt: nowUTC,
+		}
+		if fixStatus == "SCHEDULED" && kickoffAt.After(nowUTC) {
+			oddsState.OddsLifecycleState = OddsStateDynamic
+			oddsState.CurrentOdds = decOdds
+			oddsState.CurrentOddsProvider = oddsProvider
+			oddsState.CurrentOddsObservedAt = oddsObs
+			oddsState.LockedOdds = nil
+			oddsState.LockedOddsProvider = nil
+			oddsState.LockedOddsObservedAt = nil
+			oddsState.OddsLockedAt = nil
+			oddsState.LockReason = nil
+		}
+		items = append(items, item)
+		oddsStates = append(oddsStates, oddsState)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("no retained SELECTED recommendation_decision_snapshots found for %s (%s)", date, timezone)
+	}
+
+	header := DailyRecommendationSnapshot{
+		RecommendationDate:        date,
+		Timezone:                  timezone,
+		Scope:                     scope,
+		PolicyVersion:             policyVer,
+		GlobalDefaultThresholdPct: thresholdPct,
+		ModelVersionSummary:       summarizeModelVersions(modelSet),
+		StrategyVersion:           dailyStrategyVersion,
+		OddsProvider:              "oddsrelay",
+		TotalFixtures:             len(recFixSet),
+		QualifyingFixtures:        len(recFixSet),
+		RecommendedFixtures:       len(recFixSet),
+		TotalRecommendations:      len(items),
+		OddsMatchedMarkets:        len(items),
+		DataCutoffAt:              earliestDecision,
+		GeneratedAt:               earliestDecision,
+		PublishedAt:               &nowUTC,
+		EvaluationTrigger:         EvaluationTriggerHistoricalRecovery,
+	}
+	return store.SupersedeAndPublishDailyRecommendationSnapshot(
+		ctx, date, timezone, scope, reason, authorizedBy, EvaluationTriggerHistoricalRecovery,
+		header, items, oddsStates,
+	)
+}
+
+func snapshotStrPtr(s string) *string { return &s }
 
 // MarkDailyRecommendationGenerationFailed records a failed generation attempt so a
 // subsequent request can safely retry without publishing partial results.
@@ -993,6 +1408,8 @@ func (store *PostgresProductStore) MarkDailyRecommendationGenerationFailed(
 
 // LoadFixtureOperationalStates loads current operational fixture metadata (status, kickoff,
 // scores, match_minute, settlements, team aliases) without re-evaluating recommendation models.
+// It queries football.product_fixtures directly and follows product_fixture_successors so hidden
+// or merged fixtures still reflect their canonical operational status, scores, and settlements.
 func (store *PostgresProductStore) LoadFixtureOperationalStates(
 	ctx context.Context,
 	fixtureIDs []string,
@@ -1001,19 +1418,22 @@ func (store *PostgresProductStore) LoadFixtureOperationalStates(
 	if len(fixtureIDs) == 0 {
 		return out, nil
 	}
-	relation, err := fixtureServingRelation(ctx, store.pool)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := store.pool.Query(ctx, `
-		SELECT pf.fixture_id::text, pf.status, pf.kickoff_at,
-		       pf.home_score, pf.away_score, pf.result_score_basis,
+		SELECT pf.fixture_id::text,
+		       COALESCE(canon.fixture_id, pf.fixture_id)::text AS effective_fixture_id,
+		       COALESCE(canon.status, pf.status),
+		       COALESCE(canon.kickoff_at, pf.kickoff_at),
+		       COALESCE(canon.home_score, pf.home_score),
+		       COALESCE(canon.away_score, pf.away_score),
+		       COALESCE(canon.result_score_basis, pf.result_score_basis),
 		       NULL::integer AS match_minute, NULL::text AS period,
 		       ht.team_id::text, ht.name,
 		       at.team_id::text, at.name
-		FROM `+relation+` pf
-		JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
-		JOIN football.product_teams at ON at.team_id = pf.away_team_id
+		FROM football.product_fixtures pf
+		LEFT JOIN football.product_fixture_successors s ON s.member_fixture_id = pf.fixture_id
+		LEFT JOIN football.product_fixtures canon ON canon.fixture_id = s.successor_fixture_id
+		JOIN football.product_teams ht ON ht.team_id = COALESCE(canon.home_team_id, pf.home_team_id)
+		JOIN football.product_teams at ON at.team_id = COALESCE(canon.away_team_id, pf.away_team_id)
 		WHERE pf.fixture_id = ANY($1::uuid[])
 	`, fixtureIDs)
 	if err != nil {
@@ -1024,13 +1444,15 @@ func (store *PostgresProductStore) LoadFixtureOperationalStates(
 	teamIDSet := make(map[string]struct{}, len(fixtureIDs)*2)
 	homeByFixture := make(map[string]string, len(fixtureIDs))
 	awayByFixture := make(map[string]string, len(fixtureIDs))
-	finishedIDs := make([]string, 0)
+	effectiveByOriginal := make(map[string]string, len(fixtureIDs))
+	queryIDSet := make(map[string]struct{}, len(fixtureIDs)*2)
+	finishedIDSet := make(map[string]struct{})
 
 	for rows.Next() {
 		var st LiveFixtureOperationalState
-		var homeID, homeName, awayID, awayName string
+		var effectiveID, homeID, homeName, awayID, awayName string
 		if scanErr := rows.Scan(
-			&st.FixtureID, &st.Status, &st.KickoffAt,
+			&st.FixtureID, &effectiveID, &st.Status, &st.KickoffAt,
 			&st.HomeScore, &st.AwayScore, &st.ResultScoreBasis,
 			&st.MatchMinute, &st.Period,
 			&homeID, &homeName,
@@ -1044,6 +1466,9 @@ func (store *PostgresProductStore) LoadFixtureOperationalStates(
 		out[st.FixtureID] = st
 		homeByFixture[st.FixtureID] = homeID
 		awayByFixture[st.FixtureID] = awayID
+		effectiveByOriginal[st.FixtureID] = effectiveID
+		queryIDSet[st.FixtureID] = struct{}{}
+		queryIDSet[effectiveID] = struct{}{}
 		if homeID != "" {
 			teamIDSet[homeID] = struct{}{}
 		}
@@ -1051,7 +1476,8 @@ func (store *PostgresProductStore) LoadFixtureOperationalStates(
 			teamIDSet[awayID] = struct{}{}
 		}
 		if st.Status == "FINISHED" && st.ResultScoreBasis == "REGULATION_90" && st.HomeScore != nil && st.AwayScore != nil {
-			finishedIDs = append(finishedIDs, st.FixtureID)
+			finishedIDSet[st.FixtureID] = struct{}{}
+			finishedIDSet[effectiveID] = struct{}{}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -1069,15 +1495,28 @@ func (store *PostgresProductStore) LoadFixtureOperationalStates(
 			out[fixID] = st
 		}
 	}
+	finishedIDs := make([]string, 0, len(finishedIDSet))
+	for id := range finishedIDSet {
+		finishedIDs = append(finishedIDs, id)
+	}
 	if disputedByID, dispErr := store.loadDisputedFixtureIDs(ctx, store.pool, finishedIDs); dispErr == nil {
 		for fixID, st := range out {
-			st.Disputed = disputedByID[fixID]
+			effID := effectiveByOriginal[fixID]
+			st.Disputed = disputedByID[fixID] || disputedByID[effID]
 			out[fixID] = st
 		}
 	}
-	if settledByFix, settleErr := store.loadPersistedHighProbabilitySettlements(ctx, store.pool, fixtureIDs); settleErr == nil {
+	queryIDs := make([]string, 0, len(queryIDSet))
+	for id := range queryIDSet {
+		queryIDs = append(queryIDs, id)
+	}
+	if settledByFix, settleErr := store.loadPersistedHighProbabilitySettlements(ctx, store.pool, queryIDs); settleErr == nil {
 		for fixID, st := range out {
-			st.PersistedSettlements = settledByFix[fixID]
+			if s, ok := settledByFix[fixID]; ok && len(s) > 0 {
+				st.PersistedSettlements = s
+			} else if effID := effectiveByOriginal[fixID]; effID != "" {
+				st.PersistedSettlements = settledByFix[effID]
+			}
 			out[fixID] = st
 		}
 	}
@@ -1212,6 +1651,7 @@ func (store *PostgresProductStore) ListActiveDynamicRecommendationItems(
 		JOIN football.daily_recommendation_snapshots s ON s.snapshot_id = i.snapshot_id
 		WHERE o.odds_lifecycle_state <> 'LOCKED'
 		  AND s.generation_status = 'PUBLISHED'
+		  AND s.is_active = true
 		ORDER BY i.original_kickoff_at ASC, i.item_id ASC
 		LIMIT $1
 	`, limit)

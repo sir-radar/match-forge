@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,6 +18,11 @@ const (
 	snapshotWaitPollStep    = 50 * time.Millisecond
 )
 
+type evaluateRecommendedRequest struct {
+	Date     string `json:"date"`
+	Timezone string `json:"timezone"`
+}
+
 func (application *App) utcNow() time.Time {
 	if application != nil && application.now != nil {
 		return application.now().UTC()
@@ -22,6 +30,47 @@ func (application *App) utcNow() time.Time {
 	return time.Now().UTC()
 }
 
+func (application *App) configuredProviderStatus() RecommendedOddsProviderStatus {
+	name, _ := application.activeOddsProvider()
+	if name == "oddfeeds" {
+		return RecommendedOddsProviderStatus{
+			Provider:      "oddfeeds",
+			Bookmaker:     oddsrelay.DefaultBookmaker,
+			BookmakerName: oddsrelay.DefaultBookTitle,
+			Status:        oddsrelay.StatusOK,
+		}
+	}
+	return RecommendedOddsProviderStatus{
+		Provider:      "oddsrelay",
+		Bookmaker:     oddsrelay.DefaultBookmaker,
+		BookmakerName: oddsrelay.DefaultBookTitle,
+		Status:        oddsrelay.StatusOK,
+	}
+}
+
+func (application *App) buildNonPublishedSnapshotResponse(
+	rawDate, tzName, status, failureReason string,
+	startedAt *time.Time,
+) RecommendedDayResponse {
+	return RecommendedDayResponse{
+		Date:                      rawDate,
+		Timezone:                  tzName,
+		GlobalDefaultThresholdPct: 80.0,
+		SnapshotStatus:            status,
+		EvaluationStartedAt:       startedAt,
+		FailureReason:             failureReason,
+		OddsProvider:              application.configuredProviderStatus(),
+		Summary:                   RecommendedSummary{},
+		Fixtures:                  []RecommendedFixtureCard{},
+		FeaturePicks:              []RecommendedFeaturePick{},
+		ProbabilityOnlyFixtures:   []ProbabilityOnlyFixture{},
+	}
+}
+
+// recommendedDay handles GET /v1/recommended.
+// When backed by dailyRecommendationSnapshotStore, it is strictly read-only with respect to
+// evaluation and snapshot creation: it never claims a generation lock, never calls recommendation
+// selection, and never creates or publishes a snapshot.
 func (application *App) recommendedDay(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
 
@@ -47,7 +96,7 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 	forceRefresh := strings.EqualFold(strings.TrimSpace(request.URL.Query().Get("refresh")), "true")
 
 	if snapshotStore, ok := application.product.(dailyRecommendationSnapshotStore); ok {
-		application.serveImmutableRecommendedDay(
+		application.serveReadOnlyRecommendedDay(
 			response,
 			request,
 			snapshotStore,
@@ -87,7 +136,7 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 	application.respondProduct(response, payload, nil)
 }
 
-func (application *App) serveImmutableRecommendedDay(
+func (application *App) serveReadOnlyRecommendedDay(
 	response http.ResponseWriter,
 	request *http.Request,
 	snapshotStore dailyRecommendationSnapshotStore,
@@ -97,13 +146,63 @@ func (application *App) serveImmutableRecommendedDay(
 	nowUTC time.Time,
 ) {
 	ctx := request.Context()
-	bundle, err := snapshotStore.LoadPublishedDailyRecommendationSnapshot(ctx, rawDate, tzName, dailySnapshotDefaultScope)
+	bundle, err := snapshotStore.LoadActiveDailyRecommendationSnapshotState(ctx, rawDate, tzName, dailySnapshotDefaultScope)
 	if err != nil {
 		application.respondProduct(response, RecommendedDayResponse{}, err)
 		return
 	}
 
-	if bundle != nil {
+	if bundle == nil {
+		application.respondProduct(
+			response,
+			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusNotEvaluated, "", nil),
+			nil,
+		)
+		return
+	}
+
+	snap := bundle.Snapshot
+	switch snap.GenerationStatus {
+	case SnapshotStatusGenerating:
+		if snap.GenerationStartedAt != nil && nowUTC.Sub(snap.GenerationStartedAt.UTC()) >= staleSnapshotGenerationTimeout {
+			application.respondProduct(
+				response,
+				application.buildNonPublishedSnapshotResponse(
+					rawDate,
+					tzName,
+					SnapshotStatusFailed,
+					"Previous evaluation timed out or was interrupted. Retry evaluation explicitly.",
+					snap.GenerationStartedAt,
+				),
+				nil,
+			)
+			return
+		}
+		application.respondProduct(
+			response,
+			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusGenerating, "", snap.GenerationStartedAt),
+			nil,
+		)
+		return
+
+	case SnapshotStatusFailed:
+		reason := strings.TrimSpace(stringPtrValue(snap.FailureReason))
+		if reason == "" {
+			reason = "Previous evaluation failed."
+		}
+		application.respondProduct(
+			response,
+			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusFailed, reason, snap.GenerationStartedAt),
+			nil,
+		)
+		return
+
+	case SnapshotStatusPublished:
+		if snap.IsEmpty {
+			payload := BuildRecommendedDayResponseFromSnapshot(bundle, nil, application.configuredProviderStatus(), nowUTC)
+			application.respondProduct(response, payload, nil)
+			return
+		}
 		application.respondFromPublishedSnapshot(
 			response,
 			ctx,
@@ -114,28 +213,102 @@ func (application *App) serveImmutableRecommendedDay(
 			nowUTC,
 		)
 		return
+
+	default:
+		application.respondProduct(
+			response,
+			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusNotEvaluated, "", nil),
+			nil,
+		)
+		return
+	}
+}
+
+// evaluateRecommendedDay handles POST /v1/recommended/evaluate.
+// This is the explicit user-triggered entrypoint for evaluating a match day and publishing
+// an immutable daily snapshot.
+func (application *App) evaluateRecommendedDay(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "private, no-store")
+
+	var body evaluateRecommendedRequest
+	if request.Body != nil {
+		decErr := json.NewDecoder(io.LimitReader(request.Body, 16*1024)).Decode(&body)
+		if decErr != nil && !errors.Is(decErr, io.EOF) {
+			application.publicError(response, http.StatusBadRequest, "invalid request body")
+			return
+		}
 	}
 
-	claim, err := application.claimOrWaitForPublishedSnapshot(ctx, snapshotStore, rawDate, tzName, nowUTC)
+	rawTZ := strings.TrimSpace(body.Timezone)
+	if rawTZ == "" {
+		rawTZ = request.URL.Query().Get("timezone")
+	}
+	location, err := parseRequestLocation(rawTZ)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, "invalid timezone")
+		return
+	}
+
+	nowUTC := application.utcNow()
+	rawDate := strings.TrimSpace(body.Date)
+	if rawDate == "" {
+		rawDate = strings.TrimSpace(request.URL.Query().Get("date"))
+	}
+	if rawDate == "" {
+		rawDate = nowUTC.In(location).Format("2006-01-02")
+	}
+	requestedDate, err := time.Parse("2006-01-02", rawDate)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, "date must use YYYY-MM-DD")
+		return
+	}
+
+	filters := FixtureFilters{}
+	filters.setMatchday(requestedDate, location)
+
+	snapshotStore, ok := application.product.(dailyRecommendationSnapshotStore)
+	if !ok {
+		application.publicError(response, http.StatusServiceUnavailable, "snapshot store unavailable")
+		return
+	}
+
+	ctx := request.Context()
+	tzName := location.String()
+
+	// Fast idempotent path: if an active PUBLISHED snapshot already exists, return it immediately.
+	existing, err := snapshotStore.LoadPublishedDailyRecommendationSnapshot(ctx, rawDate, tzName, dailySnapshotDefaultScope)
 	if err != nil {
 		application.respondProduct(response, RecommendedDayResponse{}, err)
 		return
 	}
-	if claim.Outcome == claimOutcomePublished && claim.Bundle != nil {
-		application.respondFromPublishedSnapshot(
-			response,
-			ctx,
-			snapshotStore,
-			claim.Bundle,
-			filters,
-			forceRefresh,
-			nowUTC,
-		)
+	if existing != nil {
+		application.respondFromPublishedSnapshot(response, ctx, snapshotStore, existing, filters, false, nowUTC)
 		return
 	}
 
-	// Claimed generation slot: evaluate once, persist atomically, and publish.
-	dayInput, dayInputErr, snapshot, providerErr := application.fetchRecommendedInputs(ctx, filters, forceRefresh)
+	claim, err := application.claimOrWaitForPublishedSnapshot(ctx, snapshotStore, rawDate, tzName, nowUTC)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeJSON(response, http.StatusAccepted, application.buildNonPublishedSnapshotResponse(
+				rawDate,
+				tzName,
+				SnapshotStatusGenerating,
+				"",
+				&nowUTC,
+			))
+			return
+		}
+		application.respondProduct(response, RecommendedDayResponse{}, err)
+		return
+	}
+	if claim.Outcome == claimOutcomePublished && claim.Bundle != nil {
+		application.respondFromPublishedSnapshot(response, ctx, snapshotStore, claim.Bundle, filters, false, nowUTC)
+		return
+	}
+
+	// Claimed generation slot: capture coherent cutoff timestamp, evaluate once, persist atomically, and publish.
+	dataCutoffAt := application.utcNow()
+	dayInput, dayInputErr, snapshot, providerErr := application.fetchRecommendedInputs(ctx, filters, true)
 	if dayInputErr != nil {
 		_ = snapshotStore.MarkDailyRecommendationGenerationFailed(ctx, claim.SnapshotID, claim.Attempt, dayInputErr.Error())
 		application.respondProduct(response, RecommendedDayResponse{}, dayInputErr)
@@ -148,20 +321,27 @@ func (application *App) serveImmutableRecommendedDay(
 		dayInput,
 		snapshot,
 		providerErr,
-		nowUTC,
+		dataCutoffAt,
 		application.config.OddsRelayMaxStaleness,
 	)
 	if providerErr != nil {
-		// Do not publish an empty/degraded snapshot when the odds provider failed; allow clean retry.
+		// Never publish an empty/degraded snapshot when the odds provider failed; mark FAILED for explicit retry.
 		_ = snapshotStore.MarkDailyRecommendationGenerationFailed(ctx, claim.SnapshotID, claim.Attempt, providerErr.Error())
 		application.enqueueOddsQuotes(BuildRecommendationOddsQuotes(
-			dayInput, snapshot, providerErr, nowUTC, application.config.OddsRelayMaxStaleness,
+			dayInput, snapshot, providerErr, dataCutoffAt, application.config.OddsRelayMaxStaleness,
 		))
+		payload.SnapshotStatus = SnapshotStatusFailed
+		payload.FailureReason = providerErr.Error()
+		payload.EvaluationStartedAt = &nowUTC
 		application.respondProduct(response, payload, nil)
 		return
 	}
 
-	header, items, oddsStates := BuildDailySnapshotRecords(claim.SnapshotID, dayInput, payload, nowUTC, nowUTC)
+	publishedAt := application.utcNow()
+	header, items, oddsStates := BuildDailySnapshotRecords(claim.SnapshotID, dayInput, payload, dataCutoffAt, publishedAt)
+	header.DataCutoffAt = &dataCutoffAt
+	header.EvaluationTrigger = EvaluationTriggerExplicitUser
+
 	publishedBundle, pubErr := snapshotStore.PublishDailyRecommendationSnapshot(
 		ctx,
 		claim.SnapshotID,
@@ -176,13 +356,13 @@ func (application *App) serveImmutableRecommendedDay(
 		return
 	}
 
-	application.enqueueDecisionSnapshots(BuildRecommendedDecisionSnapshots(dayInput, payload, nowUTC))
+	application.enqueueDecisionSnapshots(BuildRecommendedDecisionSnapshots(dayInput, payload, dataCutoffAt))
 	application.enqueueOddsQuotes(BuildRecommendationOddsQuotes(
-		dayInput, snapshot, providerErr, nowUTC, application.config.OddsRelayMaxStaleness,
+		dayInput, snapshot, providerErr, dataCutoffAt, application.config.OddsRelayMaxStaleness,
 	))
 
 	opStates, _ := snapshotStore.LoadFixtureOperationalStates(ctx, uniqueFixtureIDsFromBundle(publishedBundle))
-	finalResp := BuildRecommendedDayResponseFromSnapshot(publishedBundle, opStates, payload.OddsProvider, nowUTC)
+	finalResp := BuildRecommendedDayResponseFromSnapshot(publishedBundle, opStates, payload.OddsProvider, publishedAt)
 	application.respondProduct(response, finalResp, nil)
 }
 
