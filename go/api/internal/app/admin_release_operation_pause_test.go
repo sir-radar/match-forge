@@ -175,3 +175,23 @@ func TestReleaseViewProjectsPauseControls(t *testing.T) {
 		t.Fatalf("requested pause projection: %+v", op)
 	}
 }
+
+func TestOperationPauseAndResumeWakeWorker(t *testing.T) {
+	application, root := pauseFixture(t, "")
+	wakePath := filepath.Join(root, operationWakePath)
+	expectOperationPause(t, application, true, operationPauseResult{
+		OperationID: testReleaseOperation, Paused: true, Status: "PENDING", PauseRequest: operationPauseRequest,
+	})
+	if _, err := os.Stat(wakePath); err != nil {
+		t.Fatalf("pause did not create operation-wake: %v", err)
+	}
+	if err := os.Remove(wakePath); err != nil {
+		t.Fatal(err)
+	}
+	expectOperationPause(t, application, false, operationPauseResult{
+		OperationID: testReleaseOperation, Status: "PENDING",
+	})
+	if _, err := os.Stat(wakePath); err != nil {
+		t.Fatalf("resume did not create operation-wake: %v", err)
+	}
+}
