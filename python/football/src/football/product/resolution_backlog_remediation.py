@@ -384,10 +384,19 @@ def _admit_pending_identities(
         if deadline is not None and _should_stop(deadline, stop):
             return admitted, False, last_cursor
         try:
-            decisions = admit_provider_mappings(connection, data_root, provider, commit_each=True)
+            decisions = admit_provider_mappings(
+                connection,
+                data_root,
+                provider,
+                commit_each=True,
+                deadline=deadline,
+                stop=stop,
+            )
             admitted[provider] = sum(
                 1 for d in decisions if d.get("disposition") in {"ORIGIN_ANCHOR", "CROSSWALK"}
             )
+            if deadline is not None and _should_stop(deadline, stop):
+                return admitted, False, last_cursor
             last_cursor = provider
         except Exception as exc:
             with contextlib.suppress(Exception):
@@ -403,7 +412,9 @@ def _admit_pending_identities(
                     }
                 )
             last_cursor = provider
-    return admitted, (not had_failure), None
+    if had_failure:
+        return admitted, False, last_cursor
+    return admitted, True, None
 
 
 def _decode_pair_cursor(cursor_key: str | None) -> tuple[str, str] | None:

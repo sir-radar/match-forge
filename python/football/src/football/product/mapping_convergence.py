@@ -332,6 +332,13 @@ def converge_provider_mappings(
             continue
         declined += 1
         reasons[reason] = reasons.get(reason, 0) + 1
+    from football.product.schedule_corroboration import settle_native_collisions
+
+    collisions = (
+        settle_native_collisions(sync, limit=limit)
+        if datetime.now(UTC) < deadline
+        else {"skipped": "BUDGET"}
+    )
     remaining_budget = deadline - datetime.now(UTC)
     held_replay = (
         replay_held_observations(sync, limit=limit, budget=remaining_budget)
@@ -347,6 +354,7 @@ def converge_provider_mappings(
         "declined": declined,
         "declined_reasons": dict(sorted(reasons.items())),
         "held_replay": held_replay,
+        "native_collisions": collisions,
         "elapsed_seconds": round((datetime.now(UTC) - started).total_seconds(), 3),
     }
 

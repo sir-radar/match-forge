@@ -286,6 +286,10 @@
       "direct_writes": false,
       "domain": "identity",
       "kind": "identity_decision",
+      "legacy_removal_phase": "R13",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
       "routine_writes": true,
       "writer": "routine"
     },
@@ -346,6 +350,10 @@
     "daily_recommendation_items": {
       "domain": "operations",
       "kind": "operational",
+      "legacy_removal_phase": "R13",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
       "writer": "matchforge_api"
     },
     "daily_recommendation_odds_state": {
@@ -362,6 +370,10 @@
       "direct_writes": false,
       "domain": "core",
       "kind": "operational",
+      "legacy_removal_phase": "R13",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
       "routine_writes": true,
       "writer": "routine"
     },
@@ -583,6 +595,10 @@
     "market_alias_overrides": {
       "domain": "operations",
       "kind": "operational",
+      "legacy_removal_phase": "R13",
+      "legacy_writers": [
+        "matchforge_api"
+      ],
       "writer": "matchforge_worker"
     },
     "market_catalogue": {
