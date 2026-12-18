@@ -217,7 +217,10 @@ class ProviderDecision:
             ),
             (self.cause in CAUSES, f"cause must be one of {', '.join(CAUSES)}"),
             (self.origin in ORIGINS, f"origin must be one of {', '.join(ORIGINS)}"),
-            (bool(_ACTOR.fullmatch(self.actor)), "actor must be agent:<name>, operation:<id>, or policy:<version>"),
+            (
+                bool(_ACTOR.fullmatch(self.actor)),
+                "actor must be agent:<name>, operation:<id>, or policy:<version>",
+            ),
             (bool(self.reason.strip()), "a decision needs a reason"),
             (bool(self.evidence), "a decision needs evidence"),
             (self.expected_control_seq >= 0, "expected_control_seq is the provider's control_seq"),

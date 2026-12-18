@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product.provider_admission import ProviderDecision, ProviderDecisionError, record_provider_decision
+from football.product.provider_admission import (
+    ProviderDecision,
+    ProviderDecisionError,
+    record_provider_decision,
+)
 from football.product.provider_integrity import policies
 from football.product.provider_integrity.policy import (
     append_incident_event,
@@ -19,7 +23,6 @@ from football.product.provider_integrity.policy import (
     evaluate_assessment,
 )
 from psycopg import Connection
-from psycopg.types.json import Jsonb
 
 POLICY = policies.load_policy(Path(policies.POLICY_V1))
 DIGEST = hashlib.sha256(b"x").hexdigest()
@@ -110,7 +113,8 @@ def test_incident_lifecycle_and_guards(connection: Connection[Any]) -> None:
     # Direct state update outside event trigger is refused.
     with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
         connection.execute(
-            "UPDATE football.provider_integrity_incidents SET current_state = 'RESOLVED' WHERE incident_id = %s",
+            "UPDATE football.provider_integrity_incidents "
+            "SET current_state = 'RESOLVED' WHERE incident_id = %s",
             (inc_id,),
         )
 
@@ -132,38 +136,61 @@ def test_incident_lifecycle_and_guards(connection: Connection[Any]) -> None:
     # ACKNOWLEDGED does not change current_state.
     append_incident_event(connection, inc_id, kind="ACKNOWLEDGED", actor="owner", reason="ack")
     state = connection.execute(
-        "SELECT current_state, acknowledged_at IS NOT NULL FROM football.provider_integrity_incidents WHERE incident_id = %s",
+        "SELECT current_state, acknowledged_at IS NOT NULL "
+        "FROM football.provider_integrity_incidents WHERE incident_id = %s",
         (inc_id,),
     ).fetchone()
     assert state == ("DETECTED", True)
 
-    append_incident_event(connection, inc_id, kind="CONTAINED", actor="policy:v1", reason="contained")
+    append_incident_event(
+        connection, inc_id, kind="CONTAINED", actor="policy:v1", reason="contained"
+    )
     # VERIFYING requires REMEDIATION_EXECUTED.
     with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
         append_incident_event(connection, inc_id, kind="VERIFYING", actor="op", reason="no receipt")
 
-    append_incident_event(connection, inc_id, kind="REMEDIATION_EXECUTED", actor="op", reason="receipt")
-    receipt_time = datetime.now(timezone.utc)
+    append_incident_event(
+        connection, inc_id, kind="REMEDIATION_EXECUTED", actor="op", reason="receipt"
+    )
+    receipt_time = datetime.now(UTC)
     append_incident_event(connection, inc_id, kind="VERIFYING", actor="op", reason="verifying")
 
     # RESOLVED requires a clean VERIFICATION assessment started after last receipt.
     full_id = _completed_assessment(connection, code, "FULL")
     _finish_assessment(connection, full_id)
     stale_verif = _completed_assessment(
-        connection, code, "VERIFICATION", basis=full_id, started_at=receipt_time - timedelta(minutes=5)
+        connection,
+        code,
+        "VERIFICATION",
+        basis=full_id,
+        started_at=receipt_time - timedelta(minutes=5),
     )
     _finish_assessment(connection, stale_verif)
     with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState):
         append_incident_event(
-            connection, inc_id, kind="RESOLVED", actor="op", reason="stale", assessment_id=stale_verif
+            connection,
+            inc_id,
+            kind="RESOLVED",
+            actor="op",
+            reason="stale",
+            assessment_id=stale_verif,
         )
 
     fresh_verif = _completed_assessment(
-        connection, code, "VERIFICATION", basis=full_id, started_at=receipt_time + timedelta(seconds=1)
+        connection,
+        code,
+        "VERIFICATION",
+        basis=full_id,
+        started_at=receipt_time + timedelta(seconds=1),
     )
     _finish_assessment(connection, fresh_verif)
     append_incident_event(
-        connection, inc_id, kind="RESOLVED", actor="op", reason="verified", assessment_id=fresh_verif
+        connection,
+        inc_id,
+        kind="RESOLVED",
+        actor="op",
+        reason="verified",
+        assessment_id=fresh_verif,
     )
     final_state = connection.execute(
         "SELECT current_state FROM football.provider_integrity_incidents WHERE incident_id = %s",
@@ -206,7 +233,8 @@ def test_automated_decision_and_policy_evaluation(connection: Connection[Any]) -
 
     # AUTOMATED raises are refused by the ledger trigger.
     inc_id = connection.execute(
-        "SELECT incident_id::text FROM football.provider_integrity_incidents WHERE provider_code = %s",
+        "SELECT incident_id::text FROM football.provider_integrity_incidents "
+        "WHERE provider_code = %s",
         (code,),
     ).fetchone()
     assert inc_id is not None
@@ -239,7 +267,5 @@ def test_automated_decision_and_policy_evaluation(connection: Connection[Any]) -
             WHERE incident_id = %s""",
         (inc_id[0],),
     ) if False else None
-    escalated = escalate_overdue_incidents(
-        connection, stage_hours=0, critical_ack_hours=0
-    )
+    escalated = escalate_overdue_incidents(connection, stage_hours=0, critical_ack_hours=0)
     assert inc_id[0] in escalated

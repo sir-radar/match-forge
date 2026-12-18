@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from football.product.provider_admission import ProviderDecision
 from football.product.provider_integrity.policy import (
     _data_types_for_flags,

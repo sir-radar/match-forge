@@ -690,10 +690,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     policy_cmd = commands.add_parser(
         "provider-integrity-policy",
-        help="Evaluate completed provider integrity assessment findings or escalate overdue incidents",
+        help="Evaluate completed provider integrity findings or escalate overdue incidents",
     )
     policy_cmd.add_argument("--assessment-id", type=UUID, help="Completed assessment to evaluate")
-    policy_cmd.add_argument("--escalate", action="store_true", help="Escalate overdue open incidents")
+    policy_cmd.add_argument(
+        "--escalate", action="store_true", help="Escalate overdue open incidents"
+    )
     policy_cmd.add_argument("--actor", default=None)
     result_review = commands.add_parser(
         "result-review",

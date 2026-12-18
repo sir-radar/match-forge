@@ -31,6 +31,8 @@ _SCHEDULE_FLAGS = frozenset({"DATE", "KICKOFF", "DATE_ONLY", "OUT_OF_SEASON", "S
 _IDENTITY_FLAGS = frozenset({"IDENTITY_MISMATCH", "PROVIDER_ID_UNSTABLE"})
 _SHARED_CODE_LAYERS = frozenset({"PARSER", "NORMALIZATION", "IDENTITY"})
 
+FindingItem = tuple[str, str | None, str, str, list[str], str | None]
+
 
 @dataclass(frozen=True, slots=True)
 class PolicyEvaluationResult:
@@ -106,9 +108,7 @@ def append_incident_event(
     return str(inserted[0])
 
 
-def _scope_for_group(
-    scope_keys: set[str], layer: str | None
-) -> tuple[str, str]:
+def _scope_for_group(scope_keys: set[str], layer: str | None) -> tuple[str, str]:
     if layer in _SHARED_CODE_LAYERS or len(scope_keys) != 1:
         return "PROVIDER", "*"
     only = next(iter(scope_keys))
@@ -130,9 +130,7 @@ def _data_types_for_flags(flags: set[str]) -> tuple[str, ...]:
     return tuple(types) or ("RESULT",)
 
 
-def _severity_for_group(
-    statuses: set[str], flags: set[str], finding_count: int
-) -> str:
+def _severity_for_group(statuses: set[str], flags: set[str], finding_count: int) -> str:
     if "RECURRENCE" in flags or ("CONFIRMED" in statuses and finding_count >= 2):
         return "CRITICAL"
     if "CONFIRMED" in statuses:
@@ -140,6 +138,190 @@ def _severity_for_group(
     if "SUSPECTED" in statuses and finding_count >= 2:
         return "MEDIUM"
     return "LOW"
+
+
+def _ensure_incident(
+    connection: Connection[Any],
+    *,
+    provider_code: str,
+    root_cause_key: str,
+    scope_kind: str,
+    scope_value: str,
+    severity: str,
+    policy_version: int,
+    policy_actor: str,
+    assessment_id: UUID | str,
+    finding_ids: list[str],
+) -> tuple[str, str, bool]:
+    existing = connection.execute(
+        """SELECT incident_id::text, severity, current_state
+             FROM football.provider_integrity_incidents
+            WHERE provider_code = %s AND root_cause_key = %s
+              AND scope_kind = %s AND scope_value = %s
+              AND current_state <> 'RESOLVED'
+            FOR UPDATE""",
+        (provider_code, root_cause_key, scope_kind, scope_value),
+    ).fetchone()
+    if existing is None:
+        dedup_key = f"{provider_code}:{root_cause_key}:{scope_kind}:{scope_value}"
+        created = connection.execute(
+            """INSERT INTO football.provider_integrity_incidents
+                   (provider_code, root_cause_key, scope_kind, scope_value,
+                    dedup_key, severity, policy_version)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)
+               RETURNING incident_id::text""",
+            (
+                provider_code,
+                root_cause_key,
+                scope_kind,
+                scope_value,
+                dedup_key,
+                severity,
+                policy_version,
+            ),
+        ).fetchone()
+        assert created is not None
+        incident_id = str(created[0])
+        append_incident_event(
+            connection,
+            incident_id,
+            kind="DETECTED",
+            actor=policy_actor,
+            reason=f"Policy v{policy_version} detected {len(finding_ids)} finding(s)",
+            evidence={"finding_ids": finding_ids[:50], "count": len(finding_ids)},
+            assessment_id=assessment_id,
+        )
+        return incident_id, "DETECTED", True
+
+    incident_id, existing_severity, current_state = existing
+    append_incident_event(
+        connection,
+        incident_id,
+        kind="FINDINGS_ADDED",
+        actor=policy_actor,
+        reason=f"Assessment {assessment_id} added {len(finding_ids)} finding(s)",
+        evidence={"finding_ids": finding_ids[:50], "count": len(finding_ids)},
+        assessment_id=assessment_id,
+    )
+    if _SEVERITY_RANK[severity] > _SEVERITY_RANK[existing_severity]:
+        append_incident_event(
+            connection,
+            incident_id,
+            kind="SEVERITY_RAISED",
+            actor=policy_actor,
+            reason=f"Severity raised from {existing_severity} to {severity}",
+            evidence={"previous_severity": existing_severity, "new_severity": severity},
+            assessment_id=assessment_id,
+        )
+    return str(incident_id), str(current_state), False
+
+
+def _quarantine_confirmed(
+    connection: Connection[Any],
+    *,
+    provider_code: str,
+    root_cause_key: str,
+    assessment_id: UUID | str,
+    incident_id: str,
+    confirmed_fixtures: list[str],
+) -> int:
+    added = 0
+    for fixture_id in confirmed_fixtures:
+        res = connection.execute(
+            """INSERT INTO football.product_result_quarantines
+                   (fixture_id, reason, incident_id, evidence)
+               VALUES (%s, 'PROVIDER_INTEGRITY_HOLD', %s, %s)
+               ON CONFLICT (fixture_id, reason) WHERE released_at IS NULL DO NOTHING
+               RETURNING quarantine_id""",
+            (
+                fixture_id,
+                incident_id,
+                Jsonb(
+                    {
+                        "provider_code": provider_code,
+                        "root_cause_key": root_cause_key,
+                        "assessment_id": str(assessment_id),
+                    }
+                ),
+            ),
+        ).fetchone()
+        if res is not None:
+            added += 1
+    return added
+
+
+def _apply_auto_restriction(
+    connection: Connection[Any],
+    *,
+    provider_code: str,
+    root_cause_key: str,
+    scope_kind: str,
+    scope_value: str,
+    data_types: tuple[str, ...],
+    policy_version: int,
+    policy_actor: str,
+    assessment_id: UUID | str,
+    incident_id: str,
+    finding_count: int,
+) -> int:
+    scope_arg: dict[str, Any] = {"data_types": list(data_types)}
+    if scope_kind == "COMPETITION":
+        scope_arg["competition_id"] = scope_value
+    current_perm = provider_permission(connection, provider_code, "CANONICAL", scope=scope_arg)
+    if LEVEL_RANK.get(current_perm.level, 0) <= LEVEL_RANK["CONFIRMED_ONLY"]:
+        return 0
+    seq_row = connection.execute(
+        "SELECT control_seq FROM football.providers WHERE code = %s FOR SHARE",
+        (provider_code,),
+    ).fetchone()
+    assert seq_row is not None
+    decision = ProviderDecision(
+        provider_code=provider_code,
+        kind="TRUST",
+        state="RESTRICTED",
+        cause="INTEGRITY",
+        origin="AUTOMATED",
+        actor=policy_actor,
+        reason=f"Automatic restriction for {root_cause_key} under policy v{policy_version}",
+        evidence={
+            "root_cause_key": root_cause_key,
+            "assessment_id": str(assessment_id),
+            "finding_count": finding_count,
+            "data_types": list(data_types),
+        },
+        expected_control_seq=int(seq_row[0]),
+        scope_kind=scope_kind,
+        scope_value=scope_value,
+        canonical_level="CONFIRMED_ONLY",
+        model_input_level="CONFIRMED_ONLY",
+        policy_version=int(policy_version),
+        incident_id=incident_id,
+    )
+    try:
+        recorded = record_provider_decision(connection, decision)
+    except ProviderDecisionError:
+        return 0
+    append_incident_event(
+        connection,
+        incident_id,
+        kind="HOLD_LINKED",
+        actor=policy_actor,
+        reason=f"Linked integrity decision {recorded.decision_id}",
+        evidence={"decision_id": recorded.decision_id, "control_seq": recorded.control_seq},
+        decision_id=recorded.decision_id,
+        assessment_id=assessment_id,
+    )
+    append_incident_event(
+        connection,
+        incident_id,
+        kind="AUTO_RESTRICTED",
+        actor=policy_actor,
+        reason=f"Restricted {scope_kind}:{scope_value} to CONFIRMED_ONLY for {root_cause_key}",
+        evidence={"decision_id": recorded.decision_id, "data_types": list(data_types)},
+        decision_id=recorded.decision_id,
+        assessment_id=assessment_id,
+    )
+    return 1
 
 
 def evaluate_assessment(
@@ -166,195 +348,68 @@ def evaluate_assessment(
         """SELECT finding_id::text, fixture_id::text, scope_key, status, flags,
                   root_cause_layer, coalesce(root_cause_key, check_code)
              FROM football.provider_integrity_findings
-            WHERE assessment_id = %s
-              AND status IN ('CONFIRMED', 'SUSPECTED')""",
+            WHERE assessment_id = %s AND status IN ('CONFIRMED', 'SUSPECTED')""",
         (assessment_id,),
     ).fetchall()
 
-    grouped: dict[str, list[tuple[str, str | None, str, str, list[str], str | None]]] = defaultdict(list)
+    grouped: dict[str, list[FindingItem]] = defaultdict(list)
     for finding_id, fixture_id, scope_key, f_status, flags, layer, root_key in rows:
         grouped[root_key].append((finding_id, fixture_id, scope_key, f_status, list(flags), layer))
 
-    incidents_opened = 0
-    incidents_updated = 0
-    quarantines_added = 0
-    restrictions_recorded = 0
-
+    opened = updated = quarantines = restrictions = 0
     for root_cause_key, items in sorted(grouped.items()):
-        scope_keys = {item[2] for item in items}
         layers = {item[5] for item in items if item[5]}
         layer = next(iter(layers)) if len(layers) == 1 else None
-        scope_kind, scope_value = _scope_for_group(scope_keys, layer)
+        scope_kind, scope_value = _scope_for_group({item[2] for item in items}, layer)
         statuses = {item[3] for item in items}
         all_flags = {flag for item in items for flag in item[4]}
-        severity = _severity_for_group(statuses, all_flags, len(items))
-        finding_ids = [item[0] for item in items]
-        dedup_key = f"{provider_code}:{root_cause_key}:{scope_kind}:{scope_value}"
-
-        existing = connection.execute(
-            """SELECT incident_id::text, severity, current_state
-                 FROM football.provider_integrity_incidents
-                WHERE provider_code = %s AND root_cause_key = %s
-                  AND scope_kind = %s AND scope_value = %s
-                  AND current_state <> 'RESOLVED'
-                FOR UPDATE""",
-            (provider_code, root_cause_key, scope_kind, scope_value),
-        ).fetchone()
-
-        if existing is None:
-            created = connection.execute(
-                """INSERT INTO football.provider_integrity_incidents
-                       (provider_code, root_cause_key, scope_kind, scope_value,
-                        dedup_key, severity, policy_version)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s)
-                   RETURNING incident_id::text""",
-                (
-                    provider_code,
-                    root_cause_key,
-                    scope_kind,
-                    scope_value,
-                    dedup_key,
-                    severity,
-                    policy_version,
-                ),
-            ).fetchone()
-            assert created is not None
-            incident_id = str(created[0])
-            append_incident_event(
-                connection,
-                incident_id,
-                kind="DETECTED",
-                actor=policy_actor,
-                reason=f"Policy v{policy_version} detected {len(items)} finding(s) for {root_cause_key}",
-                evidence={"finding_ids": finding_ids[:50], "count": len(items), "severity": severity},
-                assessment_id=assessment_id,
-            )
-            incidents_opened += 1
-            current_state = "DETECTED"
-        else:
-            incident_id, existing_severity, current_state = existing
-            append_incident_event(
-                connection,
-                incident_id,
-                kind="FINDINGS_ADDED",
-                actor=policy_actor,
-                reason=f"Assessment {assessment_id} added {len(items)} finding(s) for {root_cause_key}",
-                evidence={"finding_ids": finding_ids[:50], "count": len(items)},
-                assessment_id=assessment_id,
-            )
-            if _SEVERITY_RANK[severity] > _SEVERITY_RANK[existing_severity]:
-                append_incident_event(
-                    connection,
-                    incident_id,
-                    kind="SEVERITY_RAISED",
-                    actor=policy_actor,
-                    reason=f"Severity raised from {existing_severity} to {severity}",
-                    evidence={"previous_severity": existing_severity, "new_severity": severity},
-                    assessment_id=assessment_id,
-                )
-            incidents_updated += 1
-
+        incident_id, current_state, is_new = _ensure_incident(
+            connection,
+            provider_code=provider_code,
+            root_cause_key=root_cause_key,
+            scope_kind=scope_kind,
+            scope_value=scope_value,
+            severity=_severity_for_group(statuses, all_flags, len(items)),
+            policy_version=int(policy_version),
+            policy_actor=policy_actor,
+            assessment_id=assessment_id,
+            finding_ids=[item[0] for item in items],
+        )
+        opened += int(is_new)
+        updated += int(not is_new)
         if "CONFIRMED" not in statuses:
             continue
-
-        confirmed_fixtures = sorted({item[1] for item in items if item[3] == "CONFIRMED" and item[1]})
-        for fixture_id in confirmed_fixtures:
-            res = connection.execute(
-                """INSERT INTO football.product_result_quarantines
-                       (fixture_id, reason, incident_id, evidence)
-                   VALUES (%s, 'PROVIDER_INTEGRITY_HOLD', %s, %s)
-                   ON CONFLICT (fixture_id, reason) WHERE released_at IS NULL DO NOTHING
-                   RETURNING quarantine_id""",
-                (
-                    fixture_id,
-                    incident_id,
-                    Jsonb(
-                        {
-                            "provider_code": provider_code,
-                            "root_cause_key": root_cause_key,
-                            "assessment_id": str(assessment_id),
-                        }
-                    ),
-                ),
-            ).fetchone()
-            if res is not None:
-                quarantines_added += 1
-
-        # Apply narrowest-scope automatic restriction if currently above CONFIRMED_ONLY.
-        data_types = _data_types_for_flags(all_flags)
-        scope_arg: dict[str, Any] = {"data_types": list(data_types)}
-        if scope_kind == "COMPETITION":
-            scope_arg["competition_id"] = scope_value
-        current_perm = provider_permission(
-            connection, provider_code, "CANONICAL", scope=scope_arg
+        confirmed_fixtures = sorted(
+            {item[1] for item in items if item[3] == "CONFIRMED" and item[1]}
         )
-        if LEVEL_RANK.get(current_perm.level, 0) > LEVEL_RANK["CONFIRMED_ONLY"]:
-            seq_row = connection.execute(
-                "SELECT control_seq FROM football.providers WHERE code = %s FOR SHARE",
-                (provider_code,),
-            ).fetchone()
-            assert seq_row is not None
-            decision = ProviderDecision(
-                provider_code=provider_code,
-                kind="TRUST",
-                state="RESTRICTED",
-                cause="INTEGRITY",
-                origin="AUTOMATED",
-                actor=policy_actor,
-                reason=f"Automatic restriction for {root_cause_key} under policy v{policy_version}",
-                evidence={
-                    "root_cause_key": root_cause_key,
-                    "assessment_id": str(assessment_id),
-                    "finding_count": len(items),
-                    "data_types": list(data_types),
-                },
-                expected_control_seq=int(seq_row[0]),
-                scope_kind=scope_kind,
-                scope_value=scope_value,
-                canonical_level="CONFIRMED_ONLY",
-                model_input_level="CONFIRMED_ONLY",
-                policy_version=int(policy_version),
-                incident_id=incident_id,
-            )
-            try:
-                recorded = record_provider_decision(connection, decision)
-            except ProviderDecisionError:
-                recorded = None
-            if recorded is not None:
-                append_incident_event(
-                    connection,
-                    incident_id,
-                    kind="HOLD_LINKED",
-                    actor=policy_actor,
-                    reason=f"Linked integrity decision {recorded.decision_id}",
-                    evidence={"decision_id": recorded.decision_id, "control_seq": recorded.control_seq},
-                    decision_id=recorded.decision_id,
-                    assessment_id=assessment_id,
-                )
-                append_incident_event(
-                    connection,
-                    incident_id,
-                    kind="AUTO_RESTRICTED",
-                    actor=policy_actor,
-                    reason=f"Restricted {scope_kind}:{scope_value} to CONFIRMED_ONLY for {root_cause_key}",
-                    evidence={
-                        "decision_id": recorded.decision_id,
-                        "scope_kind": scope_kind,
-                        "scope_value": scope_value,
-                        "data_types": list(data_types),
-                    },
-                    decision_id=recorded.decision_id,
-                    assessment_id=assessment_id,
-                )
-                restrictions_recorded += 1
-
+        quarantines += _quarantine_confirmed(
+            connection,
+            provider_code=provider_code,
+            root_cause_key=root_cause_key,
+            assessment_id=assessment_id,
+            incident_id=incident_id,
+            confirmed_fixtures=confirmed_fixtures,
+        )
+        restrictions += _apply_auto_restriction(
+            connection,
+            provider_code=provider_code,
+            root_cause_key=root_cause_key,
+            scope_kind=scope_kind,
+            scope_value=scope_value,
+            data_types=_data_types_for_flags(all_flags),
+            policy_version=int(policy_version),
+            policy_actor=policy_actor,
+            assessment_id=assessment_id,
+            incident_id=incident_id,
+            finding_count=len(items),
+        )
         if current_state in ("DETECTED", "INVESTIGATING", "REOPENED"):
             append_incident_event(
                 connection,
                 incident_id,
                 kind="CONTAINED",
                 actor=policy_actor,
-                reason=f"Confirmed findings contained via quarantines/restrictions for {root_cause_key}",
+                reason=f"Confirmed findings contained for {root_cause_key}",
                 evidence={"quarantines_added": len(confirmed_fixtures)},
                 assessment_id=assessment_id,
             )
@@ -362,10 +417,10 @@ def evaluate_assessment(
     return PolicyEvaluationResult(
         assessment_id=str(assessment_id),
         provider_code=provider_code,
-        incidents_opened=incidents_opened,
-        incidents_updated=incidents_updated,
-        quarantines_added=quarantines_added,
-        restrictions_recorded=restrictions_recorded,
+        incidents_opened=opened,
+        incidents_updated=updated,
+        quarantines_added=quarantines,
+        restrictions_recorded=restrictions,
     )
 
 
