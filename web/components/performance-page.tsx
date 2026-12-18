@@ -155,7 +155,7 @@ export function PerformancePage() {
           <small>League Intelligence Dashboard</small>
           <h1>League-level performance</h1>
           <p>
-            Evaluate where MatchForge models excel, which competitions deliver high-scoring football, and where data coverage is strongest. Ratings require 50 settled pre-kickoff forecasts.
+            Primary league grades use Composite League Performance Score (LPS = 30% adjusted 1X2 + 70% adjusted fixture-balanced High Probability markets). LPS is a historical performance index, not a match-outcome probability.
           </p>
         </div>
         {performance.data && (
@@ -248,7 +248,7 @@ export function PerformancePage() {
           <h2 className="inline">How ratings work</h2>
         </summary>
         <p className="mt-3">
-          Policy pre-match-revisions-v2 counts each verified regulation-time fixture once. LATEST uses the latest strictly pre-kickoff revision; fixed horizons use the latest revision available by that cutoff. Prior outcomes must be known by each forecast’s knowledge cutoff. Top-3 and Top-5 count score categories, including 5+. Aggregated categories never count as exact scores. UNRATED means fewer than 50 eligible fixtures. WATCH, GOOD, and STRONG use the frozen league-comparison rule. Ratings describe forecast performance, not betting advice.
+          Composite League Performance Score (composite-lps-v1) combines adjusted 1X2 team-result accuracy (30% weight) with adjusted fixture-balanced High Probability market performance (70% weight): LPS = (0.30 × T) + (0.70 × H), where each component uses Bayesian prior shrinkage R = (S + kP) / (N + k) with k = 20 and its own portfolio prior P. Qualified composite grades require at least 20 settled 1X2 fixtures and 20 settled HP fixtures; missing components are never treated as 0% or silently reweighted. Policy pre-match-revisions-v2 remains the underlying source for 1X2, Brier, and Log Loss metrics. LPS is a historical performance index, not a prediction probability or betting advice.
         </p>
       </details>
     </div>

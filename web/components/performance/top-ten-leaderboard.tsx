@@ -2,6 +2,7 @@
 
 import type { LeagueIntelligence, RankingEntry } from "@/lib/contracts";
 import {
+  compositeConfidenceLabel,
   confidenceBadgeLabel,
   formatBrier,
   formatFreshness,
@@ -25,8 +26,8 @@ type TopTenLeaderboardProps = {
 const PERSPECTIVES: { id: RankingPerspective; label: string; subtitle: string }[] = [
   {
     id: "prediction",
-    label: "Best prediction performance",
-    subtitle: "Ranked by Brier skill vs baseline (≥50 settled forecasts)",
+    label: "Best composite performance",
+    subtitle: "Ranked by Composite LPS (30% 1X2 / 70% HP, k=20 shrinkage, ≥20 settled fixtures each)",
   },
   {
     id: "entertainment",
@@ -105,7 +106,7 @@ export function TopTenLeaderboard({
           </p>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {perspective === "prediction"
-              ? `Requires at least ${intelligence.methodology.prediction_min_sample} settled pre-kickoff forecasts.`
+              ? `Requires at least ${intelligence.methodology.composite_min_1x2 ?? 20} settled 1X2 fixtures and ${intelligence.methodology.composite_min_hp ?? 20} settled HP fixtures.`
               : perspective === "entertainment"
                 ? `Requires at least ${intelligence.methodology.entertainment_min_sample} verified regulation-time matches.`
                 : `Requires at least ${intelligence.methodology.coverage_min_fixtures} tracked fixtures.`}
@@ -144,7 +145,11 @@ export function TopTenLeaderboard({
                         <span>·</span>
                         <span>{league.season_label}</span>
                         <span>·</span>
-                        <span>{confidenceBadgeLabel(league.sample_confidence)}</span>
+                        <span>
+                          {league.composite
+                            ? compositeConfidenceLabel(league.composite.sample_confidence)
+                            : confidenceBadgeLabel(league.sample_confidence)}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -169,20 +174,36 @@ export function TopTenLeaderboard({
                 {perspective === "prediction" && (
                   <dl className="mt-3 grid grid-cols-4 gap-2 border-t border-[var(--high)] pt-2.5 font-mono text-[11px] tabular-nums">
                     <div>
-                      <dt className="text-[9px] text-[var(--outline)] uppercase">Brier skill</dt>
-                      <dd className="font-bold text-[var(--primary)]">{formatSkill(league.brier_skill)}</dd>
+                      <dt className="text-[9px] text-[var(--outline)] uppercase">Composite LPS</dt>
+                      <dd className="font-bold text-[var(--primary)]">
+                        {league.composite?.composite_score !== undefined && league.composite?.composite_score !== null
+                          ? formatPercent(league.composite.composite_score)
+                          : formatSkill(league.brier_skill)}
+                      </dd>
                     </div>
                     <div>
-                      <dt className="text-[9px] text-[var(--outline)] uppercase">1X2 Hit</dt>
-                      <dd className="text-[var(--ink)]">{formatPercent(league.outcome_hit_rate)}</dd>
+                      <dt className="text-[9px] text-[var(--outline)] uppercase">1X2 Adj (Raw)</dt>
+                      <dd className="text-[var(--ink)]">
+                        {league.composite?.team_result_adjusted_rate != null
+                          ? `${formatPercent(league.composite.team_result_adjusted_rate)} (${formatPercent(league.composite.team_result_raw_rate)})`
+                          : formatPercent(league.outcome_hit_rate)}
+                      </dd>
                     </div>
                     <div>
-                      <dt className="text-[9px] text-[var(--outline)] uppercase">Settled</dt>
-                      <dd className="text-[var(--ink)]">n={league.forecasts}</dd>
+                      <dt className="text-[9px] text-[var(--outline)] uppercase">HP Adj (Raw)</dt>
+                      <dd className="text-[var(--secondary)]">
+                        {league.composite?.hp_adjusted_rate != null
+                          ? `${formatPercent(league.composite.hp_adjusted_rate)} (${formatPercent(league.composite.hp_raw_rate)})`
+                          : "—"}
+                      </dd>
                     </div>
                     <div>
-                      <dt className="text-[9px] text-[var(--outline)] uppercase">Brier / Trend</dt>
-                      <dd className="text-[var(--secondary)]">{formatBrier(league.brier)} · {trendBadgeText(league.trend).split(" ")[0]}</dd>
+                      <dt className="text-[9px] text-[var(--outline)] uppercase">Sample (1X2 / HP)</dt>
+                      <dd className="text-[var(--ink)]">
+                        {league.composite
+                          ? `${league.composite.team_result_fixtures} / ${league.composite.hp_fixtures}`
+                          : `n=${league.forecasts}`}
+                      </dd>
                     </div>
                   </dl>
                 )}

@@ -688,6 +688,9 @@ def settle_fixture_high_probability_predictions(
                 (fixture_id, forecast_id, model_id, model_version, market_id, selection_key),
             )
 
+        if changed:
+            _refresh_fixture_summary(cursor, fixture_id)
+
     if changed:
         _stage_fixture_settlement_event(connection, fixture_id)
 
@@ -853,3 +856,183 @@ def settle_pending_high_probability_predictions(
             )
 
     return summary
+
+
+def _refresh_fixture_summary(cursor: Any, fixture_id: UUID) -> None:
+    """Recompute and upsert the single-fixture HP summary row atomically.
+
+    Deduplicates across multiple forecasts/revisions for the same
+    ``(fixture_id, market_id, selection_key)``, excludes VOID/PENDING rows from
+    the fixture score denominator, and deletes the summary row if no settlement
+    rows remain.
+    """
+    row = cursor.execute(
+        """
+        WITH dedup AS (
+            SELECT DISTINCT ON (hp.fixture_id, hp.market_id, hp.selection_key)
+                hp.fixture_id,
+                hp.market_id,
+                hp.outcome,
+                hp.outcome_detail,
+                hp.policy_version,
+                hp.settled_at,
+                hp.updated_at
+            FROM football.high_probability_prediction_settlements hp
+            WHERE hp.fixture_id = %s
+            ORDER BY hp.fixture_id, hp.market_id, hp.selection_key,
+                     hp.updated_at DESC, hp.settled_at DESC, hp.forecast_id DESC
+        ),
+        by_market AS (
+            SELECT
+                d.fixture_id,
+                d.market_id,
+                COUNT(*) FILTER (WHERE d.outcome = 'WON')::int AS won_count,
+                COUNT(*) FILTER (WHERE d.outcome = 'LOST')::int AS lost_count,
+                COUNT(*) FILTER (WHERE d.outcome = 'VOID')::int AS void_count,
+                COUNT(*) FILTER (WHERE d.outcome = 'PENDING')::int AS pending_count,
+                COUNT(*) FILTER (WHERE d.outcome IN ('WON', 'LOST'))::int AS settled_count,
+                COALESCE(SUM(CASE
+                    WHEN d.outcome = 'WON' AND d.outcome_detail = 'HALF_WON' THEN 0.75
+                    WHEN d.outcome = 'WON' THEN 1.0
+                    WHEN d.outcome = 'LOST' AND d.outcome_detail = 'HALF_LOST' THEN 0.25
+                    WHEN d.outcome = 'LOST' THEN 0.0
+                    ELSE 0.0
+                END), 0.0)::double precision AS score_sum,
+                MAX(d.policy_version) AS policy_version,
+                MAX(d.settled_at) AS settled_at,
+                MAX(d.updated_at) AS updated_at
+            FROM dedup d
+            GROUP BY d.fixture_id, d.market_id
+        ),
+        by_fixture AS (
+            SELECT
+                m.fixture_id,
+                SUM(m.settled_count)::int AS settled_selections,
+                SUM(m.won_count)::int AS won_selections,
+                SUM(m.lost_count)::int AS lost_selections,
+                SUM(m.void_count)::int AS void_selections,
+                SUM(m.pending_count)::int AS pending_selections,
+                COALESCE(SUM(m.score_sum), 0.0)::double precision AS score_sum,
+                CASE
+                    WHEN SUM(m.settled_count) > 0
+                    THEN (SUM(m.score_sum) / SUM(m.settled_count)::double precision)
+                    ELSE NULL
+                END AS fixture_score,
+                jsonb_object_agg(
+                    m.market_id,
+                    jsonb_build_object(
+                        'won', m.won_count,
+                        'lost', m.lost_count,
+                        'void', m.void_count,
+                        'pending', m.pending_count,
+                        'settled', m.settled_count,
+                        'score_sum', m.score_sum
+                    )
+                ) AS market_breakdown,
+                MAX(m.policy_version) AS policy_version,
+                MAX(m.settled_at) AS settled_at,
+                MAX(m.updated_at) AS updated_at
+            FROM by_market m
+            GROUP BY m.fixture_id
+        )
+        INSERT INTO football.high_probability_fixture_summaries (
+            fixture_id,
+            competition_id,
+            kickoff_at,
+            settled_selections,
+            won_selections,
+            lost_selections,
+            void_selections,
+            pending_selections,
+            score_sum,
+            fixture_score,
+            market_breakdown,
+            policy_version,
+            settled_at,
+            updated_at
+        )
+        SELECT
+            f.fixture_id,
+            pf.competition_id,
+            pf.kickoff_at,
+            f.settled_selections,
+            f.won_selections,
+            f.lost_selections,
+            f.void_selections,
+            f.pending_selections,
+            f.score_sum,
+            f.fixture_score,
+            f.market_breakdown,
+            f.policy_version,
+            f.settled_at,
+            f.updated_at
+        FROM by_fixture f
+        JOIN football.product_fixtures pf ON pf.fixture_id = f.fixture_id
+        ON CONFLICT (fixture_id) DO UPDATE SET
+            competition_id = EXCLUDED.competition_id,
+            kickoff_at = EXCLUDED.kickoff_at,
+            settled_selections = EXCLUDED.settled_selections,
+            won_selections = EXCLUDED.won_selections,
+            lost_selections = EXCLUDED.lost_selections,
+            void_selections = EXCLUDED.void_selections,
+            pending_selections = EXCLUDED.pending_selections,
+            score_sum = EXCLUDED.score_sum,
+            fixture_score = EXCLUDED.fixture_score,
+            market_breakdown = EXCLUDED.market_breakdown,
+            policy_version = EXCLUDED.policy_version,
+            settled_at = EXCLUDED.settled_at,
+            updated_at = EXCLUDED.updated_at
+        RETURNING fixture_id
+        """,
+        (fixture_id,),
+    ).fetchone()
+    if row is None:
+        cursor.execute(
+            "DELETE FROM football.high_probability_fixture_summaries WHERE fixture_id = %s",
+            (fixture_id,),
+        )
+
+
+def backfill_high_probability_fixture_summaries(
+    connection: Connection[Any],
+    *,
+    batch_size: int = 500,
+) -> dict[str, int]:
+    """Idempotently backfill ``high_probability_fixture_summaries`` in bounded batches."""
+    total_scanned = 0
+    total_refreshed = 0
+    cursor_fixture_id: UUID | None = None
+    while True:
+        with connection.cursor() as cursor:
+            if cursor_fixture_id is None:
+                rows = cursor.execute(
+                    """
+                    SELECT DISTINCT fixture_id
+                    FROM football.high_probability_prediction_settlements
+                    ORDER BY fixture_id
+                    LIMIT %s
+                    """,
+                    (batch_size,),
+                ).fetchall()
+            else:
+                rows = cursor.execute(
+                    """
+                    SELECT DISTINCT fixture_id
+                    FROM football.high_probability_prediction_settlements
+                    WHERE fixture_id > %s
+                    ORDER BY fixture_id
+                    LIMIT %s
+                    """,
+                    (cursor_fixture_id, batch_size),
+                ).fetchall()
+        if not rows:
+            break
+        fixture_ids = [r[0] for r in rows]
+        cursor_fixture_id = fixture_ids[-1]
+        with connection.transaction(), connection.cursor() as cursor:
+            for fid in fixture_ids:
+                _refresh_fixture_summary(cursor, fid)
+                total_refreshed += 1
+        total_scanned += len(fixture_ids)
+    return {"fixtures_scanned": total_scanned, "fixtures_refreshed": total_refreshed}
+

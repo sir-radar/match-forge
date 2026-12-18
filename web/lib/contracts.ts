@@ -445,6 +445,9 @@ export type PerformancePeriod = {
   log_loss: number;
   total_goals_hit_rate: number;
   btts_hit_rate: number;
+  hp_fixtures?: number;
+  hp_raw_rate?: number | null;
+  composite_score?: number | null;
 };
 
 export type PerformanceDistribution = {
@@ -474,6 +477,9 @@ type PerformanceSeason = {
   avg_goals: number;
   over_2_5_rate: number;
   btts_rate: number;
+  hp_fixtures?: number;
+  hp_raw_rate?: number | null;
+  composite_score?: number | null;
 };
 
 export type PerformanceTrend = {
@@ -521,6 +527,43 @@ type CoverageProfile = {
   is_stale: boolean;
 };
 
+export type CompositePerformance = {
+  methodology_version: string;
+  status: "QUALIFIED" | "PROVISIONAL" | "INSUFFICIENT";
+  sample_confidence: "HIGH" | "MODERATE" | "LIMITED" | "PROVISIONAL" | "INSUFFICIENT";
+  composite_score: number | null;
+  weight_1x2: number;
+  weight_hp: number;
+  prior_strength_k: number;
+  min_1x2_fixtures: number;
+  min_hp_fixtures: number;
+  team_result_fixtures: number;
+  team_result_raw_rate: number | null;
+  team_result_adjusted_rate: number | null;
+  team_result_prior: number | null;
+  hp_fixtures: number;
+  hp_raw_rate: number | null;
+  hp_adjusted_rate: number | null;
+  hp_prior: number | null;
+  hp_won_selections: number;
+  hp_lost_selections: number;
+  hp_void_selections: number;
+  hp_pending_selections: number;
+};
+
+export type HPMarketBreakdownRow = {
+  market_id: string;
+  label: string;
+  won_selections: number;
+  lost_selections: number;
+  void_selections: number;
+  pending_selections: number;
+  settled_selections: number;
+  score_sum: number;
+  hit_rate: number | null;
+  leagues_covered: number;
+};
+
 export type LeagueIntelligenceRow = {
   competition_id: string;
   league: string;
@@ -553,6 +596,7 @@ export type LeagueIntelligenceRow = {
   prediction_rank: number | null;
   entertainment_rank: number | null;
   coverage_rank: number | null;
+  composite?: CompositePerformance | null;
 };
 
 export type RankingEntry = {
@@ -566,7 +610,13 @@ export type ExecutiveSummary = {
   total_leagues: number;
   rated_leagues: number;
   unrated_leagues: number;
+  qualified_composite_leagues?: number;
+  provisional_composite_leagues?: number;
   total_settled_predictions: number;
+  total_settled_hp_fixtures?: number;
+  overall_composite_score?: number | null;
+  overall_team_result_prior?: number | null;
+  overall_hp_performance?: number | null;
   overall_hit_rate: number | null;
   overall_brier: number | null;
   overall_baseline_brier: number | null;
@@ -634,9 +684,18 @@ export type LeagueIntelligence = {
     prediction_min_sample: number;
     entertainment_min_sample: number;
     coverage_min_fixtures: number;
+    composite_version?: string;
+    composite_weight_1x2?: number;
+    composite_weight_hp?: number;
+    composite_prior_k?: number;
+    composite_min_1x2?: number;
+    composite_min_hp?: number;
+    global_1x2_prior?: number | null;
+    global_hp_prior?: number | null;
     note: string;
   };
   market_summary: MarketSummaryRow[];
+  hp_market_summary?: HPMarketBreakdownRow[];
   insights: GroundedInsight[];
   leagues: LeagueIntelligenceRow[];
   unavailable_metrics: UnavailableMetric[];
@@ -648,6 +707,7 @@ export type CompetitionIntelligence = {
   league: LeagueIntelligenceRow;
   matchforge_average: ExecutiveSummary;
   market_summary: MarketSummaryRow[];
+  hp_market_summary?: HPMarketBreakdownRow[];
   market_reliability: {
     competition_id: string;
     status: string;
