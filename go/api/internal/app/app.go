@@ -89,6 +89,15 @@ func NewWithSyncRunner(
 		application.events = newEventHub(postgresEventLog{pool: store.pool})
 		application.events.retention = config.EventRetention
 		application.events.backups = application.backupHub
+		if runner, ok := syncRunner.(*CommandSyncRunner); ok {
+			application.events.providerControl = func() {
+				go func() {
+					checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					runner.StopUnpermittedProviderRuns(checkCtx)
+				}()
+			}
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/events", application.productEvents(false))
@@ -258,6 +267,21 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/club-strength", application.startSync(SyncClubStrength))
 	mux.HandleFunc("POST /v1/admin/sync/opta-power-rankings", application.startSync(SyncOptaPowerRankings))
 	mux.HandleFunc("GET /v1/admin/provider-coverage", application.getProviderCoverage)
+	mux.Handle("GET /v1/admin/providers", application.adminAccess(http.HandlerFunc(application.getAdminProviders)))
+	mux.Handle("GET /v1/admin/providers/{code}", application.adminAccess(http.HandlerFunc(application.getAdminProviderDetail)))
+	mux.Handle("GET /v1/admin/providers/{code}/metrics", application.adminAccess(http.HandlerFunc(application.getAdminProviderMetrics)))
+	mux.Handle("GET /v1/admin/providers/{code}/findings", application.adminAccess(http.HandlerFunc(application.getAdminProviderFindings)))
+	mux.Handle("GET /v1/admin/providers/{code}/history", application.adminAccess(http.HandlerFunc(application.getAdminProviderHistory)))
+	mux.Handle("GET /v1/admin/providers/{code}/reinstatement", application.adminAccess(http.HandlerFunc(application.getAdminProviderReinstatement)))
+	mux.Handle("GET /v1/admin/provider-conflicts", application.adminAccess(http.HandlerFunc(application.getAdminProviderConflicts)))
+	mux.Handle("GET /v1/admin/provider-incidents", application.adminAccess(http.HandlerFunc(application.getAdminProviderIncidents)))
+	mux.Handle("GET /v1/admin/provider-incidents/{id}", application.adminAccess(http.HandlerFunc(application.getAdminProviderIncidentDetail)))
+	mux.Handle("GET /v1/admin/provider-incidents/{id}/impact", application.adminAccess(http.HandlerFunc(application.getAdminProviderIncidentImpact)))
+	mux.Handle("GET /v1/admin/provider-remediation", application.adminAccess(http.HandlerFunc(application.getAdminProviderRemediation)))
+	mux.Handle("GET /v1/admin/provider-integrity/alerts", application.adminAccess(http.HandlerFunc(application.getAdminProviderIntegrityAlerts)))
+	mux.Handle("POST /v1/admin/providers/{code}/actions/preview", application.adminAccess(http.HandlerFunc(application.previewAdminProviderAction)))
+	mux.Handle("POST /v1/admin/providers/{code}/actions", application.adminAccess(http.HandlerFunc(application.applyAdminProviderAction)))
+	mux.Handle("POST /v1/admin/provider-incidents/{id}/actions", application.adminAccess(http.HandlerFunc(application.applyAdminIncidentAction)))
 	mux.HandleFunc("POST /v1/admin/sync/coverage-audit", application.startSync(SyncProviderCoverageAudit))
 	mux.HandleFunc("POST /v1/admin/sync/repair-coverage-gaps", application.startSync(SyncCoverageGapRepair))
 	mux.HandleFunc("POST /v1/admin/sync/retry-recoverable-mappings", application.startSync(SyncRetryRecoverableMappings))

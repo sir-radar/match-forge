@@ -688,6 +688,36 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    policy_cmd = commands.add_parser(
+        "provider-integrity-policy",
+        help="Evaluate completed provider integrity findings or escalate overdue incidents",
+    )
+    policy_cmd.add_argument("--assessment-id", type=UUID, help="Completed assessment to evaluate")
+    policy_cmd.add_argument(
+        "--escalate", action="store_true", help="Escalate overdue open incidents"
+    )
+    policy_cmd.add_argument("--actor", default=None)
+    recurrence_cmd = commands.add_parser(
+        "provider-integrity-recurrence",
+        help="Register recurrence fingerprints or check an assessment for recurrence",
+    )
+    recurrence_cmd.add_argument("--incident-id", type=UUID, help="Incident to register")
+    recurrence_cmd.add_argument("--assessment-id", type=UUID, help="Assessment to check")
+    recurrence_cmd.add_argument("--actor", default=None)
+    impact_cmd = commands.add_parser(
+        "provider-integrity-impact",
+        help="Assess downstream impact for affected provider fixtures",
+    )
+    impact_cmd.add_argument("--provider", required=True)
+    impact_cmd.add_argument("--incident-id", type=UUID, default=None)
+    impact_cmd.add_argument("--fixture-id", type=UUID, action="append", required=True)
+    impact_cmd.add_argument("--actor", default="policy:v1")
+    rem_cmd = commands.add_parser(
+        "provider-integrity-remediation",
+        help="Inspect remediation metrics or confirmed deletion candidates for an incident",
+    )
+    rem_cmd.add_argument("--provider", default=None)
+    rem_cmd.add_argument("--incident-id", type=UUID, default=None)
     result_review = commands.add_parser(
         "result-review",
         help="Preview, or with --apply record, Admin review cases for disputed results",
@@ -948,6 +978,10 @@ def main(argv: list[str] | None = None) -> int:
         "historical-recovery",
         "result-review",
         "provider-integrity",
+        "provider-integrity-policy",
+        "provider-integrity-recurrence",
+        "provider-integrity-impact",
+        "provider-integrity-remediation",
         "coverage-audit",
         "repair-coverage-gaps",
         "retry-recoverable-mappings",
@@ -955,6 +989,10 @@ def main(argv: list[str] | None = None) -> int:
     }:
         return {
             "provider-integrity": _run_provider_integrity,
+            "provider-integrity-policy": _run_provider_integrity_policy,
+            "provider-integrity-recurrence": _run_provider_integrity_recurrence,
+            "provider-integrity-impact": _run_provider_integrity_impact,
+            "provider-integrity-remediation": _run_provider_integrity_remediation,
             "coverage-audit": _run_coverage_audit,
             "repair-coverage-gaps": _run_coverage_repair,
             "retry-recoverable-mappings": _run_coverage_repair,
@@ -4141,6 +4179,89 @@ def _run_provider_integrity(args: argparse.Namespace) -> int:
                     provider=args.provider,
                 )
     print(json.dumps(result, sort_keys=True, default=str))
+    return 0
+
+
+def _run_provider_integrity_policy(args: argparse.Namespace) -> int:
+    """Evaluate assessment findings for incidents/restrictions or escalate overdue incidents."""
+    from football.product.provider_integrity import policy as integrity_policy
+
+    if not args.assessment_id and not args.escalate:
+        raise SystemExit("specify --assessment-id and/or --escalate")
+    out: dict[str, Any] = {}
+    with psycopg.connect(args.database_url) as connection:
+        if args.assessment_id:
+            res = integrity_policy.evaluate_assessment(
+                connection, args.assessment_id, actor=args.actor
+            )
+            out["evaluation"] = res.as_dict()
+        if args.escalate:
+            escalated = integrity_policy.escalate_overdue_incidents(
+                connection, actor=args.actor or "policy:v1"
+            )
+            out["escalated"] = escalated
+        connection.commit()
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity_recurrence(args: argparse.Namespace) -> int:
+    """Register recurrence fingerprints or check a completed assessment for recurrence."""
+    from football.product.provider_integrity import recurrence
+
+    if not args.incident_id and not args.assessment_id:
+        raise SystemExit("specify --incident-id and/or --assessment-id")
+    out: dict[str, Any] = {}
+    with psycopg.connect(args.database_url) as connection:
+        if args.incident_id:
+            out["registered"] = recurrence.register_fingerprints(
+                connection, incident_id=args.incident_id
+            )
+        if args.assessment_id:
+            res = recurrence.check_assessment_recurrence(
+                connection, args.assessment_id, actor=args.actor
+            )
+            out["recurrence_check"] = res.as_dict()
+        connection.commit()
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity_impact(args: argparse.Namespace) -> int:
+    """Run a downstream IMPACT assessment for affected fixtures."""
+    from football.product.provider_integrity import impact
+
+    with psycopg.connect(args.database_url) as connection:
+        res = impact.assess_impact(
+            connection,
+            provider_code=args.provider,
+            fixture_ids=args.fixture_id,
+            incident_id=args.incident_id,
+            actor=args.actor,
+        )
+        connection.commit()
+    print(json.dumps(res.as_dict(), sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity_remediation(args: argparse.Namespace) -> int:
+    """Report receipt-backed remediation metrics or deletion candidates for an incident."""
+    from football.product.provider_integrity import remediation
+
+    with psycopg.connect(args.database_url) as connection:
+        connection.read_only = True
+        connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+        with connection.transaction():
+            out: dict[str, Any] = {
+                "metrics": remediation.remediation_metrics(
+                    connection, provider_code=args.provider
+                ).as_dict()
+            }
+            if args.incident_id:
+                out["deletion_candidates"] = remediation.assess_confirmed_deletion_candidates(
+                    connection, incident_id=args.incident_id
+                )
+    print(json.dumps(out, sort_keys=True))
     return 0
 
 

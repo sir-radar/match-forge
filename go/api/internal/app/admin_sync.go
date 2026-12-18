@@ -410,8 +410,9 @@ type CommandSyncRunner struct {
 }
 
 type syncRunControl struct {
-	cancel context.CancelCauseFunc
-	done   chan struct{}
+	cancel   context.CancelCauseFunc
+	done     chan struct{}
+	provider string
 }
 
 // Causes recorded when a sync run stops before its command finishes. Only an
@@ -429,7 +430,7 @@ var (
 // only when the API process stops.
 func syncRunInterruption(ctx context.Context) error {
 	cause := context.Cause(ctx)
-	for _, known := range []error{errRunStoppedByOperator, errRunLeaseLost, errRunLiveDeadlineExceeded} {
+	for _, known := range []error{errRunStoppedByOperator, errRunLeaseLost, errRunLiveDeadlineExceeded, errProviderNotPermitted} {
 		if errors.Is(cause, known) {
 			return known
 		}
@@ -525,7 +526,7 @@ func (runner *CommandSyncRunner) requireSyncReady(ctx context.Context, request S
 
 func (runner *CommandSyncRunner) launch(runID, logPath string, args []string, request SyncRequest) {
 	runContext, cancel := context.WithCancelCause(runner.ctx)
-	control := &syncRunControl{cancel: cancel, done: make(chan struct{})}
+	control := &syncRunControl{cancel: cancel, done: make(chan struct{}), provider: syncProvider(request)}
 	runner.mu.Lock()
 	runner.active[runID] = control
 	runner.mu.Unlock()
@@ -782,7 +783,7 @@ func (runner *CommandSyncRunner) execute(
 	defer runner.startLiveDeadline(runID, request.Type, control)()
 	heartbeatContext, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
-	go runner.heartbeat(heartbeatContext, runID, leaseStartedAt, control.cancel)
+	go runner.heartbeat(heartbeatContext, runID, leaseStartedAt, control.cancel, control.provider)
 	absoluteLog := filepath.Join(runner.repoRoot, logPath)
 	if err := os.MkdirAll(filepath.Dir(absoluteLog), 0o750); err != nil {
 		runner.fail(runID, err)
@@ -959,15 +960,44 @@ func (runner *CommandSyncRunner) markRunning(ctx context.Context, runID string) 
 }
 
 func (runner *CommandSyncRunner) heartbeat(
-	ctx context.Context, runID string, confirmedAt time.Time, cancel context.CancelCauseFunc,
+	ctx context.Context, runID string, confirmedAt time.Time, cancel context.CancelCauseFunc, provider string,
 ) {
 	logger := runner.logger.With("run_id", runID)
 	err := superviseSyncRunLease(ctx, confirmedAt, func(checkContext context.Context) (bool, error) {
+		if provider != "" {
+			if permErr := requireProviderFetch(checkContext, runner.pool, provider); errors.Is(permErr, errProviderNotPermitted) {
+				return false, errProviderNotPermitted
+			}
+		}
 		return runner.renewSyncRunLease(checkContext, runID)
 	}, logger)
 	if err != nil && ctx.Err() == nil {
 		cancel(err)
 		logger.Warn("sync worker ownership lost", "error", err)
+	}
+}
+
+// StopUnpermittedProviderRuns cancels active single-provider syncs whose provider
+// has lost FETCH permission (e.g. after a provider control event).
+func (runner *CommandSyncRunner) StopUnpermittedProviderRuns(ctx context.Context) {
+	runner.mu.Lock()
+	type candidate struct {
+		runID   string
+		control *syncRunControl
+	}
+	candidates := make([]candidate, 0, len(runner.active))
+	for runID, control := range runner.active {
+		if control.provider != "" {
+			candidates = append(candidates, candidate{runID: runID, control: control})
+		}
+	}
+	runner.mu.Unlock()
+	for _, item := range candidates {
+		if err := requireProviderFetch(ctx, runner.pool, item.control.provider); errors.Is(err, errProviderNotPermitted) {
+			runner.logger.Warn("stopping sync run after provider FETCH revocation",
+				"run_id", item.runID, "provider", item.control.provider)
+			item.control.cancel(errProviderNotPermitted)
+		}
 	}
 }
 

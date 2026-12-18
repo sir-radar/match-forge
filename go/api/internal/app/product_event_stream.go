@@ -36,28 +36,29 @@ type eventHub struct {
 	settlementWake         chan struct{}
 	highProbSettlementWake chan struct{}
 	// backups wakes the Backup & Recovery streams; nil when nothing serves them.
-	backups       *eventHub
-	log           productEventLog
-	limit         int64
-	catchUp       time.Duration
-	heartbeat     time.Duration
-	lifetime      time.Duration
-	writeDeadline time.Duration
-	active        atomic.Int64
-	mu            sync.Mutex
-	waiters       map[chan struct{}]struct{}
-	closed        chan struct{}
-	closeOnce     sync.Once
-	retention     time.Duration
-	lastPrune     atomic.Int64
-	logger        interface{ Warn(string, ...any) }
+	backups         *eventHub
+	providerControl func()
+	log             productEventLog
+	limit           int64
+	catchUp         time.Duration
+	heartbeat       time.Duration
+	lifetime        time.Duration
+	writeDeadline   time.Duration
+	active          atomic.Int64
+	mu              sync.Mutex
+	waiters         map[chan struct{}]struct{}
+	closed          chan struct{}
+	closeOnce       sync.Once
+	retention       time.Duration
+	lastPrune       atomic.Int64
+	logger          interface{ Warn(string, ...any) }
 }
 
 func newEventHub(log productEventLog) *eventHub {
 	return &eventHub{
 		settlementWake:         make(chan struct{}, 1),
 		highProbSettlementWake: make(chan struct{}, 1),
-		log:            log, limit: defaultEventStreamLimit, catchUp: defaultEventCatchUp,
+		log:                    log, limit: defaultEventStreamLimit, catchUp: defaultEventCatchUp,
 		heartbeat: defaultEventHeartbeat, lifetime: defaultEventLifetime,
 		writeDeadline: defaultEventWriteDeadline,
 		waiters:       map[chan struct{}]struct{}{}, closed: make(chan struct{}),
@@ -145,6 +146,9 @@ func (hub *eventHub) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 			continue
 		}
 		hub.wake()
+		if hub.providerControl != nil {
+			hub.providerControl()
+		}
 		hub.maybePrune(ctx, pool)
 	}
 }

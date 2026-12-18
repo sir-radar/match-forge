@@ -45,6 +45,9 @@ TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
 PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
 PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
+PROVIDER_POLICY_HANDLER = "provider-integrity-policy@1"
+PROVIDER_IMPACT_HANDLER = "provider-integrity-impact@1"
+PROVIDER_REMEDIATION_HANDLER = "provider-integrity-remediation@1"
 # Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
 DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
 GLOBAL_RECONCILIATION_HANDLER = "global-fixture-reconciliation@1"
@@ -322,6 +325,51 @@ HANDLERS = {
         progress_stages=("verify_backup", "apply_provider_holds", "verify_quarantine"),
         completion_condition="All manifest fixtures with history have an open OPERATOR_HOLD.",
     ),
+    PROVIDER_POLICY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163001",),
+        "football",
+        ("config/provider-integrity/policy-v1.json",),
+        25,
+        "Completed assessment findings are evaluated into incidents and automatic restrictions.",
+        "Evaluation is idempotent via open incident deduplication; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"provider_admission"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("evaluate_findings", "escalate_incidents"),
+        completion_condition="Completed assessment findings evaluated under policy v1.",
+    ),
+    PROVIDER_IMPACT_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163003",),
+        "football",
+        ("python/football/src/football/product/provider_integrity/impact.py",),
+        100,
+        "Downstream IMPACT assessment completed for open incidents.",
+        "IMPACT assessments are append-only; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_observations"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("assess_impact",),
+        completion_condition="Downstream IMPACT assessment completed.",
+    ),
+    PROVIDER_REMEDIATION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163001",),
+        "football",
+        ("python/football/src/football/product/provider_integrity/remediation.py",),
+        50,
+        "Incident-linked remediation receipts recorded.",
+        "Remediation metrics read receipts only; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "provider_admission"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("assess_candidates", "record_receipts"),
+        completion_condition="Incident remediation receipts recorded.",
+    ),
     # Registers the reviewed provider integrity policy, then runs a FULL assessment of
     # OpenFootball and a VERIFICATION of its findings from retained raw bytes. Both
     # read product data and write only assessment rows; a retry reuses completed runs.
@@ -364,6 +412,51 @@ HANDLERS = {
         write_resources=frozenset({"fixture_observations"}),
         progress_stages=("verify_backup", "apply_provider_holds", "verify_quarantine"),
         completion_condition="All manifest fixtures with history have an open OPERATOR_HOLD.",
+    ),
+    PROVIDER_POLICY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163001",),
+        "football",
+        ("config/provider-integrity/policy-v1.json",),
+        25,
+        "Completed assessment findings are evaluated into incidents and automatic restrictions.",
+        "Evaluation is idempotent via open incident deduplication; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"provider_admission"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("evaluate_findings", "escalate_incidents"),
+        completion_condition="Completed assessment findings evaluated under policy v1.",
+    ),
+    PROVIDER_IMPACT_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163003",),
+        "football",
+        ("python/football/src/football/product/provider_integrity/impact.py",),
+        100,
+        "Downstream IMPACT assessment completed for open incidents.",
+        "IMPACT assessments are append-only; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_observations"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("assess_impact",),
+        completion_condition="Downstream IMPACT assessment completed.",
+    ),
+    PROVIDER_REMEDIATION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261218163001",),
+        "football",
+        ("python/football/src/football/product/provider_integrity/remediation.py",),
+        50,
+        "Incident-linked remediation receipts recorded.",
+        "Remediation metrics read receipts only; retry safely.",
+        execution="COOPERATIVE",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "provider_admission"}),
+        write_resources=frozenset({"provider_admission"}),
+        progress_stages=("assess_candidates", "record_receipts"),
+        completion_condition="Incident remediation receipts recorded.",
     ),
     # Runs the provider's FULL assessment, then records the owner's reviewed decision that
     # cites it. The decision ledger refuses anything but a clean, sufficient assessment.

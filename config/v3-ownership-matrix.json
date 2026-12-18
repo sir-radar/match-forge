@@ -1202,7 +1202,26 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "provider_integrity_incident_events": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "legacy_removal_phase": "PIC_API_ROUTINE",
+      "legacy_writers": [
+        "matchforge_api"
+      ],
+      "writer": "matchforge_worker"
+    },
+    "provider_integrity_incidents": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "provider_integrity_policies": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "provider_integrity_recurrence_fingerprints": {
       "domain": "evidence",
       "kind": "evidence",
       "writer": "matchforge_worker"

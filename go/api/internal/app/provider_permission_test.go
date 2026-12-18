@@ -67,6 +67,35 @@ func TestStartRefusalForAProviderIsAConflict(t *testing.T) {
 	}
 }
 
+func TestSyncProvidersIncludesAllSingleProviderSyncs(t *testing.T) {
+	expected := map[string]bool{}
+	for _, provider := range syncTypeProviders {
+		expected[provider] = true
+	}
+	actual := map[string]bool{}
+	for _, provider := range syncProviders {
+		actual[provider] = true
+	}
+	for provider := range expected {
+		if !actual[provider] {
+			t.Fatalf("syncProviders missing %q from syncTypeProviders", provider)
+		}
+	}
+	for _, required := range []string{"statsultra", "opta_power_rankings"} {
+		if !actual[required] {
+			t.Fatalf("syncProviders missing %q", required)
+		}
+	}
+}
+
+func TestSyncRunInterruptionRecognizesProviderNotPermitted(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errProviderNotPermitted)
+	if got := syncRunInterruption(ctx); !errors.Is(got, errProviderNotPermitted) {
+		t.Fatalf("syncRunInterruption = %v, want errProviderNotPermitted", got)
+	}
+}
+
 func TestDatabaseProviderPermissionGatesSyncStart(t *testing.T) {
 	url := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
