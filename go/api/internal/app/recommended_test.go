@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -30,11 +30,11 @@ func (s *recommendedStoreStub) RecommendedDayData(context.Context, FixtureFilter
 }
 
 type recommendedProviderStub struct {
-	snap oddsrelay.DayOddsSnapshot
+	snap odds.DayOddsSnapshot
 	err  error
 }
 
-func (s recommendedProviderStub) FetchSoccerDayOdds(context.Context, time.Time, time.Time, bool) (oddsrelay.DayOddsSnapshot, error) {
+func (s recommendedProviderStub) FetchSoccerDayOdds(context.Context, time.Time, time.Time, bool) (odds.DayOddsSnapshot, error) {
 	return s.snap, s.err
 }
 
@@ -114,34 +114,34 @@ func TestRecommendedInheritsThresholdAndSelectsTopTwoHighestOdds(t *testing.T) {
 	}
 
 	pt := func(v float64) *float64 { return &v }
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider:  "oddsrelay",
-		Bookmaker: oddsrelay.DefaultBookmaker,
+	snap := odds.DayOddsSnapshot{
+		Provider:  "sportybet_direct",
+		Bookmaker: odds.BookmakerSportyBetNG,
 		FetchedAt: now,
-		Events: []oddsrelay.EventOdds{
+		Events: []odds.EventOdds{
 			{
 				EventID:       "or-1",
 				CommenceTime:  kickoff,
 				HomeTeam:      "Arsenal",
 				AwayTeam:      "Chelsea",
-				BookmakerKey:  oddsrelay.DefaultBookmaker,
-				BookmakerName: oddsrelay.DefaultBookTitle,
+				BookmakerKey:  odds.BookmakerSportyBetNG,
+				BookmakerName: odds.BookmakerTitleSportyBetNG,
 				LastUpdate:    now.Add(-5 * time.Minute),
-				Markets: []oddsrelay.MarketOdds{
+				Markets: []odds.MarketOdds{
 					{
 						Key:        "h2h",
 						LastUpdate: now.Add(-5 * time.Minute),
-						Outcomes:   []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.20}},
+						Outcomes:   []odds.OutcomeOdds{{Side: "home", Price: 2.20}},
 					},
 					{
 						Key:        "btts",
 						LastUpdate: now.Add(-5 * time.Minute),
-						Outcomes:   []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.95}},
+						Outcomes:   []odds.OutcomeOdds{{Name: "Yes", Price: 1.95}},
 					},
 					{
 						Key:        "over_under",
 						LastUpdate: now.Add(-5 * time.Minute),
-						Outcomes: []oddsrelay.OutcomeOdds{
+						Outcomes: []odds.OutcomeOdds{
 							{Side: "over", Point: pt(1.5), Unit: "goals", Price: 1.18},
 							{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.85},
 							{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.12},
@@ -150,7 +150,7 @@ func TestRecommendedInheritsThresholdAndSelectsTopTwoHighestOdds(t *testing.T) {
 					{
 						Key:        "double_chance",
 						LastUpdate: now.Add(-5 * time.Minute),
-						Outcomes:   []oddsrelay.OutcomeOdds{{Name: "Home or Draw", Price: 1.25}},
+						Outcomes:   []odds.OutcomeOdds{{Name: "Home or Draw", Price: 1.25}},
 					},
 				},
 			},
@@ -229,21 +229,21 @@ func TestRecommendedCorrelationSafeguardAndSingleSelection(t *testing.T) {
 	}
 
 	pt := func(v float64) *float64 { return &v }
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{
 			{
 				EventID:      "ev-corr",
 				CommenceTime: kickoff,
 				HomeTeam:     "Barcelona",
 				AwayTeam:     "Getafe",
 				LastUpdate:   now.Add(-5 * time.Minute),
-				Markets: []oddsrelay.MarketOdds{
-					{Key: "over_under", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []oddsrelay.OutcomeOdds{
+				Markets: []odds.MarketOdds{
+					{Key: "over_under", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []odds.OutcomeOdds{
 						{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.90},
 						{Side: "over", Point: pt(1.5), Unit: "goals", Price: 1.60},
 					}},
-					{Key: "btts", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []oddsrelay.OutcomeOdds{
+					{Key: "btts", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []odds.OutcomeOdds{
 						{Name: "Yes", Price: 1.55},
 					}},
 				},
@@ -254,8 +254,8 @@ func TestRecommendedCorrelationSafeguardAndSingleSelection(t *testing.T) {
 				HomeTeam:     "Real Madrid",
 				AwayTeam:     "Valencia",
 				LastUpdate:   now.Add(-5 * time.Minute),
-				Markets: []oddsrelay.MarketOdds{
-					{Key: "h2h", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.45}}},
+				Markets: []odds.MarketOdds{
+					{Key: "h2h", LastUpdate: now.Add(-5 * time.Minute), Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.45}}},
 				},
 			},
 		},
@@ -317,24 +317,24 @@ func TestRecommendedRejectsStaleAmbiguousSwappedAndPostponed(t *testing.T) {
 		},
 	}
 
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{
-			{EventID: "ev-stale", CommenceTime: kickoff, HomeTeam: "Team A", AwayTeam: "Team B", LastUpdate: now.Add(-10 * time.Hour), Markets: []oddsrelay.MarketOdds{
-				{Key: "h2h", LastUpdate: now.Add(-10 * time.Hour), Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{
+			{EventID: "ev-stale", CommenceTime: kickoff, HomeTeam: "Team A", AwayTeam: "Team B", LastUpdate: now.Add(-10 * time.Hour), Markets: []odds.MarketOdds{
+				{Key: "h2h", LastUpdate: now.Add(-10 * time.Hour), Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.90}}},
 			}},
-			{EventID: "ev-ambig-1", CommenceTime: kickoff, HomeTeam: "Team C", AwayTeam: "Team D", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
-				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			{EventID: "ev-ambig-1", CommenceTime: kickoff, HomeTeam: "Team C", AwayTeam: "Team D", LastUpdate: now, Markets: []odds.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.90}}},
 			}},
-			{EventID: "ev-ambig-2", CommenceTime: kickoff.Add(15 * time.Minute), HomeTeam: "Team C", AwayTeam: "Team D", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
-				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.10}}},
+			{EventID: "ev-ambig-2", CommenceTime: kickoff.Add(15 * time.Minute), HomeTeam: "Team C", AwayTeam: "Team D", LastUpdate: now, Markets: []odds.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 2.10}}},
 			}},
 			// Swapped home/away must NOT match f-swap!
-			{EventID: "ev-swap", CommenceTime: kickoff, HomeTeam: "Team F", AwayTeam: "Team E", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
-				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			{EventID: "ev-swap", CommenceTime: kickoff, HomeTeam: "Team F", AwayTeam: "Team E", LastUpdate: now, Markets: []odds.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.90}}},
 			}},
-			{EventID: "ev-post", CommenceTime: kickoff, HomeTeam: "Team G", AwayTeam: "Team H", LastUpdate: now, Markets: []oddsrelay.MarketOdds{
-				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.90}}},
+			{EventID: "ev-post", CommenceTime: kickoff, HomeTeam: "Team G", AwayTeam: "Team H", LastUpdate: now, Markets: []odds.MarketOdds{
+				{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.90}}},
 			}},
 		},
 	}
@@ -378,8 +378,8 @@ func TestRecommendedHTTPHandlerDegradedAndIsolation(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	app := New(Config{}, logger, nil, store)
-	app.oddsRelay = recommendedProviderStub{
-		err: &oddsrelay.ProviderError{Status: oddsrelay.StatusExpired, Code: "expired", Message: "subscription expired"},
+	app.oddsProvider = recommendedProviderStub{
+		err: &odds.ProviderError{Status: odds.StatusExpired, Code: "expired", Message: "subscription expired"},
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos", nil)
@@ -387,20 +387,20 @@ func TestRecommendedHTTPHandlerDegradedAndIsolation(t *testing.T) {
 	app.Handler().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK on degraded OddsRelay, got %d (%s)", rec.Code, rec.Body.String())
+		t.Fatalf("expected 200 OK on degraded SportyBetDirect, got %d (%s)", rec.Code, rec.Body.String())
 	}
 	var payload RecommendedDayResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if payload.OddsProvider.Status != oddsrelay.StatusExpired {
+	if payload.OddsProvider.Status != odds.StatusExpired {
 		t.Fatalf("expected EXPIRED provider status, got %s", payload.OddsProvider.Status)
 	}
 	if len(payload.Fixtures) != 0 || len(payload.ProbabilityOnlyFixtures) != 1 {
 		t.Fatalf("expected 0 verified and 1 probability-only fixture, got %d / %d", len(payload.Fixtures), len(payload.ProbabilityOnlyFixtures))
 	}
 
-	// Strict isolation check: EvaluateHighProbabilityMarkets produces identical results regardless of OddsRelay state.
+	// Strict isolation check: EvaluateHighProbabilityMarkets produces identical results regardless of SportyBetDirect state.
 	forecasts := []eligibleForecastRecord{{
 		FixtureID: "f1", ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1",
 		ProbabilitiesJSON: []byte(`{"home":0.85,"draw":0.10,"away":0.05}`),
@@ -410,7 +410,7 @@ func TestRecommendedHTTPHandlerDegradedAndIsolation(t *testing.T) {
 	e1, c1 := EvaluateHighProbabilityMarkets(forecasts, policy, cat)
 	e2, c2 := EvaluateHighProbabilityMarkets(forecasts, policy, cat)
 	if c1 != c2 || !reflect.DeepEqual(e1, e2) {
-		t.Fatalf("High Probability Markets evaluation must be deterministic and isolated from OddsRelay")
+		t.Fatalf("High Probability Markets evaluation must be deterministic and isolated from SportyBetDirect")
 	}
 }
 
@@ -419,8 +419,8 @@ func TestRecommendedHTTPHandlerStoreErrorReturns500(t *testing.T) {
 	store := &recommendedStoreStub{err: errors.New("db failure")}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	app := New(Config{}, logger, nil, store)
-	app.oddsRelay = recommendedProviderStub{
-		snap: oddsrelay.DayOddsSnapshot{Provider: "oddsrelay", Bookmaker: "sportybet_ng"},
+	app.oddsProvider = recommendedProviderStub{
+		snap: odds.DayOddsSnapshot{Provider: "sportybet_direct", Bookmaker: "sportybet_ng"},
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos", nil)
@@ -522,7 +522,7 @@ func TestServingDatabaseRecommendedDayData(t *testing.T) {
 
 func assertRecommendedJSONRoundTrip(t *testing.T, dayInput RecommendedDayInput, now time.Time) {
 	t.Helper()
-	resp := BuildRecommendedDay(dayInput, oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	resp := BuildRecommendedDay(dayInput, odds.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	raw, err := json.Marshal(resp)
 	if err != nil {
 		t.Fatalf("marshal RecommendedDayResponse: %v", err)
@@ -573,14 +573,14 @@ func TestRecommendedReusesSharedOutcomeEvaluatorAndSnapshots(t *testing.T) {
 	}
 
 	// Finished fixture (2-1): HOME_UNDER_3_5 -> WON, TOTAL_GOALS_2_5 UNDER -> LOST (independent on same fixture).
-	// OddsRelay snapshot is empty (post-match), so BuildRecommendedDay reconstructs from immutable snapshots.
+	// SportyBetDirect snapshot is empty (post-match), so BuildRecommendedDay reconstructs from immutable snapshots.
 	snaps := []RecommendationDecisionSnapshot{
 		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TEAM_GOALS", MarketID: "TEAM_GOALS", SelectionKey: "HOME_UNDER_3_5", RawProbability: 0.90, ThresholdPct: 80, DecimalOdds: &odds185, OddsObservedAt: &oddsTime, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
 		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TOTAL_GOALS", MarketID: "TOTAL_GOALS_2_5", SelectionKey: "UNDER", RawProbability: 0.88, ThresholdPct: 80, DecimalOdds: &odds210, OddsObservedAt: &oddsTime, DecisionStatus: decisionStatusSelected, RankingPosition: &rank2, DecisionAt: oddsTime},
 		{StrategyID: strategyFeaturePickID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TEAM_GOALS", MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_4_5", RawProbability: 0.89, ThresholdPct: 80, DecimalOdds: &odds185, OddsObservedAt: &oddsTime, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
 	}
 
-	resp := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h2, &a1, false, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	resp := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h2, &a1, false, snaps), odds.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	if len(resp.Fixtures) != 1 || len(resp.Fixtures[0].Selections) != 2 {
 		t.Fatalf("expected 1 fixture with 2 snapshot-reconstructed selections, got %+v", resp.Fixtures)
 	}
@@ -600,7 +600,7 @@ func TestRecommendedReusesSharedOutcomeEvaluatorAndSnapshots(t *testing.T) {
 		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "TEAM_GOALS", MarketID: "TEAM_GOALS", SelectionKey: "AWAY_UNDER_4_5", RawProbability: 0.89, ThresholdPct: 80, DecimalOdds: &odds185, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
 		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "CORNERS", MarketID: "CORNERS_TOTAL", SelectionKey: "OVER_8_5", RawProbability: 0.86, ThresholdPct: 80, DecimalOdds: &odds210, DecisionStatus: decisionStatusSelected, RankingPosition: &rank2, DecisionAt: oddsTime},
 	}
-	respHigh := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h4, &a5, false, highScoreSnaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	respHigh := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h4, &a5, false, highScoreSnaps), odds.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	if *respHigh.Fixtures[0].Selections[0].Outcome != HighProbOutcomeLost {
 		t.Fatalf("expected AWAY_UNDER_4_5 on 4-5 to be LOST, got %v", *respHigh.Fixtures[0].Selections[0].Outcome)
 	}
@@ -611,17 +611,17 @@ func TestRecommendedReusesSharedOutcomeEvaluatorAndSnapshots(t *testing.T) {
 	voidSnaps := []RecommendationDecisionSnapshot{
 		{StrategyID: strategyStandardID, FixtureID: "fix-1", ForecastID: "fc-1", ModelID: "m1", ModelVersion: "v1", FeatureKey: "MATCH_RESULT", MarketID: "DRAW_NO_BET", SelectionKey: "HOME", RawProbability: 0.87, ThresholdPct: 80, DecimalOdds: &odds185, DecisionStatus: decisionStatusSelected, RankingPosition: &rank1, DecisionAt: oddsTime},
 	}
-	respVoid := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h0, &a0, false, voidSnaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	respVoid := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h0, &a0, false, voidSnaps), odds.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	if *respVoid.Fixtures[0].Selections[0].Outcome != HighProbOutcomeVoid {
 		t.Fatalf("expected DRAW_NO_BET on 0-0 to be VOID, got %v", *respVoid.Fixtures[0].Selections[0].Outcome)
 	}
 
-	respDisputed := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h2, &a1, true, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	respDisputed := BuildRecommendedDay(makeInput("FINISHED", "REGULATION_90", &h2, &a1, true, snaps), odds.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	if respDisputed.Fixtures[0].Selections[0].Outcome != nil {
 		t.Fatalf("expected nil outcome when fixture result is disputed, got %v", *respDisputed.Fixtures[0].Selections[0].Outcome)
 	}
 
-	respPostponed := BuildRecommendedDay(makeInput("POSTPONED", "UNKNOWN", nil, nil, false, snaps), oddsrelay.DayOddsSnapshot{}, nil, now, 6*time.Hour)
+	respPostponed := BuildRecommendedDay(makeInput("POSTPONED", "UNKNOWN", nil, nil, false, snaps), odds.DayOddsSnapshot{}, nil, now, 6*time.Hour)
 	if respPostponed.Fixtures[0].Selections[0].Outcome != nil {
 		t.Fatalf("expected nil outcome when fixture is postponed, got %v", *respPostponed.Fixtures[0].Selections[0].Outcome)
 	}
@@ -737,13 +737,13 @@ func TestExcludedGoalsHighProbabilityAndSettlement(t *testing.T) {
 				QualifyingCount: distinctCount, Markets: hpEntries,
 			}},
 		},
-		oddsrelay.DayOddsSnapshot{
-			Provider: "oddsrelay", Bookmaker: "sportybet_ng", FetchedAt: now,
-			Events: []oddsrelay.EventOdds{{
+		odds.DayOddsSnapshot{
+			Provider: "sportybet_direct", Bookmaker: "sportybet_ng", FetchedAt: now,
+			Events: []odds.EventOdds{{
 				EventID: "ev-excl", CommenceTime: kickoff, HomeTeam: "Brentford", AwayTeam: "Newcastle", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{{
+				Markets: []odds.MarketOdds{{
 					Key: "Excluded Number of Goals", LastUpdate: now,
-					Outcomes: []oddsrelay.OutcomeOdds{{Name: "0", Price: 1.12}, {Name: "1", Price: 1.22}},
+					Outcomes: []odds.OutcomeOdds{{Name: "0", Price: 1.12}, {Name: "1", Price: 1.22}},
 				}},
 			}},
 		},
@@ -759,7 +759,7 @@ func TestMinRecommendedOddsFilteringAndBoundaries(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	kickoff := now.Add(2 * time.Hour)
 
-	makeInput := func(minOdds float64, oddsPrice float64) (RecommendedDayInput, oddsrelay.DayOddsSnapshot) {
+	makeInput := func(minOdds float64, oddsPrice float64) (RecommendedDayInput, odds.DayOddsSnapshot) {
 		input := RecommendedDayInput{
 			Date:                      "2026-12-18",
 			Timezone:                  "UTC",
@@ -792,16 +792,16 @@ func TestMinRecommendedOddsFilteringAndBoundaries(t *testing.T) {
 				},
 			},
 		}
-		snap := oddsrelay.DayOddsSnapshot{
-			Provider: "oddsrelay", Bookmaker: "sportybet_ng", FetchedAt: now,
-			Events: []oddsrelay.EventOdds{
+		snap := odds.DayOddsSnapshot{
+			Provider: "sportybet_direct", Bookmaker: "sportybet_ng", FetchedAt: now,
+			Events: []odds.EventOdds{
 				{
 					EventID: "ev-1", CommenceTime: kickoff, HomeTeam: "Brentford", AwayTeam: "Newcastle",
 					LastUpdate: now,
-					Markets: []oddsrelay.MarketOdds{
+					Markets: []odds.MarketOdds{
 						{
 							Key: "Excluded Number of Goals", LastUpdate: now,
-							Outcomes: []oddsrelay.OutcomeOdds{{Name: "0", Price: oddsPrice}},
+							Outcomes: []odds.OutcomeOdds{{Name: "0", Price: oddsPrice}},
 						},
 					},
 				},

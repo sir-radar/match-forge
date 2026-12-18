@@ -108,25 +108,16 @@ type Config struct {
 	// DatabaseMaxConns sizes the API's own connection pool; zero keeps the pgx
 	// default. It is separate from DATABASE_URL, which workers also read.
 	DatabaseMaxConns int32
-	// OddsRelay settings are exclusively for the Recommended feature's SportyBet NG
-	// odds lookup. They must never be wired into prediction or learning pipelines.
-	OddsRelayAPIKey       string
-	OddsRelayBaseURL      string
-	OddsRelayCacheTTL     time.Duration
-	OddsRelayMaxStaleness time.Duration
-	// OddsPrimaryProvider selects which provider supplies active Recommendations
-	// ("oddsrelay" default, or "oddfeeds").
-	OddsPrimaryProvider string
-	// OddFeeds settings control the OddFeeds provider independently of primary selection.
-	OddFeedsEnabled                bool
-	OddFeedsAPIKey                 string
-	OddFeedsBaseURL                string
-	OddFeedsMaxRequestUnits        int
-	OddFeedsRateLimitPerMin        int
-	OddFeedsMonthlyBudgetUnits     int
-	OddFeedsCollectionInterval     time.Duration
-	OddFeedsBookmakerIDs           []int
-	RecommendedOddsRefreshInterval time.Duration
+	// SportyBetDirect settings control MatchForge's single central odds provider.
+	// Odds data must never be wired into prediction or learning pipelines.
+	SportyBetDirectBaseURL          string
+	SportyBetDirectRegion           string
+	SportyBetDirectCacheTTL         time.Duration
+	SportyBetDirectMaxStaleness     time.Duration
+	SportyBetDirectSyncEnabled      bool
+	SportyBetDirectPreMatchInterval time.Duration
+	SportyBetDirectLiveInterval     time.Duration
+	RecommendedOddsRefreshInterval  time.Duration
 }
 
 // requiredEnvs reads each variable in order and reports the first one missing.
@@ -227,20 +218,14 @@ func ConfigFromEnv(version string) (Config, error) {
 		SoccerVitalDetailsLimit:           soccerVitalLimit,
 		BTFScoresEnabled:                  strings.TrimSpace(os.Getenv("MATCHFORGE_BTFSCORES_ENABLED")) != "false",
 		EventStreamsEnabled:               os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
-		OddsRelayAPIKey:                   strings.TrimSpace(os.Getenv("ODDS_RELAY_API_KEY")),
-		OddsRelayBaseURL:                  strings.TrimSpace(os.Getenv("ODDS_RELAY_BASE_URL")),
-		OddsRelayCacheTTL:                 10 * time.Minute,
-		OddsRelayMaxStaleness:             6 * time.Hour,
-		OddsPrimaryProvider:               oddsPrimaryProviderFromEnv(),
-		OddFeedsEnabled:                   strings.EqualFold(strings.TrimSpace(os.Getenv("ODDFEEDS_ENABLED")), "true"),
-		OddFeedsAPIKey:                    strings.TrimSpace(os.Getenv("ODD_FEEDS_API_KEY")),
-		OddFeedsBaseURL:                   strings.TrimSpace(os.Getenv("ODDFEEDS_BASE_URL")),
-		OddFeedsMaxRequestUnits:           positiveIntFromEnv("ODDFEEDS_MAX_REQUEST_UNITS", 20),
-		OddFeedsRateLimitPerMin:           positiveIntFromEnv("ODDFEEDS_RATE_LIMIT_PER_MIN", 8),
-		OddFeedsMonthlyBudgetUnits:        positiveIntFromEnv("ODDFEEDS_MONTHLY_BUDGET_UNITS", 900),
-		OddFeedsCollectionInterval:        nonNegativeDurationFromEnv("ODDFEEDS_COLLECTION_INTERVAL", 0),
-		OddFeedsBookmakerIDs:              intListFromEnv("ODDFEEDS_BOOKMAKER_IDS"),
-		RecommendedOddsRefreshInterval:    nonNegativeDurationFromEnv("RECOMMENDED_ODDS_REFRESH_INTERVAL", 2*time.Minute),
+		SportyBetDirectBaseURL:          strings.TrimSpace(os.Getenv("SPORTYBET_DIRECT_BASE_URL")),
+		SportyBetDirectRegion:           strings.TrimSpace(os.Getenv("SPORTYBET_DIRECT_REGION")),
+		SportyBetDirectCacheTTL:         nonNegativeDurationFromEnv("SPORTYBET_DIRECT_CACHE_TTL", 10*time.Minute),
+		SportyBetDirectMaxStaleness:     nonNegativeDurationFromEnv("SPORTYBET_DIRECT_MAX_STALENESS", 6*time.Hour),
+		SportyBetDirectSyncEnabled:      strings.EqualFold(strings.TrimSpace(os.Getenv("SPORTYBET_DIRECT_SYNC_ENABLED")), "true"),
+		SportyBetDirectPreMatchInterval: nonNegativeDurationFromEnv("SPORTYBET_DIRECT_PREMATCH_INTERVAL", 15*time.Minute),
+		SportyBetDirectLiveInterval:     nonNegativeDurationFromEnv("SPORTYBET_DIRECT_LIVE_INTERVAL", 30*time.Second),
+		RecommendedOddsRefreshInterval:  nonNegativeDurationFromEnv("RECOMMENDED_ODDS_REFRESH_INTERVAL", 2*time.Minute),
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
 		return Config{}, err
@@ -279,20 +264,7 @@ func validateRuntimeConfig(config *Config) error {
 			return fmt.Errorf("%s must be host:port: %w", address.name, err)
 		}
 	}
-	if config.OddsPrimaryProvider != "" &&
-		config.OddsPrimaryProvider != "oddsrelay" &&
-		config.OddsPrimaryProvider != "oddfeeds" {
-		return fmt.Errorf("ODDS_PRIMARY_PROVIDER must be 'oddsrelay' or 'oddfeeds', got %q", config.OddsPrimaryProvider)
-	}
 	return nil
-}
-
-func oddsPrimaryProviderFromEnv() string {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("ODDS_PRIMARY_PROVIDER")))
-	if v == "" {
-		return "oddsrelay"
-	}
-	return v
 }
 
 func positiveIntFromEnv(name string, fallback int) int {

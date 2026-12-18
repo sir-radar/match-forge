@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
+	"football-forecasting/go/api/internal/sportybetdirect"
 )
 
 const (
@@ -16,7 +17,7 @@ const (
 	correlationOddsTolerance     = 0.85
 )
 
-// RecommendedOddsProviderStatus describes OddsRelay / SportyBet NG availability for the request.
+// RecommendedOddsProviderStatus describes SportyBet NG Direct availability for the request.
 type RecommendedOddsProviderStatus struct {
 	Provider      string     `json:"provider"`
 	Bookmaker     string     `json:"bookmaker"`
@@ -159,7 +160,7 @@ type rankedCandidate struct {
 // per fixture from existing High Probability Markets outputs.
 func BuildRecommendedDay(
 	input RecommendedDayInput,
-	snapshot oddsrelay.DayOddsSnapshot,
+	snapshot odds.DayOddsSnapshot,
 	providerErr error,
 	now time.Time,
 	maxStaleness time.Duration,
@@ -323,26 +324,21 @@ func evaluateRecommendedFixture(
 	}, eligibleCandidates, nil
 }
 
-func buildProviderStatus(snapshot oddsrelay.DayOddsSnapshot, providerErr error) RecommendedOddsProviderStatus {
+func buildProviderStatus(snapshot odds.DayOddsSnapshot, providerErr error) RecommendedOddsProviderStatus {
 	providerName := strings.TrimSpace(snapshot.Provider)
 	if providerName == "" {
-		providerName = "oddsrelay"
+		providerName = sportybetdirect.ProviderName
 	}
 	bookmakerKey := strings.TrimSpace(snapshot.Bookmaker)
-	bookmakerName := oddsrelay.DefaultBookTitle
-	if providerName == "oddfeeds" {
-		if bookmakerKey == "" {
-			bookmakerKey = "multi"
-		}
-		bookmakerName = "OddFeeds"
-	} else if bookmakerKey == "" {
-		bookmakerKey = oddsrelay.DefaultBookmaker
+	bookmakerName := odds.BookmakerTitleSportyBetNG
+	if bookmakerKey == "" {
+		bookmakerKey = odds.BookmakerSportyBetNG
 	}
 	status := RecommendedOddsProviderStatus{
 		Provider:      providerName,
 		Bookmaker:     bookmakerKey,
 		BookmakerName: bookmakerName,
-		Status:        oddsrelay.StatusOK,
+		Status:        odds.StatusOK,
 		Cached:        snapshot.Cached,
 	}
 	if !snapshot.FetchedAt.IsZero() {
@@ -352,11 +348,11 @@ func buildProviderStatus(snapshot oddsrelay.DayOddsSnapshot, providerErr error) 
 	if providerErr == nil {
 		return status
 	}
-	if pe, ok := providerErr.(*oddsrelay.ProviderError); ok {
+	if pe, ok := providerErr.(*odds.ProviderError); ok {
 		status.Status = pe.Status
 		status.Message = pe.Message
 	} else {
-		status.Status = oddsrelay.StatusUnavailable
+		status.Status = odds.StatusUnavailable
 		status.Message = fmt.Sprintf("%s odds are temporarily unavailable.", providerBookmakerLabel(status))
 	}
 	return status
@@ -366,20 +362,17 @@ func providerBookmakerLabel(st RecommendedOddsProviderStatus) string {
 	if strings.TrimSpace(st.BookmakerName) != "" {
 		return st.BookmakerName
 	}
-	if strings.EqualFold(st.Provider, "oddfeeds") {
-		return "OddFeeds"
-	}
-	return oddsrelay.DefaultBookTitle
+	return odds.BookmakerTitleSportyBetNG
 }
 
 func providerUnavailableFixtureReason(st RecommendedOddsProviderStatus) string {
 	label := providerBookmakerLabel(st)
 	switch st.Status {
-	case oddsrelay.StatusExpired:
+	case odds.StatusExpired:
 		return fmt.Sprintf("%s subscription expired; showing probability-qualified status only.", label)
-	case oddsrelay.StatusAuthFailed, oddsrelay.StatusUnconfigured:
+	case odds.StatusAuthFailed, odds.StatusUnconfigured:
 		return fmt.Sprintf("%s authentication is unavailable; %s odds could not be verified.", st.Provider, label)
-	case oddsrelay.StatusRateLimited:
+	case odds.StatusRateLimited:
 		return fmt.Sprintf("%s rate limit reached; %s odds could not be verified.", st.Provider, label)
 	default:
 		return fmt.Sprintf("%s odds are temporarily unavailable.", label)
@@ -419,22 +412,22 @@ type normalizedTeamPair struct {
 }
 
 type oddsEventIndex struct {
-	byExact    map[normalizedTeamPair][]*oddsrelay.EventOdds
-	byStripped map[normalizedTeamPair][]*oddsrelay.EventOdds
+	byExact    map[normalizedTeamPair][]*odds.EventOdds
+	byStripped map[normalizedTeamPair][]*odds.EventOdds
 }
 
-func newOddsEventIndex(events []oddsrelay.EventOdds) *oddsEventIndex {
+func newOddsEventIndex(events []odds.EventOdds) *oddsEventIndex {
 	idx := &oddsEventIndex{
-		byExact:    make(map[normalizedTeamPair][]*oddsrelay.EventOdds, len(events)),
-		byStripped: make(map[normalizedTeamPair][]*oddsrelay.EventOdds, len(events)),
+		byExact:    make(map[normalizedTeamPair][]*odds.EventOdds, len(events)),
+		byStripped: make(map[normalizedTeamPair][]*odds.EventOdds, len(events)),
 	}
 	for i := range events {
 		ev := &events[i]
-		if homeExact, awayExact := oddsrelay.NormalizeTeamName(ev.HomeTeam), oddsrelay.NormalizeTeamName(ev.AwayTeam); homeExact != "" && awayExact != "" {
+		if homeExact, awayExact := odds.NormalizeTeamName(ev.HomeTeam), odds.NormalizeTeamName(ev.AwayTeam); homeExact != "" && awayExact != "" {
 			pair := normalizedTeamPair{home: homeExact, away: awayExact}
 			idx.byExact[pair] = append(idx.byExact[pair], ev)
 		}
-		if homeStripped, awayStripped := oddsrelay.NormalizeTeamNameStripped(ev.HomeTeam), oddsrelay.NormalizeTeamNameStripped(ev.AwayTeam); homeStripped != "" && awayStripped != "" {
+		if homeStripped, awayStripped := odds.NormalizeTeamNameStripped(ev.HomeTeam), odds.NormalizeTeamNameStripped(ev.AwayTeam); homeStripped != "" && awayStripped != "" {
 			pair := normalizedTeamPair{home: homeStripped, away: awayStripped}
 			idx.byStripped[pair] = append(idx.byStripped[pair], ev)
 		}
@@ -442,7 +435,7 @@ func newOddsEventIndex(events []oddsrelay.EventOdds) *oddsEventIndex {
 	return idx
 }
 
-func matchOddsRelayEvent(item RecommendedFixtureInput, index *oddsEventIndex) (*oddsrelay.EventOdds, bool) {
+func matchProviderSingleEvent(item RecommendedFixtureInput, index *oddsEventIndex) (*odds.EventOdds, bool) {
 	events, ambiguous := matchProviderEvents(item, index)
 	if ambiguous || len(events) == 0 {
 		return nil, ambiguous
@@ -451,9 +444,9 @@ func matchOddsRelayEvent(item RecommendedFixtureInput, index *oddsEventIndex) (*
 }
 
 // matchProviderEvents matches a canonical fixture against indexed provider events.
-// Multiple EventOdds sharing the same EventID (e.g. multiple OddFeeds bookmakers for one match)
+// Multiple EventOdds sharing the same EventID
 // are returned together as a single non-ambiguous match; multiple distinct EventIDs are ambiguous.
-func matchProviderEvents(item RecommendedFixtureInput, index *oddsEventIndex) ([]*oddsrelay.EventOdds, bool) {
+func matchProviderEvents(item RecommendedFixtureInput, index *oddsEventIndex) ([]*odds.EventOdds, bool) {
 	if index == nil {
 		return nil, false
 	}
@@ -477,7 +470,7 @@ func matchProviderEvents(item RecommendedFixtureInput, index *oddsEventIndex) ([
 	return nil, false
 }
 
-func distinctEventIDCount(events []*oddsrelay.EventOdds) int {
+func distinctEventIDCount(events []*odds.EventOdds) int {
 	if len(events) <= 1 {
 		return len(events)
 	}
@@ -493,13 +486,13 @@ func distinctEventIDCount(events []*oddsrelay.EventOdds) int {
 }
 
 func lookupCompatibleEvents(
-	buckets map[normalizedTeamPair][]*oddsrelay.EventOdds,
+	buckets map[normalizedTeamPair][]*odds.EventOdds,
 	homeSet, awaySet map[string]bool,
 	kickoffAt time.Time,
 	dateOnly bool,
-) []*oddsrelay.EventOdds {
-	var matches []*oddsrelay.EventOdds
-	var seen map[*oddsrelay.EventOdds]struct{}
+) []*odds.EventOdds {
+	var matches []*odds.EventOdds
+	var seen map[*odds.EventOdds]struct{}
 	for h := range homeSet {
 		for a := range awaySet {
 			for _, ev := range buckets[normalizedTeamPair{home: h, away: a}] {
@@ -507,7 +500,7 @@ func lookupCompatibleEvents(
 					continue
 				}
 				if seen == nil {
-					seen = make(map[*oddsrelay.EventOdds]struct{}, 2)
+					seen = make(map[*odds.EventOdds]struct{}, 2)
 				}
 				if _, dup := seen[ev]; dup {
 					continue
@@ -524,10 +517,10 @@ func buildAliasSets(aliases []string) (map[string]bool, map[string]bool) {
 	exact := make(map[string]bool, len(aliases))
 	stripped := make(map[string]bool, len(aliases))
 	for _, a := range aliases {
-		if norm := oddsrelay.NormalizeTeamName(a); norm != "" {
+		if norm := odds.NormalizeTeamName(a); norm != "" {
 			exact[norm] = true
 		}
-		if st := oddsrelay.NormalizeTeamNameStripped(a); st != "" {
+		if st := odds.NormalizeTeamNameStripped(a); st != "" {
 			stripped[st] = true
 		}
 	}
@@ -552,11 +545,11 @@ func kickoffCompatible(fixtureTime, eventTime time.Time, dateOnly bool) bool {
 	return diff <= recommendedKickoffTolerance
 }
 
-func indexEventMarketPrices(ev oddsrelay.EventOdds, now time.Time, maxStaleness time.Duration) map[string]matchedOutcomePrice {
-	return indexEventsMarketPrices([]*oddsrelay.EventOdds{&ev}, now, maxStaleness)
+func indexEventMarketPrices(ev odds.EventOdds, now time.Time, maxStaleness time.Duration) map[string]matchedOutcomePrice {
+	return indexEventsMarketPrices([]*odds.EventOdds{&ev}, now, maxStaleness)
 }
 
-func indexEventsMarketPrices(events []*oddsrelay.EventOdds, now time.Time, maxStaleness time.Duration) map[string]matchedOutcomePrice {
+func indexEventsMarketPrices(events []*odds.EventOdds, now time.Time, maxStaleness time.Duration) map[string]matchedOutcomePrice {
 	out := make(map[string]matchedOutcomePrice)
 	for _, ev := range events {
 		if ev == nil {
@@ -564,11 +557,11 @@ func indexEventsMarketPrices(events []*oddsrelay.EventOdds, now time.Time, maxSt
 		}
 		bkKey := strings.TrimSpace(ev.BookmakerKey)
 		if bkKey == "" {
-			bkKey = oddsrelay.DefaultBookmaker
+			bkKey = odds.BookmakerSportyBetNG
 		}
 		bkName := strings.TrimSpace(ev.BookmakerName)
 		if bkName == "" {
-			bkName = oddsrelay.DefaultBookTitle
+			bkName = odds.BookmakerTitleSportyBetNG
 		}
 		for _, mk := range ev.Markets {
 			updatedAt := mk.LastUpdate
@@ -577,7 +570,7 @@ func indexEventsMarketPrices(events []*oddsrelay.EventOdds, now time.Time, maxSt
 			}
 			stale := updatedAt.IsZero() || now.UTC().Sub(updatedAt.UTC()) > maxStaleness
 			for _, oc := range mk.Outcomes {
-				marketID, selKey, ok := oddsrelay.NormalizeMarketSelection(mk.Key, oc)
+				marketID, selKey, ok := odds.NormalizeMarketSelection(mk.Key, oc)
 				if !ok {
 					continue
 				}
@@ -633,7 +626,7 @@ func matchQualifyingCandidates(
 			staleExcluded++
 			continue
 		}
-		if !oddsrelay.IsValidDecimalOdds(price.DecimalOdds) {
+		if !odds.IsValidDecimalOdds(price.DecimalOdds) {
 			continue
 		}
 		if price.DecimalOdds+thresholdEpsilon < minOdds {
@@ -644,11 +637,11 @@ func matchQualifyingCandidates(
 		evPct := math.Round(((entry.Probability*price.DecimalOdds)-1.0)*10000.0) / 100.0
 		bkKey := strings.TrimSpace(price.BookmakerKey)
 		if bkKey == "" {
-			bkKey = oddsrelay.DefaultBookmaker
+			bkKey = odds.BookmakerSportyBetNG
 		}
 		bkName := strings.TrimSpace(price.BookmakerName)
 		if bkName == "" {
-			bkName = oddsrelay.DefaultBookTitle
+			bkName = odds.BookmakerTitleSportyBetNG
 		}
 		candidates = append(candidates, rankedCandidate{
 			entry:          entry,
@@ -818,11 +811,11 @@ func selectTopTwoWithExplanations(candidates []rankedCandidate, eligibleCount, o
 		alCopy := c.alignment
 		bkName := strings.TrimSpace(c.bookmakerName)
 		if bkName == "" {
-			bkName = oddsrelay.DefaultBookTitle
+			bkName = odds.BookmakerTitleSportyBetNG
 		}
 		bkKey := strings.TrimSpace(c.bookmakerKey)
 		if bkKey == "" {
-			bkKey = oddsrelay.DefaultBookmaker
+			bkKey = odds.BookmakerSportyBetNG
 		}
 		out = append(out, RecommendedSelection{
 			MarketID:              c.entry.MarketID,
@@ -871,7 +864,7 @@ func buildSelectionReasons(
 	}
 	bkName := strings.TrimSpace(c.bookmakerName)
 	if bkName == "" {
-		bkName = oddsrelay.DefaultBookTitle
+		bkName = odds.BookmakerTitleSportyBetNG
 	}
 	if rank == 1 {
 		reasons = append(reasons, fmt.Sprintf(
@@ -1141,8 +1134,8 @@ func selectOnePickPerFeature(pool []featurePoolCandidate) []RecommendedFeaturePi
 				ForecastID:            c.entry.ForecastID,
 				ModelAgreementCount:   c.agreementCount,
 				DecimalOdds:           c.decimalOdds,
-				Bookmaker:             fallbackNonEmpty(c.bookmakerName, oddsrelay.DefaultBookTitle),
-				BookmakerKey:          fallbackNonEmpty(c.bookmakerKey, oddsrelay.DefaultBookmaker),
+				Bookmaker:             fallbackNonEmpty(c.bookmakerName, odds.BookmakerTitleSportyBetNG),
+				BookmakerKey:          fallbackNonEmpty(c.bookmakerKey, odds.BookmakerSportyBetNG),
 				OddsUpdatedAt:         c.oddsUpdatedAt,
 				ImpliedProbabilityPct: c.impliedProbPct,
 				EstimatedEVPct:        c.estimatedEVPct,
@@ -1284,15 +1277,15 @@ func selectionFromSnapshot(
 	defaultRank int,
 ) RecommendedSelection {
 	entry := resolveSnapshotMarketEntry(item, snap)
-	odds := 0.0
+	decimalOdds := 0.0
 	if snap.DecimalOdds != nil && *snap.DecimalOdds > 0 {
-		odds = *snap.DecimalOdds
+		decimalOdds = *snap.DecimalOdds
 	}
 	impliedPct := 0.0
 	evPct := 0.0
-	if odds > 1.0 {
-		impliedPct = math.Round((100.0/odds)*100.0) / 100.0
-		evPct = math.Round(((entry.Probability*odds)-1.0)*10000.0) / 100.0
+	if decimalOdds > 1.0 {
+		impliedPct = math.Round((100.0/decimalOdds)*100.0) / 100.0
+		evPct = math.Round(((entry.Probability*decimalOdds)-1.0)*10000.0) / 100.0
 	}
 	oddsUpdatedAt := snap.DecisionAt.UTC()
 	if snap.OddsObservedAt != nil {
@@ -1316,9 +1309,9 @@ func selectionFromSnapshot(
 		ModelVersion:          entry.ModelVersion,
 		ForecastID:            entry.ForecastID,
 		ModelAgreementCount:   1,
-		DecimalOdds:           odds,
-		Bookmaker:             oddsrelay.DefaultBookTitle,
-		BookmakerKey:          oddsrelay.DefaultBookmaker,
+		DecimalOdds:           decimalOdds,
+		Bookmaker:             odds.BookmakerTitleSportyBetNG,
+		BookmakerKey:          odds.BookmakerSportyBetNG,
 		OddsUpdatedAt:         oddsUpdatedAt,
 		ImpliedProbabilityPct: impliedPct,
 		EstimatedEVPct:        evPct,

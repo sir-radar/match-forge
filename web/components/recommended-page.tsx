@@ -63,24 +63,24 @@ function providerAlertMessage(provider: RecommendedOddsProviderStatus): { title:
   switch (provider.status) {
     case "EXPIRED":
       return {
-        title: "OddsRelay subscription expired",
+        title: "SportyBet NG Direct feed unavailable",
         detail: "SportyBet NG odds could not be verified. MatchForge predictions and High Probability Markets continue operating normally below.",
       };
     case "AUTH_FAILED":
     case "UNCONFIGURED":
       return {
-        title: "OddsRelay authentication unavailable",
-        detail: "Server-side OddsRelay credentials are missing or rejected. Probability-qualified fixtures are listed separately without verified odds.",
+        title: "SportyBet NG Direct unconfigured",
+        detail: "SportyBet NG Direct odds retrieval is currently unavailable. Probability-qualified fixtures are listed separately without verified odds.",
       };
     case "RATE_LIMITED":
       return {
-        title: "OddsRelay rate limit reached",
+        title: "SportyBet NG rate limit reached",
         detail: "Too many odds requests in a short window. Please wait a moment before refreshing.",
       };
     default:
       return {
         title: "SportyBet NG odds temporarily unavailable",
-        detail: provider.message ?? "OddsRelay did not return live prices. Probability-qualified fixtures remain available below.",
+        detail: provider.message ?? "SportyBet NG Direct did not return live prices. Probability-qualified fixtures remain available below.",
       };
   }
 }
@@ -239,7 +239,7 @@ export function RecommendedPage() {
       <header className="flex flex-col gap-4 border-b border-mf-high pb-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-mono text-xs uppercase tracking-wider text-mf-primary">
-            High Probability Markets · SportyBet NG via OddsRelay
+            High Probability Markets · SportyBet NG (Direct)
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight text-mf-ink">
             Recommended Daily Picks

@@ -1,4 +1,4 @@
-package oddsrelay
+package odds
 
 import (
 	"context"
@@ -14,12 +14,12 @@ import (
 const (
 	defaultCacheTTL        = 10 * time.Minute
 	defaultRefreshCooldown = 60 * time.Second
-	redisCachePrefix       = "matchforge:recommended-odds:v1:"
+	redisCachePrefix       = "matchforge:odds:v2:"
 	redisOpTimeout         = 400 * time.Millisecond
 )
 
-// CachedProvider wraps a Provider with singleflight deduplication, in-memory TTL cache,
-// and optional Redis sharing so concurrent Recommended page opens do not burn OddsRelay tokens.
+// CachedProvider wraps any Provider with singleflight deduplication, in-memory TTL cache,
+// and optional Redis sharing so concurrent reads do not overload upstream bookmaker endpoints.
 type CachedProvider struct {
 	upstream        Provider
 	redis           *redis.Client
@@ -40,7 +40,7 @@ type cachedSnapshot struct {
 	lastRefresh time.Time
 }
 
-// NewCachedProvider constructs an isolated cache wrapper for OddsRelay day snapshots.
+// NewCachedProvider constructs a cache wrapper for provider-neutral day odds snapshots.
 func NewCachedProvider(
 	upstream Provider,
 	redisClient *redis.Client,
@@ -63,6 +63,19 @@ func NewCachedProvider(
 	}
 }
 
+// Health returns upstream health metrics when the underlying provider exposes them.
+func (p *CachedProvider) Health() ProviderHealth {
+	type healthReporter interface {
+		Health() ProviderHealth
+	}
+	if hr, ok := p.upstream.(healthReporter); ok {
+		return hr.Health()
+	}
+	return ProviderHealth{
+		Status: StatusUnconfigured,
+	}
+}
+
 // FetchSoccerDayOdds returns a cached snapshot when fresh, or fetches from upstream once via singleflight.
 func (p *CachedProvider) FetchSoccerDayOdds(
 	ctx context.Context,
@@ -73,7 +86,7 @@ func (p *CachedProvider) FetchSoccerDayOdds(
 		return DayOddsSnapshot{}, &ProviderError{
 			Status:  StatusUnconfigured,
 			Code:    "provider_nil",
-			Message: "OddsRelay provider is not configured",
+			Message: "odds provider is not configured",
 		}
 	}
 	key := startUTC.UTC().Format(time.RFC3339) + "|" + endUTC.UTC().Format(time.RFC3339)
@@ -170,6 +183,6 @@ func (p *CachedProvider) writeRedis(ctx context.Context, key string, snap DayOdd
 	rctx, cancel := context.WithTimeout(ctx, redisOpTimeout)
 	defer cancel()
 	if err := p.redis.Set(rctx, p.redisPrefix+redisCachePrefix+key, payload, p.ttl).Err(); err != nil && p.logger != nil {
-		p.logger.Debug("recommended odds redis cache write skipped", "error", err)
+		p.logger.Debug("odds redis cache write skipped", "error", err)
 	}
 }

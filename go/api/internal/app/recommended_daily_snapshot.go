@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"football-forecasting/go/api/internal/sportybetdirect"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -413,7 +415,7 @@ func buildDailyItemAndOdds(
 		ev := sel.EstimatedEVPct
 		p := strings.TrimSpace(providerName)
 		if p == "" {
-			p = "oddsrelay"
+			p = sportybetdirect.ProviderName
 		}
 		bkKey := strings.TrimSpace(sel.BookmakerKey)
 		bkName := strings.TrimSpace(sel.Bookmaker)
@@ -1364,7 +1366,7 @@ func (store *PostgresProductStore) RecoverDailySnapshotFromDecisionSnapshots(
 		GlobalDefaultThresholdPct: thresholdPct,
 		ModelVersionSummary:       summarizeModelVersions(modelSet),
 		StrategyVersion:           dailyStrategyVersion,
-		OddsProvider:              "oddsrelay",
+		OddsProvider:              sportybetdirect.ProviderName,
 		TotalFixtures:             len(recFixSet),
 		QualifyingFixtures:        len(recFixSet),
 		RecommendedFixtures:       len(recFixSet),

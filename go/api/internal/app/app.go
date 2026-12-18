@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"football-forecasting/go/api/internal/oddfeeds"
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
+	"football-forecasting/go/api/internal/sportybetdirect"
 	"football-forecasting/go/api/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -31,8 +31,10 @@ type App struct {
 	eventPool          *pgxpool.Pool
 	backupHub          *eventHub
 	cache              *readCache
-	oddsRelay          oddsrelay.Provider
-	oddFeeds           oddsrelay.Provider
+	oddsProvider       odds.Provider
+	sportyBetClient    *sportybetdirect.Client
+	oddsSyncMu         sync.RWMutex
+	oddsSyncProgress   SportyBetDirectSyncProgress
 	shutdown           chan struct{}
 	shutdownOnce       sync.Once
 	externalStreams    chan struct{}
@@ -70,12 +72,22 @@ func NewWithSyncRunner(
 ) *App {
 	config = config.servingDefaults()
 	cache := newReadCache(config, logger)
+	sbClient := sportybetdirect.NewClient(config.SportyBetDirectBaseURL, config.SportyBetDirectRegion)
+	if config.SportyBetDirectMaxStaleness > 0 {
+		sbClient.StaleThreshold = config.SportyBetDirectMaxStaleness
+	}
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
 		cache:           cache,
-		oddsRelay:       oddsrelay.NewCachedProvider(oddsrelay.NewClient(config.OddsRelayAPIKey, config.OddsRelayBaseURL), cache.client, config.RedisKeyPrefix, config.OddsRelayCacheTTL, logger),
-		oddFeeds:        oddsrelay.NewCachedProvider(oddfeeds.NewClient(config.OddFeedsEnabled, config.OddFeedsAPIKey, config.OddFeedsBaseURL, config.OddFeedsMaxRequestUnits, config.OddFeedsRateLimitPerMin, config.OddFeedsBookmakerIDs), cache.client, config.RedisKeyPrefix+"oddfeeds:", config.OddsRelayCacheTTL, logger),
+		sportyBetClient: sbClient,
+		oddsProvider:    odds.NewCachedProvider(sbClient, cache.client, config.RedisKeyPrefix, config.SportyBetDirectCacheTTL, logger),
+		oddsSyncProgress: SportyBetDirectSyncProgress{
+			Provider:  sportybetdirect.ProviderName,
+			Lifecycle: odds.SyncLifecycleIdle,
+			Stage:     "IDLE",
+			Activity:  "Waiting for SPORTYBET_DIRECT_SYNC_ENABLED=true",
+		},
 		shutdown:        make(chan struct{}),
 		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 		backupHub:       newEventHub(nil),
@@ -131,6 +143,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/external-prediction-sources", application.externalPredictionSources)
 	mux.HandleFunc("GET /v1/admin/market-capabilities", application.marketCapabilities)
 	mux.HandleFunc("GET /v1/admin/market-readiness/scopes", application.marketScopes)
+	mux.HandleFunc("GET /v1/admin/odds/health", application.oddsHealth)
 	mux.HandleFunc("GET /v1/admin/market-thresholds", application.marketThresholds)
 	mux.HandleFunc("GET /v1/admin/market-thresholds/history", application.marketThresholdHistory)
 	mux.HandleFunc("POST /v1/admin/market-thresholds/global", application.updateGlobalMarketThreshold)
@@ -353,8 +366,8 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	if application.config.SoccerVitalLiveEnabled {
 		go application.runSoccerVitalPostMatchSchedule(ctx)
 	}
-	if application.config.OddFeedsEnabled && application.config.OddFeedsCollectionInterval > 0 {
-		go application.runOddFeedsCollectionSchedule(ctx)
+	if application.config.SportyBetDirectSyncEnabled && application.config.SportyBetDirectPreMatchInterval > 0 {
+		go application.runSportyBetDirectSyncSchedule(ctx)
 	}
 	if application.config.RecommendedOddsRefreshInterval > 0 {
 		go application.runRecommendedOddsLifecycleSchedule(ctx)

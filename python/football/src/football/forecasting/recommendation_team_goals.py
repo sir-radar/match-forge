@@ -202,7 +202,7 @@ def evaluate_team_goals_lines(
         for cand in fx.get("candidates", ()):
             if cand.get("market_id") != "TEAM_GOALS":
                 continue
-            if not (cand.get("oddsrelay_eligible") and cand.get("alignment", {}).get("eligible")):
+            if not (cand.get("odds_eligible", cand.get("oddsrelay_eligible")) and cand.get("alignment", {}).get("eligible")):
                 continue
             sk = str(cand.get("selection_key", "")).upper()
             if sk in by_line:

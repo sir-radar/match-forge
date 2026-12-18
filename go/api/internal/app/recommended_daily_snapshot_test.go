@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 )
 
 // memoryDailySnapshotStore is an in-memory dailyRecommendationSnapshotStore for fast,
@@ -334,25 +334,25 @@ func cloneSnapshotBundle(b *DailyRecommendationSnapshotBundle) *DailyRecommendat
 type mutableOddsProvider struct {
 	mu    sync.Mutex
 	calls atomic.Int32
-	snap  oddsrelay.DayOddsSnapshot
+	snap  odds.DayOddsSnapshot
 	err   error
 }
 
-func (p *mutableOddsProvider) FetchSoccerDayOdds(_ context.Context, _, _ time.Time, _ bool) (oddsrelay.DayOddsSnapshot, error) {
+func (p *mutableOddsProvider) FetchSoccerDayOdds(_ context.Context, _, _ time.Time, _ bool) (odds.DayOddsSnapshot, error) {
 	p.calls.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.snap, p.err
 }
 
-func (p *mutableOddsProvider) setSnapshot(snap oddsrelay.DayOddsSnapshot, err error) {
+func (p *mutableOddsProvider) setSnapshot(snap odds.DayOddsSnapshot, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.snap = snap
 	p.err = err
 }
 
-func makeSnapshotLifecycleTestFixture(now time.Time) (RecommendedDayInput, oddsrelay.DayOddsSnapshot) {
+func makeSnapshotLifecycleTestFixture(now time.Time) (RecommendedDayInput, odds.DayOddsSnapshot) {
 	kickoff := now.Add(3 * time.Hour)
 	input := RecommendedDayInput{
 		Date:                      "2026-12-17",
@@ -391,11 +391,11 @@ func makeSnapshotLifecycleTestFixture(now time.Time) (RecommendedDayInput, oddsr
 			},
 		},
 	}
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider:  "oddsrelay",
+	snap := odds.DayOddsSnapshot{
+		Provider:  "sportybet_direct",
 		Bookmaker: "sportybet_ng",
 		FetchedAt: now,
-		Events: []oddsrelay.EventOdds{
+		Events: []odds.EventOdds{
 			{
 				EventID:       "ev-1",
 				CommenceTime:  kickoff,
@@ -404,16 +404,16 @@ func makeSnapshotLifecycleTestFixture(now time.Time) (RecommendedDayInput, oddsr
 				BookmakerKey:  "sportybet_ng",
 				BookmakerName: "SportyBet NG",
 				LastUpdate:    now,
-				Markets: []oddsrelay.MarketOdds{
+				Markets: []odds.MarketOdds{
 					{
 						Key:        "btts",
 						LastUpdate: now,
-						Outcomes:   []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.85}},
+						Outcomes:   []odds.OutcomeOdds{{Name: "Yes", Price: 1.85}},
 					},
 					{
 						Key:        "h2h",
 						LastUpdate: now,
-						Outcomes:   []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.92}},
+						Outcomes:   []odds.OutcomeOdds{{Side: "home", Price: 1.92}},
 					},
 				},
 			},
@@ -462,8 +462,8 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	}
 
 	provider := &mutableOddsProvider{snap: snap}
-	application := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-	application.oddsRelay = provider
+	application := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+	application.oddsProvider = provider
 	application.now = func() time.Time { return clock }
 
 	// 0. GET /v1/recommended before evaluation must be strictly read-only.
@@ -506,10 +506,10 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	clock = now.Add(30 * time.Minute)
 	snap2 := snap
 	snap2.FetchedAt = clock
-	snap2.Events = append([]oddsrelay.EventOdds(nil), snap.Events...)
-	snap2.Events[0].Markets = []oddsrelay.MarketOdds{
-		{Key: "btts", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.74}}},
-		{Key: "h2h", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.05}}},
+	snap2.Events = append([]odds.EventOdds(nil), snap.Events...)
+	snap2.Events[0].Markets = []odds.MarketOdds{
+		{Key: "btts", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 1.74}}},
+		{Key: "h2h", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 2.05}}},
 	}
 	provider.setSnapshot(snap2, nil)
 
@@ -528,8 +528,8 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	// 3. Out-of-order (older) quote must be rejected.
 	olderTime := now.Add(10 * time.Minute)
 	snapOld := snap2
-	snapOld.Events[0].Markets = []oddsrelay.MarketOdds{
-		{Key: "btts", LastUpdate: olderTime, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 2.50}}},
+	snapOld.Events[0].Markets = []odds.MarketOdds{
+		{Key: "btts", LastUpdate: olderTime, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 2.50}}},
 	}
 	provider.setSnapshot(snapOld, nil)
 	clock = now.Add(35 * time.Minute)
@@ -539,7 +539,7 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	}
 
 	// 4. Temporary market suspension retains last valid price (1.74) and transitions to TEMPORARILY_UNAVAILABLE.
-	provider.setSnapshot(oddsrelay.DayOddsSnapshot{}, &oddsrelay.ProviderError{Status: oddsrelay.StatusUnavailable, Code: "outage", Message: "temp outage"})
+	provider.setSnapshot(odds.DayOddsSnapshot{}, &odds.ProviderError{Status: odds.StatusUnavailable, Code: "outage", Message: "temp outage"})
 	clock = now.Add(40 * time.Minute)
 	respSusp := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
 	if respSusp.Fixtures[0].Selections[0].OddsLifecycleState != OddsStateTemporarilyUnavailable {
@@ -553,9 +553,9 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	clock = now.Add(45 * time.Minute)
 	snap3 := snap
 	snap3.FetchedAt = clock
-	snap3.Events[0].Markets = []oddsrelay.MarketOdds{
-		{Key: "btts", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.91}}},
-		{Key: "h2h", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.10}}},
+	snap3.Events[0].Markets = []odds.MarketOdds{
+		{Key: "btts", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 1.91}}},
+		{Key: "h2h", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 2.10}}},
 	}
 	provider.setSnapshot(snap3, nil)
 	respReopen := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
@@ -572,8 +572,8 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 	clock = input.Fixtures[0].Fixture.KickoffAt.Add(5 * time.Minute)
 	callsBeforeLock := provider.calls.Load()
 	snapInPlay := snap3
-	snapInPlay.Events[0].Markets = []oddsrelay.MarketOdds{
-		{Key: "btts", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 3.50}}},
+	snapInPlay.Events[0].Markets = []odds.MarketOdds{
+		{Key: "btts", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 3.50}}},
 	}
 	provider.setSnapshot(snapInPlay, nil)
 
@@ -601,9 +601,9 @@ func TestDailyRecommendationEmptyFailureAndConcurrentGeneration(t *testing.T) {
 		store := newMemoryDailySnapshotStore()
 		input, snap := makeSnapshotLifecycleTestFixture(now)
 		store.dayInputs["2026-12-17"] = input
-		provider := &mutableOddsProvider{err: &oddsrelay.ProviderError{Status: oddsrelay.StatusUnavailable, Code: "down", Message: "down"}}
-		app := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-		app.oddsRelay = provider
+		provider := &mutableOddsProvider{err: &odds.ProviderError{Status: odds.StatusUnavailable, Code: "down", Message: "down"}}
+		app := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+		app.oddsProvider = provider
 		app.now = func() time.Time { return now }
 
 		respFail := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
@@ -626,9 +626,9 @@ func TestDailyRecommendationEmptyFailureAndConcurrentGeneration(t *testing.T) {
 	t.Run("successful empty day publishes immutable empty snapshot without re-evaluating", func(t *testing.T) {
 		store := newMemoryDailySnapshotStore()
 		store.dayInputs["2026-12-17"] = RecommendedDayInput{Date: "2026-12-17", Timezone: "Africa/Lagos", PolicyVersion: 1}
-		provider := &mutableOddsProvider{snap: oddsrelay.DayOddsSnapshot{Provider: "oddsrelay", Bookmaker: "sportybet_ng"}}
-		app := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-		app.oddsRelay = provider
+		provider := &mutableOddsProvider{snap: odds.DayOddsSnapshot{Provider: "sportybet_direct", Bookmaker: "sportybet_ng"}}
+		app := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+		app.oddsProvider = provider
 		app.now = func() time.Time { return now }
 
 		r1 := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
@@ -649,8 +649,8 @@ func TestDailyRecommendationEmptyFailureAndConcurrentGeneration(t *testing.T) {
 		input, snap := makeSnapshotLifecycleTestFixture(now)
 		store.dayInputs["2026-12-17"] = input
 		provider := &mutableOddsProvider{snap: snap}
-		app := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-		app.oddsRelay = provider
+		app := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+		app.oddsProvider = provider
 		app.now = func() time.Time { return now }
 
 		const workers = 8
@@ -741,8 +741,8 @@ func TestDailyRolloverAndCrossSurfaceConsistency(t *testing.T) {
 	snap18.Events[0].AwayTeam = "Everton"
 
 	provider := &mutableOddsProvider{snap: snap17}
-	app := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-	app.oddsRelay = provider
+	app := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+	app.oddsProvider = provider
 	app.now = func() time.Time { return now }
 
 	r17 := callEvaluateEndpoint(t, app, "2026-12-17", "Africa/Lagos")
@@ -799,8 +799,8 @@ func TestGetRecommendedIsStrictlyReadOnlyAndMissingOddsStateVisible(t *testing.T
 	input, snap := makeSnapshotLifecycleTestFixture(now)
 	store.dayInputs["2026-12-17"] = input
 	provider := &mutableOddsProvider{snap: snap}
-	application := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-	application.oddsRelay = provider
+	application := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+	application.oddsProvider = provider
 	application.now = func() time.Time { return now }
 
 	// 1. Repeated GETs on unevaluated dates never trigger evaluation or odds calls.

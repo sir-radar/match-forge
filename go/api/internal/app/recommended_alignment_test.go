@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 )
 
 func testAlignmentFixtureInput(
@@ -202,16 +202,16 @@ func TestRecommendedSelectionScenarioDHighProbConflictRejected(t *testing.T) {
 	}
 
 	pt := func(v float64) *float64 { return &v }
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{{
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{{
 			EventID: "ev-d", CommenceTime: kickoff, HomeTeam: "Arsenal", AwayTeam: "Burnley", LastUpdate: now,
-			Markets: []oddsrelay.MarketOdds{
-				{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 2.40}}},
-				{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{
+			Markets: []odds.MarketOdds{
+				{Key: "btts", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 2.40}}},
+				{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{
 					{Side: "under", Point: pt(2.5), Unit: "goals", Price: 1.75},
 				}},
-				{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.65}}},
+				{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.65}}},
 			},
 		}},
 	}
@@ -268,14 +268,14 @@ func TestRecommendedSelectionScenarioGInsufficientAlignmentAndPartialReturn(t *t
 	}
 
 	pt := func(v float64) *float64 { return &v }
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{
 			{
 				EventID: "ev-g1", CommenceTime: kickoff, HomeTeam: "Team Alpha", AwayTeam: "Team Beta", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{{
+				Markets: []odds.MarketOdds{{
 					Key: "over_under", LastUpdate: now,
-					Outcomes: []oddsrelay.OutcomeOdds{
+					Outcomes: []odds.OutcomeOdds{
 						{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.90},
 						{Side: "under", Point: pt(2.5), Unit: "goals", Price: 1.90},
 					},
@@ -283,9 +283,9 @@ func TestRecommendedSelectionScenarioGInsufficientAlignmentAndPartialReturn(t *t
 			},
 			{
 				EventID: "ev-g2", CommenceTime: kickoff, HomeTeam: "Team Gamma", AwayTeam: "Team Delta", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{
-					{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.40}}},
-					{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 2.00}, {Side: "away", Price: 3.10}}},
+				Markets: []odds.MarketOdds{
+					{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.40}}},
+					{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 2.00}, {Side: "away", Price: 3.10}}},
 				},
 			},
 		},
@@ -350,16 +350,16 @@ func TestAlignmentScenarioIDuplicatesStaleVoidedAndFixtureIsolation(t *testing.T
 			}),
 		},
 	}
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{
 			{
 				EventID: "ev-iso-1", CommenceTime: kickoff1, HomeTeam: "Manchester United", AwayTeam: "Chelsea", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(2.5), Unit: "goals", Price: 1.80}}}},
+				Markets: []odds.MarketOdds{{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(2.5), Unit: "goals", Price: 1.80}}}},
 			},
 			{
 				EventID: "ev-iso-2", CommenceTime: kickoff2, HomeTeam: "Manchester City", AwayTeam: "Chelsea", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.75}}}},
+				Markets: []odds.MarketOdds{{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "over", Point: pt(2.5), Unit: "goals", Price: 1.75}}}},
 			},
 		},
 	}
@@ -387,14 +387,14 @@ func TestStandardProbabilityFirstPreventsAlignmentDisplacementRegression(t *test
 		Fixtures: []RecommendedFixtureInput{testAlignmentFixtureInput("fix-reg", "Team A", "Team B", kickoff, markets)},
 	}
 	pt := func(v float64) *float64 { return &v }
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{{
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{{
 			EventID: "ev-reg", CommenceTime: kickoff, HomeTeam: "Team A", AwayTeam: "Team B", LastUpdate: now,
-			Markets: []oddsrelay.MarketOdds{
-				{Key: "team_total_away", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.08}}},
-				{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.35}}},
-				{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "No", Price: 1.85}}},
+			Markets: []odds.MarketOdds{
+				{Key: "team_total_away", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.08}}},
+				{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.35}}},
+				{Key: "btts", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Name: "No", Price: 1.85}}},
 			},
 		}},
 	}
@@ -438,16 +438,16 @@ func TestOnePickPerFeatureIndependentSelection(t *testing.T) {
 	}
 
 	pt := func(v float64) *float64 { return &v }
-	snap := oddsrelay.DayOddsSnapshot{
-		Provider: "oddsrelay",
-		Events: []oddsrelay.EventOdds{
+	snap := odds.DayOddsSnapshot{
+		Provider: "sportybet_direct",
+		Events: []odds.EventOdds{
 			{
 				EventID: "ev-f1", CommenceTime: kickoff1, HomeTeam: "Arsenal", AwayTeam: "Burnley", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{
-					{Key: "team_total_away", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.08}}},
-					{Key: "team_total_home", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.10}}},
-					{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "No", Price: 1.70}}},
-					{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{
+				Markets: []odds.MarketOdds{
+					{Key: "team_total_away", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.08}}},
+					{Key: "team_total_home", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(4.5), Unit: "goals", Price: 1.10}}},
+					{Key: "btts", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Name: "No", Price: 1.70}}},
+					{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{
 						{Side: "over", Point: pt(2.5), Unit: "goals", Price: 2.10},
 						{Side: "under", Point: pt(2.5), Unit: "goals", Price: 1.75},
 					}},
@@ -455,10 +455,10 @@ func TestOnePickPerFeatureIndependentSelection(t *testing.T) {
 			},
 			{
 				EventID: "ev-f2", CommenceTime: kickoff2, HomeTeam: "Liverpool", AwayTeam: "Wolves", LastUpdate: now,
-				Markets: []oddsrelay.MarketOdds{
-					{Key: "over_under", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.45}}},
-					{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.40}}},
-					{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "No", Price: 1.80}}},
+				Markets: []odds.MarketOdds{
+					{Key: "over_under", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "under", Point: pt(3.5), Unit: "goals", Price: 1.45}}},
+					{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.40}}},
+					{Key: "btts", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Name: "No", Price: 1.80}}},
 				},
 			},
 		},

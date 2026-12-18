@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 )
 
-func buildOddsCaptureTestInput(now time.Time) (RecommendedDayInput, oddsrelay.DayOddsSnapshot) {
+func buildOddsCaptureTestInput(now time.Time) (RecommendedDayInput, odds.DayOddsSnapshot) {
 	preKickoff := now.Add(2 * time.Hour)
 	postKickoff := now.Add(-15 * time.Minute)
 	freshObs := now.Add(-20 * time.Minute)
@@ -50,24 +50,24 @@ func buildOddsCaptureTestInput(now time.Time) (RecommendedDayInput, oddsrelay.Da
 
 	awayPt := 4.5
 	totPt := 4.5
-	snapshot := oddsrelay.DayOddsSnapshot{
-		Events: []oddsrelay.EventOdds{
+	snapshot := odds.DayOddsSnapshot{
+		Events: []odds.EventOdds{
 			{
 				EventID:      "ev-1",
 				CommenceTime: preKickoff,
 				HomeTeam:     "Arsenal",
 				AwayTeam:     "Chelsea",
 				LastUpdate:   freshObs,
-				Markets: []oddsrelay.MarketOdds{
+				Markets: []odds.MarketOdds{
 					{
 						Key:        "team_total_away",
 						LastUpdate: freshObs,
-						Outcomes:   []oddsrelay.OutcomeOdds{{Side: "under", Point: &awayPt, Price: 1.07, Unit: "goals"}},
+						Outcomes:   []odds.OutcomeOdds{{Side: "under", Point: &awayPt, Price: 1.07, Unit: "goals"}},
 					},
 					{
 						Key:        "over_under",
 						LastUpdate: staleObs,
-						Outcomes:   []oddsrelay.OutcomeOdds{{Side: "under", Point: &totPt, Price: 1.12, Unit: "goals"}},
+						Outcomes:   []odds.OutcomeOdds{{Side: "under", Point: &totPt, Price: 1.12, Unit: "goals"}},
 					},
 				},
 			},
@@ -112,9 +112,9 @@ func TestBuildRecommendationOddsQuotesStatuses(t *testing.T) {
 func TestBuildRecommendationOddsQuotesProviderUnavailable(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 7, 0, 0, time.UTC)
 	input, _ := buildOddsCaptureTestInput(now)
-	provErr := &oddsrelay.ProviderError{Status: oddsrelay.StatusRateLimited, Code: "rate_limited"}
+	provErr := &odds.ProviderError{Status: odds.StatusRateLimited, Code: "rate_limited"}
 
-	quotes := BuildRecommendationOddsQuotes(input, oddsrelay.DayOddsSnapshot{}, provErr, now, 6*time.Hour)
+	quotes := BuildRecommendationOddsQuotes(input, odds.DayOddsSnapshot{}, provErr, now, 6*time.Hour)
 	byKey := indexQuotesByMarket(quotes)
 	q := byKey["TEAM_GOALS|AWAY_UNDER_4_5"]
 	if q.QuoteStatus != quoteStatusUnavailable || q.ErrorCode == nil || *q.ErrorCode != "rate_limited" {

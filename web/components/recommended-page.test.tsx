@@ -14,7 +14,7 @@ function baseResponse(overrides: Partial<RecommendedDayResponse> = {}): Recommen
     global_default_threshold_pct: 80,
     policy_version: 1,
     odds_provider: {
-      provider: "oddsrelay",
+      provider: "sportybet_direct",
       bookmaker: "sportybet_ng",
       bookmaker_name: "SportyBet NG",
       status: "OK",
@@ -277,11 +277,11 @@ describe("RecommendedPage", () => {
     expect(screen.getByText(/Probability-qualified without verified SportyBet NG odds \(1\)/)).toBeInTheDocument();
   });
 
-  it("shows clear degraded banner when OddsRelay subscription has expired", async () => {
+  it("shows clear degraded banner when SportyBet NG Direct feed is unavailable", async () => {
     vi.spyOn(api, "recommendedDay").mockResolvedValue(
       baseResponse({
         odds_provider: {
-          provider: "oddsrelay",
+          provider: "sportybet_direct",
           bookmaker: "sportybet_ng",
           bookmaker_name: "SportyBet NG",
           status: "EXPIRED",
@@ -303,7 +303,7 @@ describe("RecommendedPage", () => {
 
     render(<RecommendedPage />);
 
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("OddsRelay subscription expired"));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("SportyBet NG Direct feed unavailable"));
     expect(screen.getByText("No SportyBet NG verified recommendations")).toBeInTheDocument();
   });
 

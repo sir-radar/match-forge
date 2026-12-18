@@ -8,7 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
+	"football-forecasting/go/api/internal/sportybetdirect"
 )
 
 const (
@@ -198,7 +199,7 @@ func (application *App) flushOddsCaptureWriter() {
 // unavailability/missing/stale/unsupported statuses without fabricating odds.
 func BuildRecommendationOddsQuotes(
 	input RecommendedDayInput,
-	snapshot oddsrelay.DayOddsSnapshot,
+	snapshot odds.DayOddsSnapshot,
 	providerErr error,
 	capturedAt time.Time,
 	maxStaleness time.Duration,
@@ -220,17 +221,12 @@ func BuildRecommendationOddsQuotes(
 
 	providerName := strings.TrimSpace(snapshot.Provider)
 	if providerName == "" {
-		providerName = "oddsrelay"
+		providerName = sportybetdirect.ProviderName
 	}
 	defaultBookKey := strings.TrimSpace(snapshot.Bookmaker)
-	defaultBookName := oddsrelay.DefaultBookTitle
-	if providerName == "oddfeeds" {
-		if defaultBookKey == "" {
-			defaultBookKey = "multi"
-		}
-		defaultBookName = "OddFeeds"
-	} else if defaultBookKey == "" {
-		defaultBookKey = oddsrelay.DefaultBookmaker
+	defaultBookName := odds.BookmakerTitleSportyBetNG
+	if defaultBookKey == "" {
+		defaultBookKey = odds.BookmakerSportyBetNG
 	}
 
 	quotes := make([]RecommendationOddsQuote, 0, len(input.Fixtures)*2)
@@ -249,7 +245,7 @@ func extractProviderErrorCode(err error) *string {
 	if err == nil {
 		return nil
 	}
-	if pe, ok := err.(*oddsrelay.ProviderError); ok && strings.TrimSpace(pe.Code) != "" {
+	if pe, ok := err.(*odds.ProviderError); ok && strings.TrimSpace(pe.Code) != "" {
 		code := pe.Code
 		return &code
 	}
@@ -267,7 +263,7 @@ func appendFixtureOddsQuotes(
 	capturedUTC, bucketUTC time.Time,
 	maxStaleness time.Duration,
 ) []RecommendationOddsQuote {
-	var matchedEvents []*oddsrelay.EventOdds
+	var matchedEvents []*odds.EventOdds
 	var fixtureErrCode *string
 	if !providerUnavailable && eventIndex != nil {
 		var ambiguous bool
@@ -346,7 +342,7 @@ func buildSingleOddsQuote(
 		evID := strings.TrimSpace(providerEventID)
 		q.ProviderEventID = &evID
 	}
-	if !isOddsRelaySupportedMarketID(entry.MarketID) {
+	if !isOddsSupportedMarketID(entry.MarketID) {
 		q.QuoteStatus = quoteStatusUnsupported
 		return q
 	}
@@ -388,13 +384,14 @@ func buildSingleOddsQuote(
 	return q
 }
 
-func isOddsRelaySupportedMarketID(marketID string) bool {
+func isOddsSupportedMarketID(marketID string) bool {
 	id := strings.ToUpper(strings.TrimSpace(marketID))
 	if strings.HasPrefix(id, "TOTAL_GOALS_") {
 		return true
 	}
 	switch id {
-	case "RESULT_1X2", "DOUBLE_CHANCE", "DRAW_NO_BET", "BTTS", "ASIAN_GOAL_HANDICAP", "TEAM_GOALS":
+	case "RESULT_1X2", "DOUBLE_CHANCE", "DRAW_NO_BET", "BTTS", "ASIAN_GOAL_HANDICAP", "TEAM_GOALS",
+		"EXCLUDED_TOTAL_GOALS", "EXCLUDED_HOME_GOALS", "EXCLUDED_AWAY_GOALS":
 		return true
 	default:
 		return false
