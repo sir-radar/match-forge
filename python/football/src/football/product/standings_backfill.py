@@ -274,6 +274,56 @@ def _parse_football_data_org_tables(
     return results, len(unmapped_scopes)
 
 
+def _should_promote_to_latest_standings(
+    cursor: Any,
+    comp_id: UUID,
+    snap_ids: list[UUID],
+    newest_captured: datetime,
+    target_season: str,
+) -> bool:
+    """Lock competition row and verify incoming snapshots do not regress latest standings."""
+    cursor.execute(
+        "SELECT 1 FROM football.product_competitions WHERE competition_id = %s FOR UPDATE",
+        (comp_id,),
+    )
+    existing_rows = cursor.execute(
+        """
+        SELECT team_id, updated_at, season_label
+        FROM football.product_standings
+        WHERE competition_id = %s
+          AND source_provider_code <> %s
+        """,
+        (comp_id, DERIVED),
+    ).fetchall()
+    if not existing_rows:
+        return True
+    max_updated = max(cast(datetime, row[1]) for row in existing_rows if row[1] is not None)
+    if max_updated > newest_captured:
+        return False
+    existing_ids = {cast(UUID, row[0]) for row in existing_rows}
+    existing_count = len(existing_ids)
+    if existing_count < 6:
+        return True
+    new_rows = cursor.execute(
+        """
+        SELECT DISTINCT e.team_id
+        FROM football.product_standings_snapshot_entries e
+        WHERE e.snapshot_id = ANY(%s::uuid[])
+        """,
+        (snap_ids,),
+    ).fetchall()
+    new_ids = {cast(UUID, row[0]) for row in new_rows}
+    min_allowed = min(existing_count - 1, max(2, int(existing_count * 0.75)))
+    if len(new_ids) < min_allowed:
+        return False
+    existing_seasons = {str(row[2]).strip() for row in existing_rows if row[2]}
+    if target_season and existing_seasons == {target_season}:
+        overlap = len(new_ids & existing_ids)
+        if overlap < max(2, int(existing_count * 0.75)):
+            return False
+    return True
+
+
 def sync_latest_product_standings_from_snapshots(
     connection: Connection[Any],
     competition_ids: Sequence[UUID] | None = None,
@@ -346,37 +396,13 @@ def sync_latest_product_standings_from_snapshots(
     updated = 0
     for comp_id, tables in by_comp.items():
         newest_captured = max(row[5] for row in tables)
-        existing_real = connection.execute(
-            """
-            SELECT MAX(updated_at), COUNT(*)
-            FROM football.product_standings
-            WHERE competition_id = %s
-              AND source_provider_code <> %s
-            """,
-            (comp_id, DERIVED),
-        ).fetchone()
-        if (
-            existing_real is not None
-            and existing_real[0] is not None
-            and existing_real[0] > newest_captured
-        ):
-            continue
-
         snap_ids = [row[0] for row in tables]
-        existing_count = int(existing_real[1]) if existing_real and existing_real[1] else 0
-        if existing_count >= 6:
-            new_count_row = connection.execute(
-                """
-                SELECT COUNT(DISTINCT e.team_id)
-                FROM football.product_standings_snapshot_entries e
-                WHERE e.snapshot_id = ANY(%s::uuid[])
-                """,
-                (snap_ids,),
-            ).fetchone()
-            new_count = int(new_count_row[0]) if new_count_row and new_count_row[0] else 0
-            if new_count < min(existing_count - 1, max(2, int(existing_count * 0.75))):
-                continue
+        target_season = tables[0][1].strip()
         with connection.transaction(), connection.cursor() as cursor:
+            if not _should_promote_to_latest_standings(
+                cursor, comp_id, snap_ids, newest_captured, target_season
+            ):
+                continue
             cursor.execute(
                 "DELETE FROM football.product_standings WHERE competition_id = %s",
                 (comp_id,),
