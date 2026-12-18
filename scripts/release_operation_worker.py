@@ -51,6 +51,7 @@ from football.product.provider_integrity import impact as integrity_impact
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
 from football.product.provider_integrity import policy as integrity_policy
+from football.product.provider_integrity import remediation as integrity_remediation
 from football.product.resolution_errors import ResolutionError
 from football.rivalries.registry import refold_club_aliases
 
@@ -1824,6 +1825,7 @@ class Worker:
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
             operations.PROVIDER_POLICY_HANDLER: self.evaluate_provider_integrity_policy,
             operations.PROVIDER_IMPACT_HANDLER: self.assess_provider_integrity_impact,
+            operations.PROVIDER_REMEDIATION_HANDLER: self.track_provider_integrity_remediation,
             operations.PROVIDER_ADMISSION_HANDLER: self.admit_assessed_provider,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
             operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
@@ -4300,6 +4302,19 @@ class Worker:
             db.commit()
         return self.complete(
             key, progress, running, f"Completed {runs} downstream IMPACT assessment(s)."
+        )
+
+    def track_provider_integrity_remediation(
+        self, key: str, operation: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        progress = self.load_progress(key, operation)
+        with psycopg.connect(self.database_url) as db:
+            metrics = integrity_remediation.remediation_metrics(db)
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Verified {metrics.receipt_count} remediation receipt(s).",
         )
 
     def admit_assessed_provider(
