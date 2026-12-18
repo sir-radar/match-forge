@@ -11,7 +11,7 @@ from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
 PREVIOUS = "20261218013211"
-VERSION = "20261218163000"
+VERSION = "20261218171500"
 
 EXPECTED_EXCLUDED_MARKETS = (
     "EXCLUDED_TOTAL_GOALS",

@@ -690,6 +690,68 @@ func TestExcludedGoalsHighProbabilityAndSettlement(t *testing.T) {
 	if rel.Relationship == RelationshipDirectContradiction {
 		t.Fatalf("expected overlapping exclusion selections not to be direct contradiction, got %+v", rel)
 	}
+
+	// Multiple compatible Excluded Goals selections can qualify simultaneously in EvaluateHighProbabilityMarkets
+	// and be selected together in BuildRecommendedDay.
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	kickoff := now.Add(2 * time.Hour)
+	interp, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{
+				"market_id": "EXCLUDED_TOTAL_GOALS", "group": "GOALS", "label": "Excluded Number of Goals",
+				"selections": []map[string]any{
+					{"key": "NOT_0", "label": "Not 0", "probability": 0.92, "exact": true},
+					{"key": "NOT_1", "label": "Not 1", "probability": 0.85, "exact": true},
+				},
+			},
+		},
+	})
+	cat := testCatalogue()
+	cat["EXCLUDED_TOTAL_GOALS"] = MarketCatalogueEntry{
+		MarketID: "EXCLUDED_TOTAL_GOALS", DisplayName: "Excluded Number of Goals",
+		Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+	}
+	hpEntries, distinctCount := EvaluateHighProbabilityMarkets(
+		[]eligibleForecastRecord{{
+			FixtureID: "fix-excl", ForecastID: "fc-excl", ModelID: "m1", ModelVersion: "v1",
+			CreatedAt: now, ForecastHorizon: "PRE_MATCH", Interpretation: interp,
+		}},
+		ThresholdPolicy{GlobalDefaultPct: 80.0, MinRecommendedOdds: 1.08, PolicyVersion: 1},
+		cat,
+	)
+	if distinctCount != 2 || len(hpEntries) != 2 {
+		t.Fatalf("expected 2 simultaneous qualifying Excluded Goals selections, got distinct=%d len=%d", distinctCount, len(hpEntries))
+	}
+
+	dayResp := BuildRecommendedDay(
+		RecommendedDayInput{
+			Date: "2026-12-18", Timezone: "UTC", GlobalDefaultThresholdPct: 80.0,
+			MinRecommendedOdds: 1.08, PolicyVersion: 1, TotalFixtures: 1,
+			Fixtures: []RecommendedFixtureInput{{
+				Competition: Competition{ID: "c1", Name: "EPL"},
+				Fixture: Fixture{
+					ID: "fix-excl", Status: "SCHEDULED", KickoffAt: kickoff,
+					Home: Team{ID: "h1", Name: "Brentford"}, Away: Team{ID: "a1", Name: "Newcastle"},
+				},
+				HomeAliases: []string{"Brentford"}, AwayAliases: []string{"Newcastle"},
+				QualifyingCount: distinctCount, Markets: hpEntries,
+			}},
+		},
+		oddsrelay.DayOddsSnapshot{
+			Provider: "oddsrelay", Bookmaker: "sportybet_ng", FetchedAt: now,
+			Events: []oddsrelay.EventOdds{{
+				EventID: "ev-excl", CommenceTime: kickoff, HomeTeam: "Brentford", AwayTeam: "Newcastle", LastUpdate: now,
+				Markets: []oddsrelay.MarketOdds{{
+					Key: "Excluded Number of Goals", LastUpdate: now,
+					Outcomes: []oddsrelay.OutcomeOdds{{Name: "0", Price: 1.12}, {Name: "1", Price: 1.22}},
+				}},
+			}},
+		},
+		nil, now, 6*time.Hour,
+	)
+	if len(dayResp.Fixtures) != 1 || len(dayResp.Fixtures[0].Selections) != 2 {
+		t.Fatalf("expected both compatible Excluded Goals selections on card, got %+v", dayResp.Fixtures)
+	}
 }
 
 func TestMinRecommendedOddsFilteringAndBoundaries(t *testing.T) {

@@ -352,3 +352,38 @@ def test_excluded_goals_markets_use_complementary_score_probabilities() -> None:
         assert 0.0 <= p_not_3_plus <= 1.0
         assert p_not_3_plus == pytest.approx(1.0 - p_3_plus, abs=1e-9)
         assert math.fsum(bucket_probs) + (1.0 - p_not_3_plus) == pytest.approx(1.0, abs=1e-9)
+
+
+def test_excluded_goals_projection_matches_settlement_on_deterministic_scorelines() -> None:
+    from football.markets.settlement import MatchSettlementData, settle_market
+
+    scorelines = [
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (1, 1),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (3, 0),
+        (0, 3),
+        (3, 2),
+        (4, 2),
+        (3, 3),
+    ]
+    for h, a in scorelines:
+        projected_markets = project_score_markets(ScoreGrid((ScoreCell(h, a, 1.0),)))
+        data = MatchSettlementData("FINISHED", "REGULATION_90", h, a)
+        for market in projected_markets:
+            market_id = market["market_id"]
+            if market_id not in {
+                "EXCLUDED_TOTAL_GOALS",
+                "EXCLUDED_HOME_GOALS",
+                "EXCLUDED_AWAY_GOALS",
+            }:
+                continue
+            for sel in market["selections"]:
+                prob = sel["probability"]
+                outcome = settle_market(market_id, sel["key"], data).state
+                assert prob in (0.0, 1.0)
+                assert outcome == ("WON" if prob == 1.0 else "LOST")

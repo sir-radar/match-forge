@@ -60,6 +60,7 @@ func (application *App) effectiveMinRecommendedOdds(ctx context.Context) float64
 }
 
 func (application *App) buildNonPublishedSnapshotResponse(
+	ctx context.Context,
 	rawDate, tzName, status, failureReason string,
 	startedAt *time.Time,
 ) RecommendedDayResponse {
@@ -67,7 +68,7 @@ func (application *App) buildNonPublishedSnapshotResponse(
 		Date:                      rawDate,
 		Timezone:                  tzName,
 		GlobalDefaultThresholdPct: 80.0,
-		MinRecommendedOdds:        defaultMinRecommendedOdds,
+		MinRecommendedOdds:        application.effectiveMinRecommendedOdds(ctx),
 		SnapshotStatus:            status,
 		EvaluationStartedAt:       startedAt,
 		FailureReason:             failureReason,
@@ -167,7 +168,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 	if bundle == nil {
 		application.respondProduct(
 			response,
-			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusNotEvaluated, "", nil),
+			application.buildNonPublishedSnapshotResponse(ctx, rawDate, tzName, SnapshotStatusNotEvaluated, "", nil),
 			nil,
 		)
 		return
@@ -180,6 +181,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 			application.respondProduct(
 				response,
 				application.buildNonPublishedSnapshotResponse(
+					ctx,
 					rawDate,
 					tzName,
 					SnapshotStatusFailed,
@@ -192,7 +194,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 		}
 		application.respondProduct(
 			response,
-			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusGenerating, "", snap.GenerationStartedAt),
+			application.buildNonPublishedSnapshotResponse(ctx, rawDate, tzName, SnapshotStatusGenerating, "", snap.GenerationStartedAt),
 			nil,
 		)
 		return
@@ -204,7 +206,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 		}
 		application.respondProduct(
 			response,
-			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusFailed, reason, snap.GenerationStartedAt),
+			application.buildNonPublishedSnapshotResponse(ctx, rawDate, tzName, SnapshotStatusFailed, reason, snap.GenerationStartedAt),
 			nil,
 		)
 		return
@@ -230,7 +232,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 	default:
 		application.respondProduct(
 			response,
-			application.buildNonPublishedSnapshotResponse(rawDate, tzName, SnapshotStatusNotEvaluated, "", nil),
+			application.buildNonPublishedSnapshotResponse(ctx, rawDate, tzName, SnapshotStatusNotEvaluated, "", nil),
 			nil,
 		)
 		return
@@ -303,6 +305,7 @@ func (application *App) evaluateRecommendedDay(response http.ResponseWriter, req
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeJSON(response, http.StatusAccepted, application.buildNonPublishedSnapshotResponse(
+				ctx,
 				rawDate,
 				tzName,
 				SnapshotStatusGenerating,

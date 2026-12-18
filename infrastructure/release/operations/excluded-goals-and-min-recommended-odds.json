@@ -9,7 +9,7 @@
       "purpose": "Verify that EXCLUDED_TOTAL_GOALS, EXCLUDED_HOME_GOALS, and EXCLUDED_AWAY_GOALS are seeded in football.market_catalogue and min_recommended_odds (default 1.08) is added to football.market_threshold_global_settings.",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261218163000"],
+      "migrations": ["20261218171500"],
       "depends_on": []
     }
   ]
