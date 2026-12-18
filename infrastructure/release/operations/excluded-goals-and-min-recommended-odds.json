@@ -6,9 +6,15 @@
       "id": "verify-excluded-goals-and-min-recommended-odds",
       "handler": "verify-migration-ledger@1",
       "classification": "AUTOMATIC",
+      "lifecycle": "TEMPORARY",
       "purpose": "Verify that EXCLUDED_TOTAL_GOALS, EXCLUDED_HOME_GOALS, and EXCLUDED_AWAY_GOALS are seeded in football.market_catalogue and min_recommended_odds (default 1.08) is added to football.market_threshold_global_settings.",
+      "completion_condition": "Migration 20261218163001 is applied in goose_db_version.",
       "environment": "operating",
       "database": "football",
+      "resources": {
+        "read": ["migration_ledger"],
+        "write": []
+      },
       "migrations": ["20261218163001"],
       "depends_on": []
     }
