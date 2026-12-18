@@ -298,8 +298,8 @@ describe("PerformancePage", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Most entertaining leagues" }));
     expect(await screen.findByText(/3.45 goals\/match/)).toBeInTheDocument();
 
-    // Switch back to Prediction performance and inspect Premier League
-    fireEvent.click(screen.getByRole("tab", { name: "Best prediction performance" }));
+    // Switch back to Composite performance and inspect Premier League
+    fireEvent.click(screen.getByRole("tab", { name: "Best composite performance" }));
     fireEvent.click(screen.getAllByRole("button", { name: "Inspect →" })[0]);
     expect(await screen.findByText("Individual League Analysis")).toBeInTheDocument();
     expect(await screen.findByText("Season-by-Season Performance")).toBeInTheDocument();

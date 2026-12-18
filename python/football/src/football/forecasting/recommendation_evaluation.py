@@ -182,7 +182,7 @@ def select_standard_revised(fixture: Mapping[str, Any]) -> list[Mapping[str, Any
     cands = [
         c
         for c in fixture.get("candidates", ())
-        if c.get("oddsrelay_eligible") and c.get("alignment", {}).get("eligible")
+        if c.get("odds_eligible", c.get("oddsrelay_eligible")) and c.get("alignment", {}).get("eligible")
     ]
     cands.sort(
         key=lambda c: (
@@ -346,7 +346,7 @@ def _select_opf_day(
     pools: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
     for fx in day_fixtures:
         for cand in fx.get("candidates", ()):
-            if not (cand.get("oddsrelay_eligible") and cand.get("alignment", {}).get("eligible")):
+            if not (cand.get("odds_eligible", cand.get("oddsrelay_eligible")) and cand.get("alignment", {}).get("eligible")):
                 continue
             fk = feature_group_of(str(cand["market_id"]))
             prob = float(cand["probability"])

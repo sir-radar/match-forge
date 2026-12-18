@@ -124,11 +124,28 @@ func TestLeagueIntelligenceRankingsAndSampleThresholds(t *testing.T) {
 		},
 	}
 
-	resp := buildLeagueIntelligenceResponse("LATEST", now, meta, reports, map[string]marketReliabilityPayload{})
+	hp := map[string]leagueHPSummary{
+		"c-strong": {
+			CompetitionID: "c-strong", HPFixtures: 100, HPScoreSum: 88.0,
+			WonSelections: 264, LostSelections: 36, VoidSelections: 2, PendingSelections: 1,
+		},
+		"c-small-sample": {
+			CompetitionID: "c-small-sample", HPFixtures: 12, HPScoreSum: 11.5,
+			WonSelections: 23, LostSelections: 1,
+		},
+	}
 
-	// Small sample (22 forecasts) MUST NOT appear in Prediction Performance Top 10 even with 70% hit rate.
+	resp := buildLeagueIntelligenceResponseWithHP("LATEST", now, meta, reports, map[string]marketReliabilityPayload{}, hp, nil)
+
+	// Small sample (22 1X2 / 12 HP fixtures) MUST NOT appear in Prediction Performance Top 10 because HP < 20.
 	if len(resp.Rankings.PredictionPerformance) != 1 || resp.Rankings.PredictionPerformance[0].CompetitionID != "c-strong" {
 		t.Fatalf("expected only c-strong in prediction ranking, got %+v", resp.Rankings.PredictionPerformance)
+	}
+	if resp.Summary.QualifiedCompositeLeagues != 1 || resp.Summary.ProvisionalCompositeLeagues != 1 {
+		t.Fatalf("expected 1 qualified / 1 provisional league, got qualified=%d provisional=%d", resp.Summary.QualifiedCompositeLeagues, resp.Summary.ProvisionalCompositeLeagues)
+	}
+	if resp.Summary.BestPerformingLeague == nil || resp.Summary.BestPerformingLeague.MetricLabel != "Composite score" {
+		t.Fatalf("expected best league highlight to use Composite score, got %+v", resp.Summary.BestPerformingLeague)
 	}
 	// Entertainment Top 10 (>= 20 verified matches) should rank c-small-sample (4.00 goals/match) above c-strong (2.90 goals/match).
 	if len(resp.Rankings.Entertainment) != 2 || resp.Rankings.Entertainment[0].CompetitionID != "c-small-sample" {

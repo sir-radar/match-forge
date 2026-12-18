@@ -30,6 +30,9 @@ type PerformancePeriod struct {
 	LogLoss           float64  `json:"log_loss"`
 	TotalGoalsHitRate float64  `json:"total_goals_hit_rate"`
 	BTTSHitRate       float64  `json:"btts_hit_rate"`
+	HPFixtures        int      `json:"hp_fixtures,omitempty"`
+	HPRawRate         *float64 `json:"hp_raw_rate,omitempty"`
+	CompositeScore    *float64 `json:"composite_score,omitempty"`
 }
 
 type PerformanceDistribution struct {
@@ -59,6 +62,9 @@ type PerformanceSeason struct {
 	AvgGoals          float64  `json:"avg_goals"`
 	Over25Rate        float64  `json:"over_2_5_rate"`
 	BTTSRate          float64  `json:"btts_rate"`
+	HPFixtures        int      `json:"hp_fixtures,omitempty"`
+	HPRawRate         *float64 `json:"hp_raw_rate,omitempty"`
+	CompositeScore    *float64 `json:"composite_score,omitempty"`
 }
 
 type PerformanceTrend struct {
@@ -135,9 +141,10 @@ type LeagueIntelligenceRow struct {
 	Trend              PerformanceTrend     `json:"trend"`
 	Entertainment      EntertainmentProfile `json:"entertainment"`
 	Coverage           CoverageProfile      `json:"coverage"`
-	PredictionRank     *int                 `json:"prediction_rank"`
-	EntertainmentRank  *int                 `json:"entertainment_rank"`
-	CoverageRank       *int                 `json:"coverage_rank"`
+	PredictionRank     *int                  `json:"prediction_rank"`
+	EntertainmentRank  *int                  `json:"entertainment_rank"`
+	CoverageRank       *int                  `json:"coverage_rank"`
+	Composite          *CompositePerformance `json:"composite,omitempty"`
 }
 
 type RankingEntry struct {
@@ -164,11 +171,17 @@ type MarketHighlight struct {
 }
 
 type ExecutiveSummary struct {
-	TotalLeagues            int              `json:"total_leagues"`
-	RatedLeagues            int              `json:"rated_leagues"`
-	UnratedLeagues          int              `json:"unrated_leagues"`
-	TotalSettledPredictions int              `json:"total_settled_predictions"`
-	OverallHitRate          *float64         `json:"overall_hit_rate"`
+	TotalLeagues                int              `json:"total_leagues"`
+	RatedLeagues                int              `json:"rated_leagues"`
+	UnratedLeagues              int              `json:"unrated_leagues"`
+	QualifiedCompositeLeagues   int              `json:"qualified_composite_leagues"`
+	ProvisionalCompositeLeagues int              `json:"provisional_composite_leagues"`
+	TotalSettledPredictions     int              `json:"total_settled_predictions"`
+	TotalSettledHPFixtures      int              `json:"total_settled_hp_fixtures"`
+	OverallCompositeScore       *float64         `json:"overall_composite_score"`
+	OverallTeamResultPrior      *float64         `json:"overall_team_result_prior"`
+	OverallHPPerformance        *float64         `json:"overall_hp_performance"`
+	OverallHitRate              *float64         `json:"overall_hit_rate"`
 	OverallBrier            *float64         `json:"overall_brier"`
 	OverallBaselineBrier    *float64         `json:"overall_baseline_brier"`
 	OverallBrierSkill       *float64         `json:"overall_brier_skill"`
@@ -210,10 +223,18 @@ type UnavailableMetric struct {
 }
 
 type RankingMethodology struct {
-	PredictionMinSample    int    `json:"prediction_min_sample"`
-	EntertainmentMinSample int    `json:"entertainment_min_sample"`
-	CoverageMinFixtures    int    `json:"coverage_min_fixtures"`
-	Note                   string `json:"note"`
+	PredictionMinSample    int      `json:"prediction_min_sample"`
+	EntertainmentMinSample int      `json:"entertainment_min_sample"`
+	CoverageMinFixtures    int      `json:"coverage_min_fixtures"`
+	CompositeVersion       string   `json:"composite_version"`
+	CompositeWeight1X2     float64  `json:"composite_weight_1x2"`
+	CompositeWeightHP      float64  `json:"composite_weight_hp"`
+	CompositePriorK        float64  `json:"composite_prior_k"`
+	CompositeMin1X2        int      `json:"composite_min_1x2"`
+	CompositeMinHP         int      `json:"composite_min_hp"`
+	Global1X2Prior         *float64 `json:"global_1x2_prior"`
+	GlobalHPPrior          *float64 `json:"global_hp_prior"`
+	Note                   string   `json:"note"`
 }
 
 type LeagueIntelligenceResponse struct {
@@ -229,6 +250,7 @@ type LeagueIntelligenceResponse struct {
 	} `json:"rankings"`
 	Methodology        RankingMethodology      `json:"methodology"`
 	MarketSummary      []MarketSummaryRow      `json:"market_summary"`
+	HPMarketSummary    []HPMarketBreakdownRow  `json:"hp_market_summary"`
 	Insights           []GroundedInsight       `json:"insights"`
 	Leagues            []LeagueIntelligenceRow `json:"leagues"`
 	UnavailableMetrics []UnavailableMetric     `json:"unavailable_metrics"`
@@ -240,6 +262,7 @@ type CompetitionIntelligenceResponse struct {
 	League                 LeagueIntelligenceRow    `json:"league"`
 	MatchForgeAverage      ExecutiveSummary         `json:"matchforge_average"`
 	MarketSummary          []MarketSummaryRow       `json:"market_summary"`
+	HPMarketSummary        []HPMarketBreakdownRow   `json:"hp_market_summary"`
 	MarketReliability      *MarketReliability       `json:"market_reliability"`
 	MonthlySeries          []PerformancePeriod      `json:"monthly_series"`
 	Distribution           *PerformanceDistribution `json:"distribution"`
@@ -305,7 +328,11 @@ func (store *PostgresProductStore) LeagueIntelligence(ctx context.Context, horiz
 	if err != nil {
 		return LeagueIntelligenceResponse{}, err
 	}
-	return buildLeagueIntelligenceResponse(horizon, time.Now().UTC(), metaRows, reports, reliabilityByComp), nil
+	hpByComp, globalHPMarkets, err := store.loadLeagueHPSummaries(ctx)
+	if err != nil {
+		return LeagueIntelligenceResponse{}, err
+	}
+	return buildLeagueIntelligenceResponseWithHP(horizon, time.Now().UTC(), metaRows, reports, reliabilityByComp, hpByComp, globalHPMarkets), nil
 }
 
 func (store *PostgresProductStore) CompetitionIntelligence(ctx context.Context, competitionID, horizon string) (CompetitionIntelligenceResponse, error) {
@@ -316,10 +343,32 @@ func (store *PostgresProductStore) CompetitionIntelligence(ctx context.Context, 
 	if err != nil {
 		return CompetitionIntelligenceResponse{}, err
 	}
-	overview, err := store.LeagueIntelligence(ctx, horizon)
+	hpByComp, _, hpErr := store.loadLeagueHPSummaries(ctx)
+	if hpErr != nil {
+		return CompetitionIntelligenceResponse{}, hpErr
+	}
+	metaRows, err := store.loadLeagueMetadataAndFixtures(ctx, "")
 	if err != nil {
 		return CompetitionIntelligenceResponse{}, err
 	}
+	perfInput := make([]Performance, len(metaRows))
+	for i, m := range metaRows {
+		perfInput[i] = Performance{
+			CompetitionID: m.CompetitionID,
+			League:        m.League,
+			Country:       m.Country,
+			Continent:     m.Continent,
+		}
+	}
+	reports, err := store.performanceReports(ctx, perfInput, seconds, horizon)
+	if err != nil {
+		return CompetitionIntelligenceResponse{}, err
+	}
+	reliabilityByComp, err := store.loadMarketReliabilityBatch(ctx, metaRows)
+	if err != nil {
+		return CompetitionIntelligenceResponse{}, err
+	}
+	overview := buildLeagueIntelligenceResponseWithHP(horizon, time.Now().UTC(), metaRows, reports, reliabilityByComp, hpByComp, nil)
 	var target *LeagueIntelligenceRow
 	for i := range overview.Leagues {
 		if overview.Leagues[i].CompetitionID == competitionID {
@@ -335,9 +384,49 @@ func (store *PostgresProductStore) CompetitionIntelligence(ctx context.Context, 
 	if err != nil {
 		return CompetitionIntelligenceResponse{}, err
 	}
+	if hpMonth, hpSeason, hpBreakErr := store.loadCompetitionHPBreakdown(ctx, competitionID); hpBreakErr == nil {
+		priors := CompositePriors{
+			TeamResultPrior: overview.Methodology.Global1X2Prior,
+			HPPrior:         overview.Methodology.GlobalHPPrior,
+		}
+		for i := range series {
+			if agg, ok := hpMonth[series[i].Period]; ok && agg.Fixtures > 0 {
+				series[i].HPFixtures = agg.Fixtures
+				rawHP := agg.ScoreSum / float64(agg.Fixtures)
+				series[i].HPRawRate = floatPointer(rawHP)
+				comp := ComputeCompositePerformance(compositeLeagueInput{
+					TeamResultFixtures:   series[i].Forecasts,
+					TeamResultSuccessSum: series[i].OutcomeHitRate * float64(series[i].Forecasts),
+					HPFixtures:           agg.Fixtures,
+					HPScoreSum:           agg.ScoreSum,
+				}, priors)
+				series[i].CompositeScore = comp.CompositeScore
+			}
+		}
+		for i := range seasons {
+			if agg, ok := hpSeason[seasons[i].Season]; ok && agg.Fixtures > 0 {
+				seasons[i].HPFixtures = agg.Fixtures
+				rawHP := agg.ScoreSum / float64(agg.Fixtures)
+				seasons[i].HPRawRate = floatPointer(rawHP)
+				comp := ComputeCompositePerformance(compositeLeagueInput{
+					TeamResultFixtures:   seasons[i].Forecasts,
+					TeamResultSuccessSum: seasons[i].OutcomeHitRate * float64(seasons[i].Forecasts),
+					HPFixtures:           agg.Fixtures,
+					HPScoreSum:           agg.ScoreSum,
+				}, priors)
+				seasons[i].CompositeScore = comp.CompositeScore
+			}
+		}
+	}
 	var reliabilityPtr *MarketReliability
 	if rel, relErr := store.MarketReliability(ctx, competitionID); relErr == nil {
 		reliabilityPtr = &rel
+	}
+	var compHPMarkets []HPMarketBreakdownRow
+	if hpSummary, ok := hpByComp[competitionID]; ok {
+		compHPMarkets = buildHPMarketBreakdownRows(hpSummary.Markets, nil)
+	} else {
+		compHPMarkets = []HPMarketBreakdownRow{}
 	}
 	marketRows := buildCompetitionMarketSummary(*target, reliabilityPtr)
 	insights := buildCompetitionInsights(*target, overview.Summary, marketRows)
@@ -348,6 +437,7 @@ func (store *PostgresProductStore) CompetitionIntelligence(ctx context.Context, 
 		League:                 *target,
 		MatchForgeAverage:      overview.Summary,
 		MarketSummary:          marketRows,
+		HPMarketSummary:        compHPMarkets,
 		MarketReliability:      reliabilityPtr,
 		MonthlySeries:          series,
 		Distribution:           distribution,
@@ -841,10 +931,48 @@ func buildLeagueIntelligenceResponse(
 	reports map[string]Performance,
 	reliability map[string]marketReliabilityPayload,
 ) LeagueIntelligenceResponse {
+	return buildLeagueIntelligenceResponseWithHP(horizon, now, metaRows, reports, reliability, nil, nil)
+}
+
+func buildLeagueIntelligenceResponseWithHP(
+	horizon string,
+	now time.Time,
+	metaRows []leagueMetaRow,
+	reports map[string]Performance,
+	reliability map[string]marketReliabilityPayload,
+	hpByComp map[string]leagueHPSummary,
+	globalHPMarkets []HPMarketBreakdownRow,
+) LeagueIntelligenceResponse {
 	leagues := make([]LeagueIntelligenceRow, 0, len(metaRows))
+	compInputs := make([]compositeLeagueInput, 0, len(metaRows))
 	for _, meta := range metaRows {
 		report := reports[meta.CompetitionID]
-		leagues = append(leagues, composeLeagueRow(meta, report, now))
+		row := composeLeagueRow(meta, report, now)
+		leagues = append(leagues, row)
+
+		var n1x2 int
+		var s1x2 float64
+		if report.ReportStatus == "READY" && report.Forecasts > 0 && report.OutcomeHitRate != nil {
+			n1x2 = report.Forecasts
+			s1x2 = *report.OutcomeHitRate * float64(report.Forecasts)
+		}
+		hp := hpByComp[meta.CompetitionID]
+		compInputs = append(compInputs, compositeLeagueInput{
+			TeamResultFixtures:   n1x2,
+			TeamResultSuccessSum: s1x2,
+			HPFixtures:           hp.HPFixtures,
+			HPScoreSum:           hp.HPScoreSum,
+			HPWonSelections:      hp.WonSelections,
+			HPLostSelections:     hp.LostSelections,
+			HPVoidSelections:     hp.VoidSelections,
+			HPPendingSelections:  hp.PendingSelections,
+		})
+	}
+
+	priors := ComputeGlobalPriors(compInputs)
+	for i := range leagues {
+		c := ComputeCompositePerformance(compInputs[i], priors)
+		leagues[i].Composite = &c
 	}
 
 	predTop := rankPredictionPerformance(leagues)
@@ -877,7 +1005,18 @@ func buildLeagueIntelligenceResponse(
 
 	marketSummary := buildAggregateMarketSummary(leagues, reliability)
 	summary := buildExecutiveSummary(leagues, predTop, marketSummary)
+	summary.TotalSettledHPFixtures = priors.HPTotalFixtures
+	summary.OverallTeamResultPrior = priors.TeamResultPrior
+	summary.OverallHPPerformance = priors.HPPrior
+	if priors.TeamResultPrior != nil && priors.HPPrior != nil {
+		overall := (CompositeWeight1X2 * (*priors.TeamResultPrior)) + (CompositeWeightHP * (*priors.HPPrior))
+		summary.OverallCompositeScore = &overall
+	}
+
 	insights := buildOverviewInsights(leagues, summary, marketSummary)
+	if globalHPMarkets == nil {
+		globalHPMarkets = []HPMarketBreakdownRow{}
+	}
 
 	resp := LeagueIntelligenceResponse{
 		AnalyticsPolicyVersion: analyticsPolicyVersion,
@@ -888,9 +1027,18 @@ func buildLeagueIntelligenceResponse(
 			PredictionMinSample:    minPredictionSample,
 			EntertainmentMinSample: minEntertainmentSample,
 			CoverageMinFixtures:    minCoverageFixtures,
-			Note:                   "Prediction performance, entertainment, and data coverage are ranked separately and never blended into one score. Prediction rankings require at least 50 settled pre-kickoff forecasts; entertainment rankings require at least 20 verified regulation-time matches.",
+			CompositeVersion:       CompositeMethodologyVersion,
+			CompositeWeight1X2:     CompositeWeight1X2,
+			CompositeWeightHP:      CompositeWeightHP,
+			CompositePriorK:        CompositePriorStrengthK,
+			CompositeMin1X2:        CompositeMin1X2Fixtures,
+			CompositeMinHP:         CompositeMinHPFixtures,
+			Global1X2Prior:         priors.TeamResultPrior,
+			GlobalHPPrior:          priors.HPPrior,
+			Note:                   fmt.Sprintf("Primary league grade uses %s: LPS = (%.0f%% × adjusted 1X2) + (%.0f%% × adjusted High Probability fixture-balanced score) with shrinkage k=%.0f. Qualified grades require ≥%d settled 1X2 fixtures and ≥%d settled HP fixtures; missing components are never zeroed or reweighted. LPS is a historical performance index, not a match-outcome probability.", CompositeMethodologyVersion, CompositeWeight1X2*100, CompositeWeightHP*100, CompositePriorStrengthK, CompositeMin1X2Fixtures, CompositeMinHPFixtures),
 		},
 		MarketSummary:      marketSummary,
+		HPMarketSummary:    globalHPMarkets,
 		Insights:           insights,
 		Leagues:            leagues,
 		UnavailableMetrics: defaultUnavailableMetrics(),
@@ -1075,36 +1223,51 @@ func ratingTierOrder(rating string) int {
 func rankPredictionPerformance(leagues []LeagueIntelligenceRow) []RankingEntry {
 	var eligible []LeagueIntelligenceRow
 	for _, l := range leagues {
-		if l.Forecasts >= minPredictionSample && l.ReportStatus == "READY" && l.BrierSkill != nil {
+		if l.Composite != nil && l.Composite.Status == "QUALIFIED" && l.Composite.CompositeScore != nil {
 			eligible = append(eligible, l)
 		}
 	}
 	sort.Slice(eligible, func(i, j int) bool {
 		a, b := eligible[i], eligible[j]
-		if *a.BrierSkill != *b.BrierSkill {
-			return *a.BrierSkill > *b.BrierSkill
+		if *a.Composite.CompositeScore != *b.Composite.CompositeScore {
+			return *a.Composite.CompositeScore > *b.Composite.CompositeScore
 		}
-		if ratingTierOrder(a.Rating) != ratingTierOrder(b.Rating) {
-			return ratingTierOrder(a.Rating) > ratingTierOrder(b.Rating)
+		aHP, bHP := derefOrZero(a.Composite.HPAdjustedRate), derefOrZero(b.Composite.HPAdjustedRate)
+		if aHP != bHP {
+			return aHP > bHP
 		}
-		aHit, bHit := derefOrZero(a.OutcomeHitRate), derefOrZero(b.OutcomeHitRate)
-		if aHit != bHit {
-			return aHit > bHit
+		a1x2, b1x2 := derefOrZero(a.Composite.TeamResultAdjustedRate), derefOrZero(b.Composite.TeamResultAdjustedRate)
+		if a1x2 != b1x2 {
+			return a1x2 > b1x2
 		}
-		if a.Forecasts != b.Forecasts {
-			return a.Forecasts > b.Forecasts
+		minA := a.Composite.TeamResultFixtures
+		if a.Composite.HPFixtures < minA {
+			minA = a.Composite.HPFixtures
+		}
+		minB := b.Composite.TeamResultFixtures
+		if b.Composite.HPFixtures < minB {
+			minB = b.Composite.HPFixtures
+		}
+		if minA != minB {
+			return minA > minB
 		}
 		return a.CompetitionID < b.CompetitionID
 	})
 	entries := make([]RankingEntry, len(eligible))
 	for i, l := range eligible {
-		skillPct := *l.BrierSkill * 100
-		hitPct := derefOrZero(l.OutcomeHitRate) * 100
+		c := l.Composite
 		entries[i] = RankingEntry{
 			Rank:          i + 1,
 			CompetitionID: l.CompetitionID,
-			RankingReason: fmt.Sprintf("%s · %+.1f%% Brier skill vs baseline across %d settled forecasts (%.1f%% 1X2 hit rate)", l.Rating, skillPct, l.Forecasts, hitPct),
-			League:        l,
+			RankingReason: fmt.Sprintf(
+				"Composite %.1f%% · 1X2 %.1f%% adj (n=%d) · HP %.1f%% adj (n=%d)",
+				*c.CompositeScore*100,
+				derefOrZero(c.TeamResultAdjustedRate)*100,
+				c.TeamResultFixtures,
+				derefOrZero(c.HPAdjustedRate)*100,
+				c.HPFixtures,
+			),
+			League: l,
 		}
 	}
 	return entries
@@ -1195,6 +1358,14 @@ func buildExecutiveSummary(leagues []LeagueIntelligenceRow, predTop []RankingEnt
 		} else {
 			summary.RatedLeagues++
 		}
+		if l.Composite != nil {
+			switch l.Composite.Status {
+			case "QUALIFIED":
+				summary.QualifiedCompositeLeagues++
+			case "PROVISIONAL":
+				summary.ProvisionalCompositeLeagues++
+			}
+		}
 		summary.TotalSettledPredictions += l.Forecasts
 		if l.Trend.Direction == "IMPROVING" {
 			summary.ImprovingLeagues++
@@ -1246,13 +1417,25 @@ func buildExecutiveSummary(leagues []LeagueIntelligenceRow, predTop []RankingEnt
 	}
 	if len(predTop) > 0 {
 		best := predTop[0].League
+		metricLabel := "Composite score"
+		var metricValue *float64
+		sampleSize := best.Forecasts
+		if best.Composite != nil && best.Composite.CompositeScore != nil {
+			metricValue = best.Composite.CompositeScore
+			if best.Composite.HPFixtures < sampleSize {
+				sampleSize = best.Composite.HPFixtures
+			}
+		} else {
+			metricLabel = "Brier skill"
+			metricValue = best.BrierSkill
+		}
 		summary.BestPerformingLeague = &LeagueHighlight{
 			CompetitionID: best.CompetitionID,
 			League:        best.League,
 			Country:       best.Country,
-			MetricLabel:   "Brier skill",
-			MetricValue:   best.BrierSkill,
-			SampleSize:    best.Forecasts,
+			MetricLabel:   metricLabel,
+			MetricValue:   metricValue,
+			SampleSize:    sampleSize,
 		}
 	}
 	var strongest *MarketHighlight
@@ -1428,18 +1611,34 @@ func reliabilitySelectionLabel(sel marketReliabilitySelection) string {
 
 func buildOverviewInsights(leagues []LeagueIntelligenceRow, summary ExecutiveSummary, markets []MarketSummaryRow) []GroundedInsight {
 	var insights []GroundedInsight
-	if summary.BestPerformingLeague != nil && summary.OverallBrierSkill != nil && summary.BestPerformingLeague.MetricValue != nil {
+	if summary.BestPerformingLeague != nil && summary.BestPerformingLeague.MetricValue != nil {
 		b := summary.BestPerformingLeague
 		id := b.CompetitionID
-		insights = append(insights, GroundedInsight{
-			ID:                "top-league-leader",
-			Severity:          "positive",
-			Category:          "Prediction Leadership",
-			Title:             fmt.Sprintf("%s (%s) leads prediction skill", b.League, b.Country),
-			Detail:            fmt.Sprintf("Achieves %+.1f%% Brier skill over baseline across %d settled forecasts, compared to the MatchForge average of %+.1f%%.", *b.MetricValue*100, b.SampleSize, *summary.OverallBrierSkill*100),
-			MetricExplanation: "Brier Skill = 1 - (Model Brier / Sequential Prior-Outcome Baseline Brier).",
-			CompetitionID:     &id,
-		})
+		if b.MetricLabel == "Composite score" {
+			avgText := ""
+			if summary.OverallCompositeScore != nil {
+				avgText = fmt.Sprintf(", compared to the MatchForge baseline of %.1f%%", *summary.OverallCompositeScore*100)
+			}
+			insights = append(insights, GroundedInsight{
+				ID:                "top-league-leader",
+				Severity:          "positive",
+				Category:          "Composite Leadership",
+				Title:             fmt.Sprintf("%s (%s) leads Composite League Performance", b.League, b.Country),
+				Detail:            fmt.Sprintf("Achieves %.1f%% composite score (30%% 1X2 / 70%% HP)%s with at least %d settled fixtures per dimension.", *b.MetricValue*100, avgText, b.SampleSize),
+				MetricExplanation: "LPS = (0.30 × adjusted 1X2) + (0.70 × adjusted fixture-balanced HP score) with k=20 shrinkage.",
+				CompetitionID:     &id,
+			})
+		} else if summary.OverallBrierSkill != nil {
+			insights = append(insights, GroundedInsight{
+				ID:                "top-league-leader",
+				Severity:          "positive",
+				Category:          "Prediction Leadership",
+				Title:             fmt.Sprintf("%s (%s) leads prediction skill", b.League, b.Country),
+				Detail:            fmt.Sprintf("Achieves %+.1f%% Brier skill over baseline across %d settled forecasts, compared to the MatchForge average of %+.1f%%.", *b.MetricValue*100, b.SampleSize, *summary.OverallBrierSkill*100),
+				MetricExplanation: "Brier Skill = 1 - (Model Brier / Sequential Prior-Outcome Baseline Brier).",
+				CompetitionID:     &id,
+			})
+		}
 	}
 	if summary.StrongestMarket != nil && summary.StrongestMarket.HitRate != nil {
 		m := summary.StrongestMarket
@@ -1498,6 +1697,51 @@ func buildOverviewInsights(leagues []LeagueIntelligenceRow, summary ExecutiveSum
 func buildCompetitionInsights(league LeagueIntelligenceRow, avg ExecutiveSummary, markets []MarketSummaryRow) []GroundedInsight {
 	var insights []GroundedInsight
 	id := league.CompetitionID
+	if league.Composite != nil {
+		c := league.Composite
+		switch c.Status {
+		case "QUALIFIED":
+			if c.CompositeScore != nil && avg.OverallCompositeScore != nil {
+				diff := (*c.CompositeScore - *avg.OverallCompositeScore) * 100
+				sev := "positive"
+				title := "Composite grade outperforms MatchForge baseline"
+				if diff < 0 {
+					sev = "warning"
+					title = "Composite grade trails MatchForge baseline"
+				}
+				insights = append(insights, GroundedInsight{
+					ID:                "comp-composite-vs-avg",
+					Severity:          sev,
+					Category:          "Composite Grade",
+					Title:             title,
+					Detail:            fmt.Sprintf("Composite LPS is %.1f%% (%+.1f pp vs %.1f%% baseline): 1X2 %.1f%% adj (n=%d) and HP %.1f%% adj (n=%d).", *c.CompositeScore*100, diff, *avg.OverallCompositeScore*100, derefOrZero(c.TeamResultAdjustedRate)*100, c.TeamResultFixtures, derefOrZero(c.HPAdjustedRate)*100, c.HPFixtures),
+					MetricExplanation: "LPS = (0.30 × T) + (0.70 × H) with Bayesian shrinkage k=20. Historical performance index, not a match probability.",
+					CompetitionID:     &id,
+				})
+			}
+			if c.TeamResultAdjustedRate != nil && c.HPAdjustedRate != nil && *c.TeamResultAdjustedRate < 0.45 && *c.HPAdjustedRate >= 0.85 {
+				insights = append(insights, GroundedInsight{
+					ID:                "comp-hp-offsets-1x2",
+					Severity:          "positive",
+					Category:          "Dimension Divergence",
+					Title:             "Strong High Probability markets offset modest 1X2 accuracy",
+					Detail:            fmt.Sprintf("Although 1X2 adjusted accuracy is %.1f%%, fixture-balanced HP market performance is %.1f%% across %d settled fixtures.", *c.TeamResultAdjustedRate*100, *c.HPAdjustedRate*100, c.HPFixtures),
+					MetricExplanation: "The 30/70 composite weighting prevents 1X2 variance alone from defining overall league quality.",
+					CompetitionID:     &id,
+				})
+			}
+		case "PROVISIONAL":
+			insights = append(insights, GroundedInsight{
+				ID:                "comp-provisional",
+				Severity:          "info",
+				Category:          "Sample Gate",
+				Title:             fmt.Sprintf("Provisional composite grade (1X2: %d/%d · HP: %d/%d)", c.TeamResultFixtures, c.Min1X2Fixtures, c.HPFixtures, c.MinHPFixtures),
+				Detail:            "Available component metrics are displayed, but a qualified Composite LPS requires minimum settled fixtures in both dimensions without silent reweighting.",
+				MetricExplanation: "Policy composite-lps-v1 enforces minimum sample protection before issuing a qualified grade.",
+				CompetitionID:     &id,
+			})
+		}
+	}
 	if league.Forecasts < minPredictionSample {
 		insights = append(insights, GroundedInsight{
 			ID:                "comp-small-sample",

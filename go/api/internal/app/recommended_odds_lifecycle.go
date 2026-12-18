@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
+	"football-forecasting/go/api/internal/sportybetdirect"
 )
 
 // DetermineOddsLockReason decides whether a recommendation's pre-match odds must be
@@ -111,10 +112,10 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 			}
 		}
 		status := RecommendedOddsProviderStatus{
-			Provider:      fallbackNonEmpty(bundle.Snapshot.OddsProvider, "oddsrelay"),
-			Bookmaker:     fallbackNonEmpty(bundle.Snapshot.OddsBookmakerKey, oddsrelay.DefaultBookmaker),
-			BookmakerName: fallbackNonEmpty(bundle.Snapshot.OddsBookmakerName, oddsrelay.DefaultBookTitle),
-			Status:        oddsrelay.StatusOK,
+			Provider:      fallbackNonEmpty(bundle.Snapshot.OddsProvider, sportybetdirect.ProviderName),
+			Bookmaker:     fallbackNonEmpty(bundle.Snapshot.OddsBookmakerKey, odds.BookmakerSportyBetNG),
+			BookmakerName: fallbackNonEmpty(bundle.Snapshot.OddsBookmakerName, odds.BookmakerTitleSportyBetNG),
+			Status:        odds.StatusOK,
 		}
 		return bundle, status, nil
 	}
@@ -122,14 +123,14 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 	// Phase 3: Refresh odds for open pre-match items only.
 	activeName, activeProvider := application.activeOddsProvider()
 	var (
-		oddsSnap    oddsrelay.DayOddsSnapshot
+		oddsSnap    odds.DayOddsSnapshot
 		providerErr error
 	)
 	if activeProvider != nil {
 		oddsSnap, providerErr = activeProvider.FetchSoccerDayOdds(ctx, windowStartUTC.UTC(), windowEndUTC.UTC(), forceRefresh)
 	} else {
-		providerErr = &oddsrelay.ProviderError{
-			Status:  oddsrelay.StatusUnconfigured,
+		providerErr = &odds.ProviderError{
+			Status:  odds.StatusUnconfigured,
 			Code:    "provider_unconfigured",
 			Message: activeName + " provider is not configured",
 		}
@@ -194,7 +195,7 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 		priceIndex := indexEventsMarketPrices(matchedEvents, nowUTC, maxStaleness)
 		composite := strings.ToUpper(strings.TrimSpace(item.MarketID)) + "|" + strings.ToUpper(strings.TrimSpace(item.SelectionKey))
 		price, found := priceIndex[composite]
-		if !found || price.Stale || !oddsrelay.IsValidDecimalOdds(price.DecimalOdds) || price.UpdatedAt.IsZero() {
+		if !found || price.Stale || !odds.IsValidDecimalOdds(price.DecimalOdds) || price.UpdatedAt.IsZero() {
 			note := "Selected market temporarily unavailable; retaining last known valid price."
 			if found && price.Stale {
 				note = "Provider odds stale; retaining last known valid price."
@@ -378,7 +379,7 @@ func (application *App) RefreshActiveRecommendationOdds(ctx context.Context, now
 		return lockedCount, 0, nil
 	}
 	eventIndex := newOddsEventIndex(snap.Events)
-	maxStaleness := application.config.OddsRelayMaxStaleness
+	maxStaleness := application.config.SportyBetDirectMaxStaleness
 	if maxStaleness <= 0 {
 		maxStaleness = 6 * time.Hour
 	}
@@ -406,7 +407,7 @@ func (application *App) RefreshActiveRecommendationOdds(ctx context.Context, now
 		priceIndex := indexEventsMarketPrices(matchedEvents, nowUTC, maxStaleness)
 		composite := strings.ToUpper(strings.TrimSpace(entry.Item.MarketID)) + "|" + strings.ToUpper(strings.TrimSpace(entry.Item.SelectionKey))
 		price, found := priceIndex[composite]
-		if !found || price.Stale || !oddsrelay.IsValidDecimalOdds(price.DecimalOdds) || price.UpdatedAt.IsZero() {
+		if !found || price.Stale || !odds.IsValidDecimalOdds(price.DecimalOdds) || price.UpdatedAt.IsZero() {
 			continue
 		}
 		if !effectiveKickoff.IsZero() && !isDateOnlyKickoffTime(effectiveKickoff) && price.UpdatedAt.UTC().After(effectiveKickoff.UTC()) {
@@ -420,9 +421,9 @@ func (application *App) RefreshActiveRecommendationOdds(ctx context.Context, now
 			MarketID:                     entry.Item.MarketID,
 			SelectionKey:                 entry.Item.SelectionKey,
 			DecimalOdds:                  price.DecimalOdds,
-			Provider:                     fallbackNonEmpty(snap.Provider, "oddsrelay"),
-			BookmakerKey:                 fallbackNonEmpty(price.BookmakerKey, oddsrelay.DefaultBookmaker),
-			BookmakerName:                fallbackNonEmpty(price.BookmakerName, oddsrelay.DefaultBookTitle),
+			Provider:                     fallbackNonEmpty(snap.Provider, sportybetdirect.ProviderName),
+			BookmakerKey:                 fallbackNonEmpty(price.BookmakerKey, odds.BookmakerSportyBetNG),
+			BookmakerName:                fallbackNonEmpty(price.BookmakerName, odds.BookmakerTitleSportyBetNG),
 			QuoteObservedAt:              price.UpdatedAt.UTC(),
 			UpdatedAt:                    nowUTC,
 			CurrentImpliedProbabilityPct: impliedPct,
@@ -493,10 +494,10 @@ func BuildRecommendedDayResponseFromSnapshot(
 	snap := bundle.Snapshot
 	if providerStatus.Provider == "" {
 		providerStatus = RecommendedOddsProviderStatus{
-			Provider:      fallbackNonEmpty(snap.OddsProvider, "oddsrelay"),
-			Bookmaker:     fallbackNonEmpty(snap.OddsBookmakerKey, oddsrelay.DefaultBookmaker),
-			BookmakerName: fallbackNonEmpty(snap.OddsBookmakerName, oddsrelay.DefaultBookTitle),
-			Status:        oddsrelay.StatusOK,
+			Provider:      fallbackNonEmpty(snap.OddsProvider, sportybetdirect.ProviderName),
+			Bookmaker:     fallbackNonEmpty(snap.OddsBookmakerKey, odds.BookmakerSportyBetNG),
+			BookmakerName: fallbackNonEmpty(snap.OddsBookmakerName, odds.BookmakerTitleSportyBetNG),
+			Status:        odds.StatusOK,
 		}
 	}
 
@@ -642,9 +643,9 @@ func buildSelectionFromDailyItem(
 	fix Fixture,
 ) RecommendedSelection {
 	displayOdds := 0.0
-	bkName := fallbackNonEmpty(stringPtrValue(item.OriginalBookmakerName), oddsrelay.DefaultBookTitle)
-	bkKey := fallbackNonEmpty(stringPtrValue(item.OriginalBookmakerKey), oddsrelay.DefaultBookmaker)
-	provider := fallbackNonEmpty(stringPtrValue(item.OriginalOddsProvider), "oddsrelay")
+	bkName := fallbackNonEmpty(stringPtrValue(item.OriginalBookmakerName), odds.BookmakerTitleSportyBetNG)
+	bkKey := fallbackNonEmpty(stringPtrValue(item.OriginalBookmakerKey), odds.BookmakerSportyBetNG)
+	provider := fallbackNonEmpty(stringPtrValue(item.OriginalOddsProvider), sportybetdirect.ProviderName)
 	updatedAt := item.PublishedAt.UTC()
 
 	if oddsState.OddsLifecycleState == OddsStateLocked {

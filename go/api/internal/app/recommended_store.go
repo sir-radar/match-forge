@@ -9,7 +9,7 @@ import (
 )
 
 // RecommendedFixtureInput holds one canonical fixture and its existing High Probability Markets
-// outputs, plus canonical/alias team names for exact OddsRelay matching.
+// outputs, plus canonical/alias team names for exact bookmaker event matching.
 type RecommendedFixtureInput struct {
 	Competition               Competition
 	Fixture                   Fixture

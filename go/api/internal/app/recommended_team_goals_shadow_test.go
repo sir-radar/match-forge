@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 )
 
 func shadowFloatPtr(v float64) *float64 { return &v }
@@ -50,9 +50,9 @@ func TestTeamGoalsShadowOddsMatchingAndStaleRejection(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	kickoff := now.Add(2 * time.Hour)
 
-	// Verify OddsRelay normalization for home/away Under 3.5 & 4.5
-	m1, s1, ok1 := oddsrelay.NormalizeMarketSelection("team_total_home", oddsrelay.OutcomeOdds{Side: "under", Point: shadowFloatPtr(3.5), Unit: "goals", Price: 1.18})
-	m2, s2, ok2 := oddsrelay.NormalizeMarketSelection("team_total_away", oddsrelay.OutcomeOdds{Side: "under", Point: shadowFloatPtr(4.5), Unit: "goals", Price: 1.03})
+	// Verify SportyBetDirect normalization for home/away Under 3.5 & 4.5
+	m1, s1, ok1 := odds.NormalizeMarketSelection("team_total_home", odds.OutcomeOdds{Side: "under", Point: shadowFloatPtr(3.5), Unit: "goals", Price: 1.18})
+	m2, s2, ok2 := odds.NormalizeMarketSelection("team_total_away", odds.OutcomeOdds{Side: "under", Point: shadowFloatPtr(4.5), Unit: "goals", Price: 1.03})
 	if !ok1 || m1 != "TEAM_GOALS" || s1 != "HOME_UNDER_3_5" {
 		t.Fatalf("unexpected home u3.5 norm: (%s, %s, %v)", m1, s1, ok1)
 	}
@@ -89,17 +89,17 @@ func TestTeamGoalsShadowOddsMatchingAndStaleRejection(t *testing.T) {
 		},
 	}
 
-	snapshot := oddsrelay.DayOddsSnapshot{
-		Events: []oddsrelay.EventOdds{
+	snapshot := odds.DayOddsSnapshot{
+		Events: []odds.EventOdds{
 			{
 				HomeTeam:     "Alpha FC",
 				AwayTeam:     "Beta FC",
 				CommenceTime: kickoff,
-				Markets: []oddsrelay.MarketOdds{
+				Markets: []odds.MarketOdds{
 					{
 						Key:        "team_total_home",
 						LastUpdate: now.Add(-15 * time.Minute),
-						Outcomes: []oddsrelay.OutcomeOdds{
+						Outcomes: []odds.OutcomeOdds{
 							{Side: "under", Point: shadowFloatPtr(3.5), Unit: "goals", Price: 1.15},
 							{Side: "over", Point: shadowFloatPtr(3.5), Unit: "goals", Price: 5.20},
 							{Side: "under", Point: shadowFloatPtr(4.5), Unit: "goals", Price: 1.03},
@@ -108,7 +108,7 @@ func TestTeamGoalsShadowOddsMatchingAndStaleRejection(t *testing.T) {
 					{
 						Key:        "team_total_away",
 						LastUpdate: now.Add(-8 * time.Hour), // Stale! (> 6h maxStaleness)
-						Outcomes: []oddsrelay.OutcomeOdds{
+						Outcomes: []odds.OutcomeOdds{
 							{Side: "under", Point: shadowFloatPtr(3.5), Unit: "goals", Price: 1.12},
 						},
 					},

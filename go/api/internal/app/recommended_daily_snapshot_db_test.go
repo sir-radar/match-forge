@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -41,11 +41,11 @@ func TestServingDatabaseDailyRecommendationLifecycleAndTriggers(t *testing.T) {
 
 	store := NewPostgresProductStore(pool)
 	provider := &mutableOddsProvider{
-		snap: oddsrelay.DayOddsSnapshot{
-			Provider:  "oddsrelay",
+		snap: odds.DayOddsSnapshot{
+			Provider:  "sportybet_direct",
 			Bookmaker: "sportybet_ng",
 			FetchedAt: now,
-			Events: []oddsrelay.EventOdds{
+			Events: []odds.EventOdds{
 				{
 					EventID:       "db-ev-1",
 					CommenceTime:  kickoff,
@@ -54,17 +54,17 @@ func TestServingDatabaseDailyRecommendationLifecycleAndTriggers(t *testing.T) {
 					BookmakerKey:  "sportybet_ng",
 					BookmakerName: "SportyBet NG",
 					LastUpdate:    now,
-					Markets: []oddsrelay.MarketOdds{
-						{Key: "btts", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.85}}},
-						{Key: "h2h", LastUpdate: now, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.42}}},
+					Markets: []odds.MarketOdds{
+						{Key: "btts", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 1.85}}},
+						{Key: "h2h", LastUpdate: now, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.42}}},
 					},
 				},
 			},
 		},
 	}
 
-	app := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, store)
-	app.oddsRelay = provider
+	app := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, store)
+	app.oddsProvider = provider
 	clock := now
 	app.now = func() time.Time { return clock }
 
@@ -136,10 +136,10 @@ func TestServingDatabaseDailyRecommendationLifecycleAndTriggers(t *testing.T) {
 	clock = now.Add(20 * time.Minute)
 	snap2 := provider.snap
 	snap2.FetchedAt = clock
-	snap2.Events = append([]oddsrelay.EventOdds(nil), provider.snap.Events...)
-	snap2.Events[0].Markets = []oddsrelay.MarketOdds{
-		{Key: "btts", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Name: "Yes", Price: 1.90}}},
-		{Key: "h2h", LastUpdate: clock, Outcomes: []oddsrelay.OutcomeOdds{{Side: "home", Price: 1.55}}},
+	snap2.Events = append([]odds.EventOdds(nil), provider.snap.Events...)
+	snap2.Events[0].Markets = []odds.MarketOdds{
+		{Key: "btts", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Name: "Yes", Price: 1.90}}},
+		{Key: "h2h", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.55}}},
 	}
 	provider.setSnapshot(snap2, nil)
 
@@ -182,8 +182,8 @@ func TestServingDatabaseDailyRecommendationLifecycleAndTriggers(t *testing.T) {
 	}
 
 	// Simulated application restart (new App instance against same DB pool).
-	restartedApp := New(Config{OddsPrimaryProvider: "oddsrelay"}, nil, nil, NewPostgresProductStore(pool))
-	restartedApp.oddsRelay = provider
+	restartedApp := New(Config{SportyBetDirectRegion: "sportybet_direct"}, nil, nil, NewPostgresProductStore(pool))
+	restartedApp.oddsProvider = provider
 	restartedApp.now = func() time.Time { return clock.Add(3 * time.Hour) }
 	respAfterRestart := callRecommendedEndpoint(t, restartedApp, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
 	if respAfterRestart.SnapshotID != snapID {

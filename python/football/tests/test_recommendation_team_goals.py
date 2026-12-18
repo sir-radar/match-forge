@@ -65,3 +65,43 @@ def test_resumable_team_goals_audit_checkpoint(tmp_path: Path) -> None:
     r2 = run_resumable_team_goals_audit(fx2, ckpt)
     assert r2["processed"] == 2
     assert r2["line_counts"]["HOME_UNDER_4_5"]["FULL_WIN"] == 2
+
+
+def test_evaluate_team_goals_neutral_odds_eligible_key() -> None:
+    fixtures = [
+        {
+            "fixture_id": "f-neutral-1",
+            "competition": "Premier League",
+            "kickoff_at": "2026-12-18T15:00:00Z",
+            "candidates": [
+                {
+                    "market_id": "TEAM_GOALS",
+                    "selection_key": "HOME_UNDER_4_5",
+                    "probability": 0.96,
+                    "odds_eligible": True,
+                    "decimal_odds": 1.09,
+                    "settlement": "FULL_WIN",
+                    "model_id": "MVP_FORECAST",
+                    "model_version": "poisson-v2",
+                    "alignment": {"eligible": True, "final_alignment_score": 0.82},
+                },
+                {
+                    "market_id": "TOTAL_GOALS_4_5",
+                    "selection_key": "UNDER",
+                    "probability": 0.90,
+                    "odds_eligible": True,
+                    "decimal_odds": 1.15,
+                    "settlement": "FULL_WIN",
+                    "model_id": "MVP_FORECAST",
+                    "model_version": "poisson-v2",
+                    "alignment": {"eligible": True, "final_alignment_score": 0.80},
+                },
+            ],
+        }
+    ]
+    metrics = evaluate_team_goals_lines(fixtures)
+    assert metrics["HOME_UNDER_4_5"].qualifying_count == 1
+    assert metrics["HOME_UNDER_4_5"].full_wins == 1
+    assert metrics["HOME_UNDER_4_5"].same_fixture_other_picks == 1
+    assert metrics["HOME_UNDER_4_5"].same_fixture_co_win_pct == 100.0
+    assert metrics["HOME_UNDER_4_5"].realized_roi_pct is not None

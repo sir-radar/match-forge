@@ -117,6 +117,10 @@ export function LeagueDetailDrawer({
             <EntertainmentProfileCard league={league} />
           </div>
 
+          {detail?.hp_market_summary && detail.hp_market_summary.length > 0 && (
+            <HPMarketBreakdownCard markets={detail.hp_market_summary} />
+          )}
+
           {detail && detail.season_breakdown.length > 0 && (
             <SeasonBreakdownCard seasons={detail.season_breakdown} />
           )}
@@ -194,8 +198,38 @@ function BenchmarkComparisonCard({
             </tr>
           </thead>
           <tbody>
+            {league.composite && (
+              <>
+                <tr>
+                  <th scope="row">Composite LPS (30/70)</th>
+                  <td className="font-bold text-[var(--primary)]">
+                    {league.composite.composite_score != null
+                      ? formatPercent(league.composite.composite_score)
+                      : league.composite.status}
+                  </td>
+                  <td>{formatPercent(compareTarget ? (compareTarget.composite?.composite_score ?? null) : (avg?.overall_composite_score ?? null))}</td>
+                  <td>{league.composite.methodology_version}</td>
+                </tr>
+                <tr>
+                  <th scope="row">HP Markets Adj (Raw)</th>
+                  <td>
+                    {league.composite.hp_adjusted_rate != null
+                      ? `${formatPercent(league.composite.hp_adjusted_rate)} (${formatPercent(league.composite.hp_raw_rate)})`
+                      : "—"}
+                  </td>
+                  <td>
+                    {compareTarget?.composite?.hp_adjusted_rate != null
+                      ? formatPercent(compareTarget.composite.hp_adjusted_rate)
+                      : formatPercent(avg?.overall_hp_performance ?? null)}
+                  </td>
+                  <td>
+                    n={league.composite.hp_fixtures} ({league.composite.hp_won_selections}W/{league.composite.hp_lost_selections}L/{league.composite.hp_void_selections}V)
+                  </td>
+                </tr>
+              </>
+            )}
             <tr>
-              <th scope="row">Settled forecasts</th>
+              <th scope="row">Settled forecasts (1X2)</th>
               <td>n={league.forecasts}</td>
               <td>{compareTarget ? `n=${compareTarget.forecasts}` : detail ? `n=${detail.matchforge_average.total_settled_predictions}` : "—"}</td>
               <td>n={league.trend.recent_forecasts}</td>
@@ -253,6 +287,47 @@ function CompletenessCard({ league }: { league: LeagueIntelligenceRow }) {
         <div><dt className="text-[9px] text-[var(--outline)] uppercase">Freshness</dt><dd className={league.coverage.is_stale ? "text-[var(--warning)]" : "text-[var(--primary)]"}>{formatFreshness(league.coverage.freshness_days)}</dd></div>
         <div><dt className="text-[9px] text-[var(--outline)] uppercase">Report status</dt><dd className="text-[var(--ink)]">{league.report_status}</dd></div>
       </dl>
+    </div>
+  );
+}
+
+function HPMarketBreakdownCard({ markets }: { markets: NonNullable<CompetitionIntelligence["hp_market_summary"]> }) {
+  return (
+    <div className="rounded-xs border border-[var(--high)] bg-[var(--lowest)] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--high)] pb-2">
+        <h3 className="font-mono text-xs font-semibold text-[var(--ink)] uppercase">
+          High Probability Market Performance
+        </h3>
+        <span className="font-mono text-[10px] text-[var(--outline)]">
+          Historical performance index — not a match-outcome probability
+        </span>
+      </div>
+      <div className="mt-2 table-scroll" tabIndex={0}>
+        <table>
+          <thead>
+            <tr>
+              <th>HP Market</th>
+              <th>Hit Rate</th>
+              <th>Won</th>
+              <th>Lost</th>
+              <th>Void / Pending</th>
+              <th>Settled</th>
+            </tr>
+          </thead>
+          <tbody>
+            {markets.map((m) => (
+              <tr key={m.market_id}>
+                <th scope="row">{m.label}</th>
+                <td className="font-semibold text-[var(--primary)]">{formatPercent(m.hit_rate)}</td>
+                <td>{m.won_selections}</td>
+                <td>{m.lost_selections}</td>
+                <td>{m.void_selections} / {m.pending_selections}</td>
+                <td>n={m.settled_selections}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

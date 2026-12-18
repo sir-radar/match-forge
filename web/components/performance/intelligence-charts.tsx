@@ -18,16 +18,32 @@ type IntelligenceChartsProps = {
 };
 
 export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }: IntelligenceChartsProps) {
-  const [barMetric, setBarMetric] = useState<"brier_skill" | "outcome_hit_rate">("brier_skill");
+  const [barMetric, setBarMetric] = useState<"composite_score" | "hp_adjusted_rate" | "brier_skill" | "outcome_hit_rate">("composite_score");
   const [hoveredLeague, setHoveredLeague] = useState<string | null>(null);
 
+  const hasComposite = intelligence.leagues.some((l) => l.composite?.status === "QUALIFIED" && l.composite.composite_score != null);
+  const activeBarMetric = barMetric === "composite_score" && !hasComposite ? "brier_skill" : barMetric;
+
   const ratedLeagues = intelligence.leagues
-    .filter((l) => l.forecasts >= 50 && l.report_status === "READY")
-    .sort((a, b) =>
-      barMetric === "brier_skill"
-        ? (b.brier_skill ?? -Infinity) - (a.brier_skill ?? -Infinity)
-        : (b.outcome_hit_rate ?? -Infinity) - (a.outcome_hit_rate ?? -Infinity),
+    .filter((l) =>
+      activeBarMetric === "composite_score"
+        ? l.composite?.status === "QUALIFIED" && l.composite.composite_score != null
+        : activeBarMetric === "hp_adjusted_rate"
+          ? l.composite?.hp_adjusted_rate != null && l.composite.hp_fixtures >= 20
+          : l.forecasts >= 50 && l.report_status === "READY",
     )
+    .sort((a, b) => {
+      switch (activeBarMetric) {
+        case "composite_score":
+          return (b.composite?.composite_score ?? -Infinity) - (a.composite?.composite_score ?? -Infinity);
+        case "hp_adjusted_rate":
+          return (b.composite?.hp_adjusted_rate ?? -Infinity) - (a.composite?.hp_adjusted_rate ?? -Infinity);
+        case "brier_skill":
+          return (b.brier_skill ?? -Infinity) - (a.brier_skill ?? -Infinity);
+        default:
+          return (b.outcome_hit_rate ?? -Infinity) - (a.outcome_hit_rate ?? -Infinity);
+      }
+    })
     .slice(0, 10);
 
   const comparedLeagues = intelligence.leagues.filter((l) => comparedIds.includes(l.competition_id)).slice(0, 4);
@@ -45,13 +61,37 @@ export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }
             <span className="font-mono text-[10px] text-[var(--primary)] uppercase">Model Benchmark</span>
             <h3 className="text-sm font-semibold text-[var(--ink)]">League Prediction Performance</h3>
           </div>
-          <div className="flex gap-1" role="group" aria-label="Bar chart metric">
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Bar chart metric">
             <button
               type="button"
-              aria-pressed={barMetric === "brier_skill"}
+              aria-pressed={activeBarMetric === "composite_score"}
+              onClick={() => setBarMetric("composite_score")}
+              className={`rounded-xs border px-2 py-1 font-mono text-[10px] ${
+                activeBarMetric === "composite_score"
+                  ? "border-[var(--primary)] bg-[var(--primary)] font-bold text-[#003824]"
+                  : "border-[var(--highest)] bg-[var(--container)] text-[var(--muted)]"
+              }`}
+            >
+              Composite LPS %
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeBarMetric === "hp_adjusted_rate"}
+              onClick={() => setBarMetric("hp_adjusted_rate")}
+              className={`rounded-xs border px-2 py-1 font-mono text-[10px] ${
+                activeBarMetric === "hp_adjusted_rate"
+                  ? "border-[var(--primary)] bg-[var(--primary)] font-bold text-[#003824]"
+                  : "border-[var(--highest)] bg-[var(--container)] text-[var(--muted)]"
+              }`}
+            >
+              HP Markets %
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeBarMetric === "brier_skill"}
               onClick={() => setBarMetric("brier_skill")}
               className={`rounded-xs border px-2 py-1 font-mono text-[10px] ${
-                barMetric === "brier_skill"
+                activeBarMetric === "brier_skill"
                   ? "border-[var(--primary)] bg-[var(--primary)] font-bold text-[#003824]"
                   : "border-[var(--highest)] bg-[var(--container)] text-[var(--muted)]"
               }`}
@@ -60,10 +100,10 @@ export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }
             </button>
             <button
               type="button"
-              aria-pressed={barMetric === "outcome_hit_rate"}
+              aria-pressed={activeBarMetric === "outcome_hit_rate"}
               onClick={() => setBarMetric("outcome_hit_rate")}
               className={`rounded-xs border px-2 py-1 font-mono text-[10px] ${
-                barMetric === "outcome_hit_rate"
+                activeBarMetric === "outcome_hit_rate"
                   ? "border-[var(--primary)] bg-[var(--primary)] font-bold text-[#003824]"
                   : "border-[var(--highest)] bg-[var(--container)] text-[var(--muted)]"
               }`}
@@ -74,18 +114,29 @@ export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }
         </header>
 
         {ratedLeagues.length === 0 ? (
-          <ChartEmptyState message="No leagues have reached the 50-forecast minimum sample threshold yet." />
+          <ChartEmptyState message="No leagues have reached the minimum sample threshold for this metric yet." />
         ) : (
           <>
             <div className="mt-3 space-y-2">
               {ratedLeagues.map((league) => {
-                const rawVal = barMetric === "brier_skill" ? league.brier_skill : league.outcome_hit_rate;
+                const rawVal =
+                  activeBarMetric === "composite_score"
+                    ? (league.composite?.composite_score ?? null)
+                    : activeBarMetric === "hp_adjusted_rate"
+                      ? (league.composite?.hp_adjusted_rate ?? null)
+                      : activeBarMetric === "brier_skill"
+                        ? league.brier_skill
+                        : league.outcome_hit_rate;
                 const pct = rawVal !== null ? rawVal * 100 : 0;
                 const width =
-                  barMetric === "brier_skill"
+                  activeBarMetric === "brier_skill"
                     ? Math.max(4, Math.min(100, (pct + 10) * 2.5))
                     : Math.max(4, Math.min(100, pct));
                 const positive = rawVal !== null && rawVal >= 0;
+                const sampleCount =
+                  activeBarMetric === "hp_adjusted_rate"
+                    ? (league.composite?.hp_fixtures ?? 0)
+                    : league.forecasts;
                 return (
                   <button
                     key={league.competition_id}
@@ -102,9 +153,9 @@ export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }
                       </span>
                       <span className="shrink-0 tabular-nums text-[var(--muted)]">
                         <strong className={positive ? "text-[var(--primary)]" : "text-[var(--error)]"}>
-                          {barMetric === "brier_skill" ? formatSkill(rawVal) : formatPercent(rawVal)}
+                          {activeBarMetric === "brier_skill" ? formatSkill(rawVal) : formatPercent(rawVal)}
                         </strong>{" "}
-                        <span className="text-[10px] text-[var(--outline)]">(n={league.forecasts})</span>
+                        <span className="text-[10px] text-[var(--outline)]">(n={sampleCount})</span>
                       </span>
                     </div>
                     <div className="mt-1 h-2 w-full rounded-xs bg-[var(--lowest)]">
@@ -115,7 +166,9 @@ export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }
                     </div>
                     {hoveredLeague === league.competition_id && (
                       <p className="mt-0.5 font-mono text-[10px] text-[var(--secondary)]">
-                        Brier {formatBrier(league.brier)} vs baseline {formatBrier(league.baseline_brier)} · Click to inspect
+                        {league.composite?.composite_score != null
+                          ? `LPS ${formatPercent(league.composite.composite_score)} · 1X2 ${formatPercent(league.composite.team_result_adjusted_rate)} · HP ${formatPercent(league.composite.hp_adjusted_rate)} · Click to inspect`
+                          : `Brier ${formatBrier(league.brier)} vs baseline ${formatBrier(league.baseline_brier)} · Click to inspect`}
                       </p>
                     )}
                   </button>
@@ -124,13 +177,14 @@ export function IntelligenceCharts({ intelligence, comparedIds, onSelectLeague }
             </div>
             <ChartDataTable
               label="View league performance data table"
-              headers={["League", "Forecasts", "Brier Skill", "1X2 Hit Rate", "Brier"]}
+              headers={["League", "Forecasts", "Composite LPS", "HP Adj", "1X2 Hit Rate", "Brier Skill"]}
               rows={ratedLeagues.map((l) => [
                 formatCompetitionDisplayName(l.country, l.league),
                 String(l.forecasts),
-                formatSkill(l.brier_skill),
+                formatPercent(l.composite?.composite_score ?? null),
+                formatPercent(l.composite?.hp_adjusted_rate ?? null),
                 formatPercent(l.outcome_hit_rate),
-                formatBrier(l.brier),
+                formatSkill(l.brier_skill),
               ])}
             />
           </>
