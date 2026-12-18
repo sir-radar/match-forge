@@ -58,6 +58,76 @@ soccerway_runs AS (
     SELECT count(*) AS pending, min(recorded_at) AS oldest
     FROM football.product_events
     WHERE stream_offset IS NULL AND entity_type='fixture' AND changes && ARRAY['score','status']
+), soccervital_events_latest AS MATERIALIZED (
+    SELECT DISTINCT ON (r.provider_match_id)
+           r.provider_match_id,
+           r.canonical_fixture_id,
+           r.last_fetched_at,
+           CASE WHEN jsonb_typeof(r.payload->'events') = 'array'
+                THEN jsonb_array_length(r.payload->'events')
+                ELSE 0 END AS event_count
+    FROM football.product_provider_resource_observations r
+    WHERE r.provider_code = 'soccervital'
+      AND r.resource_type = 'NORMALIZED_EVENTS'
+    ORDER BY r.provider_match_id, r.last_fetched_at DESC, r.observed_at DESC, r.resource_observation_id DESC
+), soccervital_active_maps AS MATERIALIZED (
+    SELECT m.provider_match_id,
+           count(*) AS map_count,
+           min(m.match_id::text)::uuid AS match_id
+    FROM football.match_provider_mappings m
+    JOIN football.providers pr ON pr.id = m.provider_id
+    WHERE pr.code = 'soccervital'
+      AND m.valid_to IS NULL
+      AND m.provider_match_id IN (
+          SELECT e.provider_match_id FROM soccervital_events_latest e
+          WHERE e.canonical_fixture_id IS NULL
+      )
+    GROUP BY m.provider_match_id
+), soccervital_latest_decisions AS MATERIALIZED (
+    SELECT DISTINCT ON (m.provider_match_id)
+           m.provider_match_id,
+           m.disposition
+    FROM football.product_provider_mapping_decisions m
+    WHERE m.provider_code = 'soccervital'
+    ORDER BY m.provider_match_id, m.observed_at DESC
+), soccervital_event_serving AS MATERIALIZED (
+    SELECT e.provider_match_id,
+           e.canonical_fixture_id,
+           e.event_count,
+           w.provider_code AS winning_provider
+    FROM soccervital_events_latest e
+    LEFT JOIN LATERAL (
+        SELECT ur.provider_code
+        FROM football.product_uncontested_provider_resources ur
+        WHERE ur.canonical_fixture_id = e.canonical_fixture_id
+          AND ur.resource_type = 'NORMALIZED_EVENTS'
+        ORDER BY (ur.payload->'events' <> '[]'::jsonb) DESC,
+                 (ur.provider_code = 'btfscores'),
+                 (ur.provider_code = 'soccervital'),
+                 (ur.provider_code = 'soccerway'),
+                 ur.observed_at DESC,
+                 ur.resource_observation_id DESC
+        LIMIT 1
+    ) w ON e.canonical_fixture_id IS NOT NULL
+), soccervital_event_health AS (
+    SELECT
+        max(e.last_fetched_at) AS last_event_fetch_at,
+        count(*) FILTER (WHERE e.event_count > 0)::int AS matches_with_events,
+        count(*) FILTER (WHERE e.event_count = 0)::int AS matches_empty,
+        COALESCE(sum(e.event_count), 0)::int AS total_events,
+        count(*) FILTER (WHERE e.canonical_fixture_id IS NOT NULL)::int AS linked_matches,
+        count(*) FILTER (WHERE e.canonical_fixture_id IS NULL)::int AS unlinked_matches,
+        count(*) FILTER (WHERE e.canonical_fixture_id IS NULL AND d.disposition = 'REVIEW_REQUIRED')::int AS awaiting_review_matches,
+        count(*) FILTER (WHERE e.canonical_fixture_id IS NULL AND d.disposition = 'AUTO_ACCEPTED'
+                           AND am.map_count = 1 AND pf.fixture_id IS NOT NULL)::int AS awaiting_repair_matches,
+        count(*) FILTER (WHERE s.canonical_fixture_id IS NOT NULL AND s.winning_provider = 'soccervital')::int AS served_matches,
+        count(*) FILTER (WHERE s.canonical_fixture_id IS NOT NULL AND s.event_count > 0
+                           AND s.winning_provider IS NOT NULL AND s.winning_provider <> 'soccervital')::int AS shadowed_matches
+    FROM soccervital_events_latest e
+    LEFT JOIN soccervital_active_maps am ON am.provider_match_id = e.provider_match_id
+    LEFT JOIN football.product_fixtures pf ON pf.fixture_id = am.match_id
+    LEFT JOIN soccervital_latest_decisions d ON d.provider_match_id = e.provider_match_id
+    LEFT JOIN soccervital_event_serving s ON s.provider_match_id = e.provider_match_id
 )
 SELECT COALESCE(jsonb_agg(jsonb_build_object(
   'provider', p.provider_code,
@@ -157,6 +227,32 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
           ORDER BY r.requested_at DESC))[1])
       FROM football.product_sync_runs r
       WHERE r.sync_type = 'SOCCERVITAL_SYNC' AND r.parameters->>'mode' = 'post_match') END,
+  'events', CASE WHEN p.provider_code = 'soccervital' THEN (SELECT jsonb_build_object(
+        'last_event_fetch_at', h.last_event_fetch_at,
+        'matches_with_events', h.matches_with_events,
+        'matches_empty', h.matches_empty,
+        'total_events', h.total_events,
+        'linked_matches', h.linked_matches,
+        'unlinked_matches', h.unlinked_matches,
+        'awaiting_review_matches', h.awaiting_review_matches,
+        'awaiting_repair_matches', h.awaiting_repair_matches,
+        'served_matches', h.served_matches,
+        'shadowed_matches', h.shadowed_matches,
+        'recent_failed_runs', (SELECT count(*)::int FROM football.product_sync_runs s
+            WHERE s.sync_type = 'SOCCERVITAL_LIVE' AND s.status = 'FAILED' AND s.requested_at >= since.at),
+        'recent_cancelled_runs', (SELECT count(*)::int FROM football.product_sync_runs s
+            WHERE s.sync_type = 'SOCCERVITAL_LIVE' AND s.status = 'CANCELLED' AND s.requested_at >= since.at),
+        'live_health_status', CASE
+            WHEN EXISTS (SELECT 1 FROM football.product_provider_refresh_state r
+                         WHERE r.provider_code = 'soccervital' AND r.resource_name = 'livescores-live'
+                           AND r.failed_requests >= 3) THEN 'UNAVAILABLE'
+            WHEN EXISTS (SELECT 1 FROM football.product_provider_refresh_state r
+                         WHERE r.provider_code = 'soccervital' AND r.resource_name = 'livescores-live'
+                           AND r.failed_requests > 0) THEN 'DEGRADED'
+            WHEN h.last_event_fetch_at IS NOT NULL THEN 'HEALTHY'
+            ELSE 'UNKNOWN'
+        END)
+      FROM soccervital_event_health h) END,
   'quota', (SELECT jsonb_build_object('window_date', b.window_date, 'requests_used', b.requests_used,
         'remaining_requests', b.remaining_requests, 'exhausted', b.exhausted,
         'deferred_until', CASE WHEN b.deferred_until > clock_timestamp() THEN b.deferred_until END)
