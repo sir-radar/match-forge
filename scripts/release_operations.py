@@ -335,6 +335,7 @@ HANDLERS = {
         lifecycle="TEMPORARY",
         read_resources=frozenset({"provider_admission"}),
         write_resources=frozenset({"provider_admission"}),
+        progress_stages=("evaluate_findings", "escalate_incidents"),
         completion_condition="Completed assessment findings evaluated under policy v1.",
     ),
     # Registers the reviewed provider integrity policy, then runs a FULL assessment of
@@ -392,6 +393,7 @@ HANDLERS = {
         lifecycle="TEMPORARY",
         read_resources=frozenset({"provider_admission"}),
         write_resources=frozenset({"provider_admission"}),
+        progress_stages=("evaluate_findings", "escalate_incidents"),
         completion_condition="Completed assessment findings evaluated under policy v1.",
     ),
     # Runs the provider's FULL assessment, then records the owner's reviewed decision that
