@@ -9,7 +9,7 @@
       "purpose": "Physically delete eligible DUPLICATE_RESOLVED non-canonical fixtures with backups, tombstones, and PROVIDER_INTEGRITY_DELETION_V1 receipts after consolidation FK indexes are applied.",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261218151533"],
+      "migrations": [],
       "depends_on": []
     }
   ]
