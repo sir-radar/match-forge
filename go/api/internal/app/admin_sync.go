@@ -131,6 +131,8 @@ const (
 	SyncBTFScoresLive SyncType = "BTFSCORES_LIVE"
 	// SyncClubStrength runs daily external club-strength synchronisation (e.g. StatsUltra).
 	SyncClubStrength SyncType = "CLUB_STRENGTH_SYNC"
+	// SyncOptaPowerRankings runs daily Opta Power Rankings synchronisation (men & women clubs/leagues).
+	SyncOptaPowerRankings SyncType = "OPTA_POWER_RANKINGS_SYNC"
 )
 
 // providerIntegrityKinds are the assessment kinds a PROVIDER_INTEGRITY run may start.
@@ -2368,6 +2370,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncBTFScores:                 "btfscores-sync",
 		SyncBTFScoresLive:             "btfscores-live",
 		SyncClubStrength:              "club-strength-sync",
+		SyncOptaPowerRankings:         "opta-power-rankings-sync",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -2432,8 +2435,16 @@ func appendClubStrengthArgs(args []string, _ SyncRequest) []string {
 	return append(args, "--provider", "statsultra")
 }
 
+func appendOptaPowerRankingsArgs(args []string, request SyncRequest) []string {
+	if strings.TrimSpace(request.Date) != "" {
+		return append(args, "--scheduled-for", request.Date+"T06:30:00+00:00")
+	}
+	return args
+}
+
 var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
 	SyncClubStrength:              appendClubStrengthArgs,
+	SyncOptaPowerRankings:         appendOptaPowerRankingsArgs,
 	SyncOfficialSources:           appendOfficialSourceArgs,
 	SyncSoccerwayBackfill:         appendSoccerwayBackfillArgs,
 	SyncSoccerwayFixtures:         appendSoccerwayFixturesArgs,

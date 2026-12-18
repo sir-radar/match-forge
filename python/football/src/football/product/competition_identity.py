@@ -396,9 +396,16 @@ _DEMONYMS = {
     "spanish": "spain", "italian": "italy", "french": "france", "portuguese": "portugal",
     "dutch": "netherlands", "scottish": "scotland", "brazilian": "brazil",
     "argentine": "argentina", "argentinian": "argentina", "brasileiro": "brazil",
-    "brasileirao": "brazil", "chinese": "china",
-    "japanese": "japan", "polish": "poland", "danish": "denmark", "swedish": "sweden",
-    "norwegian": "norway", "romanian": "romania", "ukrainian": "ukraine",
+    "brasileirao": "brazil", "chinese": "china", "japanese": "japan", "polish": "poland",
+    "danish": "denmark", "swedish": "sweden", "norwegian": "norway", "romanian": "romania",
+    "ukrainian": "ukraine", "finnish": "finland", "australian": "australia",
+    "icelandic": "iceland", "algerian": "algeria", "egyptian": "egypt", "serbian": "serbia",
+    "slovenian": "slovenia", "albanian": "albania", "kosovan": "kosovo",
+    "macedonian": "north-macedonia", "nigerian": "nigeria", "cypriot": "cyprus",
+    "canadian": "canada", "israeli": "israel", "croatian": "croatia", "slovak": "slovakia",
+    "bulgarian": "bulgaria", "uruguayan": "uruguay", "paraguayan": "paraguay",
+    "chilean": "chile", "colombian": "colombia", "mexican": "mexico", "irish": "ireland",
+    "welsh": "wales", "peruvian": "peru", "american": "usa",
 }  # fmt: skip
 
 

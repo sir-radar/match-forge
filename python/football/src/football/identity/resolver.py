@@ -269,13 +269,60 @@ class IdentityResolver:
         ids = set(team_ids)
         missing = [team for team in ids if (team, at) not in self._teams]
         if missing:
+            resolved: dict[UUID, UUID] = {}
             for team, root in self._execute(
                 """SELECT t, football.product_team_merge_at(t, coalesce(%s, statement_timestamp()))
                    FROM unnest(%s::uuid[]) t""",
                 (at, missing),
             ):
+                resolved[team] = root
+            self._apply_consolidation_redirects("TEAM", resolved)
+            for team, root in resolved.items():
                 self._teams[(team, at)] = root
         return {team: self._teams[(team, at)] for team in ids}
+
+    def _apply_consolidation_redirects(self, entity_type: str, resolved: dict[UUID, UUID]) -> None:
+        if not resolved:
+            return
+        has_table = self._execute(
+            "SELECT to_regclass('football.canonical_identity_consolidations') IS NOT NULL"
+        ).fetchone()
+        if not has_table or not has_table[0]:
+            return
+        redirects = self._fetch_consolidation_map(entity_type, set(resolved.values()))
+        if not redirects:
+            return
+        for key, cur in list(resolved.items()):
+            seen: set[UUID] = set()
+            while cur in redirects and cur not in seen:
+                seen.add(cur)
+                cur = redirects[cur]
+            resolved[key] = cur
+
+    def _fetch_consolidation_map(
+        self, entity_type: str, initial_ids: set[UUID]
+    ) -> dict[UUID, UUID]:
+        pending = set(initial_ids)
+        redirects: dict[UUID, UUID] = {}
+        while pending:
+            rows = self._execute(
+                """
+                SELECT deleted_canonical_id, surviving_canonical_id
+                FROM football.canonical_identity_consolidations
+                WHERE entity_type = %s AND deleted_canonical_id = ANY(%s)
+                """,
+                (entity_type, list(pending)),
+            ).fetchall()
+            if not rows:
+                break
+            pending = {
+                survivor_id
+                for deleted_id, survivor_id in rows
+                if deleted_id not in redirects and not redirects.setdefault(deleted_id, survivor_id)
+            }
+            # Include any newly discovered survivor_ids not yet followed
+            pending = {sid for _, sid in rows if sid not in redirects}
+        return redirects
 
     def team_names(self, team_ids: Iterable[UUID]) -> dict[UUID, frozenset[str]]:
         """The names each team is known by, normalized (``normalize_team_name``).
@@ -460,7 +507,13 @@ class IdentityResolver:
 
     def competitions(self, competition_ids: Iterable[UUID]) -> dict[UUID, UUID]:
         """The competition each ID is a copy of, through redirects in force."""
-        return self._roots(competition_ids, self._competitions, "football.product_competition_root")
+        result = self._roots(
+            competition_ids, self._competitions, "football.product_competition_root"
+        )
+        self._apply_consolidation_redirects("COMPETITION", result)
+        for cid, root in result.items():
+            self._competitions[cid] = root
+        return result
 
     def competition(self, competition_id: UUID) -> UUID:
         return self.competitions((competition_id,))[competition_id]

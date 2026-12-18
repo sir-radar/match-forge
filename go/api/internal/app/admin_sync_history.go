@@ -60,7 +60,7 @@ var (
 		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance, SyncOfficialSources,
 		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures, SyncSoccerwayStandings, SyncStatisticsRecovery,
 		SyncProviderIntegrity, SyncProviderCoverageAudit, SyncCoverageGapRepair,
-		SyncRetryRecoverableMappings, SyncSoccerVital, SyncSoccerVitalLive, SyncBTFScores, SyncBTFScoresLive, SyncClubStrength}
+		SyncRetryRecoverableMappings, SyncSoccerVital, SyncSoccerVitalLive, SyncBTFScores, SyncBTFScoresLive, SyncClubStrength, SyncOptaPowerRankings}
 )
 
 func parseSyncRunHistoryFilters(request *http.Request) (SyncRunHistoryFilters, error) {

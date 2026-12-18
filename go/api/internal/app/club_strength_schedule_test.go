@@ -16,7 +16,7 @@ type stubClubStrengthSyncRunner struct {
 
 func (s *stubClubStrengthSyncRunner) Start(_ context.Context, request SyncRequest) (SyncRun, error) {
 	s.starts = append(s.starts, request)
-	run := SyncRun{ID: clubStrengthRunID(request.Date), Type: request.Type, Status: string(SyncRunSucceeded)}
+	run := SyncRun{ID: storageScheduleID(request.Type, request.Date), Type: request.Type, Status: string(SyncRunSucceeded)}
 	s.runs[run.ID] = run
 	return run, nil
 }
@@ -111,5 +111,73 @@ func TestClubStrengthCommandArgsAndScheduleSwitch(t *testing.T) {
 	cfg, err := ConfigFromEnv("test")
 	if err != nil || cfg.ClubStrengthScheduleEnabled {
 		t.Fatalf("expected ClubStrengthScheduleEnabled=false when off, got %v (err=%v)", cfg.ClubStrengthScheduleEnabled, err)
+	}
+}
+
+func TestOptaPowerRankingsDailySchedule(t *testing.T) {
+	// 07:29 Africa/Lagos == 06:29 UTC: not due yet; next run is 06:30 UTC (07:30 Lagos).
+	before := time.Date(2026, 12, 17, 6, 29, 0, 0, time.UTC)
+	slot := optaPowerRankingsSlot(before)
+	if !slot.Equal(time.Date(2026, 12, 17, 6, 30, 0, 0, time.UTC)) {
+		t.Fatalf("opta slot = %v, want 2026-12-17 06:30 UTC", slot)
+	}
+	if next := nextOptaPowerRankingsSync(before); !next.Equal(slot) {
+		t.Fatalf("nextOptaPowerRankingsSync(before) = %v, want %v", next, slot)
+	}
+
+	runner := &stubClubStrengthSyncRunner{
+		runs: map[string]SyncRun{},
+	}
+	app := NewWithSyncRunner(
+		Config{
+			OptaPowerRankingsScheduleEnabled:  true,
+			OptaPowerRankingsScheduleHour:     7,
+			OptaPowerRankingsScheduleMinute:   30,
+			OptaPowerRankingsScheduleTimezone: "Africa/Lagos",
+		},
+		slog.New(slog.DiscardHandler),
+		readinessStub{},
+		unavailableProductStore{},
+		runner,
+	)
+
+	app.startDailyOptaPowerRankingsSync(t.Context(), before)
+	if len(runner.starts) != 0 {
+		t.Fatalf("expected no start before 07:30 Lagos, got %+v", runner.starts)
+	}
+
+	// 07:35 Africa/Lagos == 06:35 UTC: due within catch-up window.
+	due := time.Date(2026, 12, 17, 6, 35, 0, 0, time.UTC)
+	app.startDailyOptaPowerRankingsSync(t.Context(), due)
+	if len(runner.starts) != 1 || runner.starts[0].Type != SyncOptaPowerRankings {
+		t.Fatalf("expected 1 SyncOptaPowerRankings start, got %+v", runner.starts)
+	}
+
+	// Second check same day does not duplicate.
+	app.startDailyOptaPowerRankingsSync(t.Context(), due.Add(10*time.Minute))
+	if len(runner.starts) != 1 {
+		t.Fatalf("expected no duplicate Opta start, got %+v", runner.starts)
+	}
+
+	args, err := syncCommandArgs(SyncRequest{Type: SyncOptaPowerRankings, Date: "2026-12-17"})
+	if err != nil {
+		t.Fatalf("syncCommandArgs error: %v", err)
+	}
+	want := []string{
+		".tools/bin/uv", "run", "python", "-m", "football.product.cli",
+		"opta-power-rankings-sync", "--scheduled-for", "2026-12-17T06:30:00+00:00",
+	}
+	if !slices.Equal(args, want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+
+	t.Setenv("DATABASE_URL", "test-database-url")
+	t.Setenv("POSTGRES_ADDR", "127.0.0.1:1")
+	t.Setenv("REDIS_ADDR", "127.0.0.1:2")
+	t.Setenv("MATCHFORGE_OPERATIONAL_SYNC_INTERVAL", "5m")
+	t.Setenv("MATCHFORGE_OPTA_POWER_RANKINGS_SCHEDULE", "off")
+	cfg, err := ConfigFromEnv("test")
+	if err != nil || cfg.OptaPowerRankingsScheduleEnabled {
+		t.Fatalf("expected OptaPowerRankingsScheduleEnabled=false when off, got %v (err=%v)", cfg.OptaPowerRankingsScheduleEnabled, err)
 	}
 }

@@ -120,6 +120,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/performance", application.listPerformance)
 	mux.HandleFunc("GET /v1/performance/intelligence", application.leagueIntelligence)
 	mux.HandleFunc("GET /v1/club-strength", application.clubStrengthRankings)
+	mux.HandleFunc("GET /v1/league-strength", application.leagueStrengthRankings)
 	mux.HandleFunc("GET /v1/external-predictions", application.externalPredictions)
 	mux.HandleFunc("GET /v1/external-predictions/archive", application.externalPredictionArchive)
 	mux.HandleFunc("GET /v1/external-predictions/overview", application.externalPredictionOverview)
@@ -254,6 +255,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/btfscores", application.startSync(SyncBTFScores))
 	mux.HandleFunc("POST /v1/admin/sync/btfscores-live", application.startSync(SyncBTFScoresLive))
 	mux.HandleFunc("POST /v1/admin/sync/club-strength", application.startSync(SyncClubStrength))
+	mux.HandleFunc("POST /v1/admin/sync/opta-power-rankings", application.startSync(SyncOptaPowerRankings))
 	mux.HandleFunc("GET /v1/admin/provider-coverage", application.getProviderCoverage)
 	mux.HandleFunc("POST /v1/admin/sync/coverage-audit", application.startSync(SyncProviderCoverageAudit))
 	mux.HandleFunc("POST /v1/admin/sync/repair-coverage-gaps", application.startSync(SyncCoverageGapRepair))
@@ -320,6 +322,9 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	}
 	if application.config.ClubStrengthScheduleEnabled {
 		go application.runClubStrengthSchedule(ctx)
+	}
+	if application.config.OptaPowerRankingsScheduleEnabled {
+		go application.runOptaPowerRankingsSchedule(ctx)
 	}
 	if application.config.HistorySyncEnabled {
 		go application.runHistorySyncSchedule(ctx)
