@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
 )
 
 const (
@@ -119,7 +119,7 @@ func buildShadowRefWeights() [shadowGridSize][shadowGridSize]float64 {
 // for all actionable fixtures in input without altering production recommendations.
 func EvaluateTeamGoalsShadowDay(
 	input RecommendedDayInput,
-	snapshot oddsrelay.DayOddsSnapshot,
+	snapshot odds.DayOddsSnapshot,
 	providerErr error,
 	decisionAt time.Time,
 	maxStaleness time.Duration,
@@ -159,7 +159,7 @@ func resolveShadowPriceIndex(
 	if eventIndex == nil {
 		return nil
 	}
-	ev, ambiguous := matchOddsRelayEvent(item, eventIndex)
+	ev, ambiguous := matchProviderSingleEvent(item, eventIndex)
 	if ambiguous || ev == nil {
 		return nil
 	}
@@ -294,7 +294,7 @@ func assignShadowOdds(
 	obs.Under45StaleRejected = u45Stale
 
 	if u35Odds != nil || u45Odds != nil {
-		obs.OddsProvider = oddsrelay.DefaultBookmaker
+		obs.OddsProvider = odds.BookmakerSportyBetNG
 		if u35Obs != nil {
 			obs.OddsObservedAt = u35Obs
 		} else {
@@ -311,7 +311,7 @@ func lookupShadowOdds(priceIndex map[string]matchedOutcomePrice, key string) (*f
 	if p.Stale {
 		return nil, nil, true
 	}
-	if !oddsrelay.IsValidDecimalOdds(p.DecimalOdds) {
+	if !odds.IsValidDecimalOdds(p.DecimalOdds) {
 		return nil, nil, false
 	}
 	val := p.DecimalOdds

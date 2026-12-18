@@ -1,4 +1,4 @@
-package oddsrelay
+package odds
 
 import (
 	"math"
@@ -19,9 +19,9 @@ func IsValidDecimalOdds(price float64) bool {
 	return !math.IsNaN(price) && !math.IsInf(price, 0) && price > MinValidDecimalOdds && price < MaxValidDecimalOdds
 }
 
-// NormalizeMarketSelection maps an OddsRelay SportyBet NG market/outcome into MatchForge's
+// NormalizeMarketSelection maps a provider-neutral market/outcome into MatchForge's
 // canonical (market_id, selection_key) pair. Returns ok=false for unsupported markets,
-// non-goal units, missing lines, or unrecognized selections.
+// non-goal units, missing lines, non-full-time periods on full-time markets, or unrecognized selections.
 func NormalizeMarketSelection(marketKey string, outcome OutcomeOdds) (marketID, selectionKey string, ok bool) {
 	if !IsValidDecimalOdds(outcome.Price) {
 		return "", "", false
@@ -41,8 +41,7 @@ func NormalizeMarketSelection(marketKey string, outcome OutcomeOdds) (marketID, 
 		case "away":
 			return "RESULT_1X2", "AWAY", true
 		}
-		switch name {
-		case "draw":
+		if name == "draw" {
 			return "RESULT_1X2", "DRAW", true
 		}
 		return "", "", false
@@ -103,8 +102,8 @@ func NormalizeMarketSelection(marketKey string, outcome OutcomeOdds) (marketID, 
 			return "", "", false
 		}
 		// MatchForge's ASIAN_GOAL_HANDICAP SelectionKey stores home_handicap for BOTH sides
-		// (HOME_<home_hcap>, AWAY_<home_hcap>), whereas OddsRelay's away outcome.Point
-		// is expressed from the away team's perspective (-home_handicap).
+		// (HOME_<home_hcap>, AWAY_<home_hcap>), whereas away outcome.Point is expressed
+		// from the away team's perspective (-home_handicap).
 		switch side {
 		case "home":
 			hcap := normalizeZero(*outcome.Point)

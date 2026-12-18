@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"football-forecasting/go/api/internal/oddsrelay"
+	"football-forecasting/go/api/internal/odds"
+	"football-forecasting/go/api/internal/sportybetdirect"
 )
 
 const (
@@ -32,19 +33,12 @@ func (application *App) utcNow() time.Time {
 
 func (application *App) configuredProviderStatus() RecommendedOddsProviderStatus {
 	name, _ := application.activeOddsProvider()
-	if name == "oddfeeds" {
-		return RecommendedOddsProviderStatus{
-			Provider:      "oddfeeds",
-			Bookmaker:     oddsrelay.DefaultBookmaker,
-			BookmakerName: oddsrelay.DefaultBookTitle,
-			Status:        oddsrelay.StatusOK,
-		}
-	}
+	_ = name
 	return RecommendedOddsProviderStatus{
-		Provider:      "oddsrelay",
-		Bookmaker:     oddsrelay.DefaultBookmaker,
-		BookmakerName: oddsrelay.DefaultBookTitle,
-		Status:        oddsrelay.StatusOK,
+		Provider:      sportybetdirect.ProviderName,
+		Bookmaker:     odds.BookmakerSportyBetNG,
+		BookmakerName: odds.BookmakerTitleSportyBetNG,
+		Status:        odds.StatusOK,
 	}
 }
 
@@ -140,11 +134,11 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 		snapshot,
 		providerErr,
 		nowUTC,
-		application.config.OddsRelayMaxStaleness,
+		application.config.SportyBetDirectMaxStaleness,
 	)
 	application.enqueueDecisionSnapshots(BuildRecommendedDecisionSnapshots(dayInput, payload, nowUTC))
 	application.enqueueOddsQuotes(BuildRecommendationOddsQuotes(
-		dayInput, snapshot, providerErr, nowUTC, application.config.OddsRelayMaxStaleness,
+		dayInput, snapshot, providerErr, nowUTC, application.config.SportyBetDirectMaxStaleness,
 	))
 	application.respondProduct(response, payload, nil)
 }
@@ -338,13 +332,13 @@ func (application *App) evaluateRecommendedDay(response http.ResponseWriter, req
 		snapshot,
 		providerErr,
 		dataCutoffAt,
-		application.config.OddsRelayMaxStaleness,
+		application.config.SportyBetDirectMaxStaleness,
 	)
 	if providerErr != nil {
 		// Never publish an empty/degraded snapshot when the odds provider failed; mark FAILED for explicit retry.
 		_ = snapshotStore.MarkDailyRecommendationGenerationFailed(ctx, claim.SnapshotID, claim.Attempt, providerErr.Error())
 		application.enqueueOddsQuotes(BuildRecommendationOddsQuotes(
-			dayInput, snapshot, providerErr, dataCutoffAt, application.config.OddsRelayMaxStaleness,
+			dayInput, snapshot, providerErr, dataCutoffAt, application.config.SportyBetDirectMaxStaleness,
 		))
 		payload.SnapshotStatus = SnapshotStatusFailed
 		payload.FailureReason = providerErr.Error()
@@ -374,7 +368,7 @@ func (application *App) evaluateRecommendedDay(response http.ResponseWriter, req
 
 	application.enqueueDecisionSnapshots(BuildRecommendedDecisionSnapshots(dayInput, payload, dataCutoffAt))
 	application.enqueueOddsQuotes(BuildRecommendationOddsQuotes(
-		dayInput, snapshot, providerErr, dataCutoffAt, application.config.OddsRelayMaxStaleness,
+		dayInput, snapshot, providerErr, dataCutoffAt, application.config.SportyBetDirectMaxStaleness,
 	))
 
 	opStates, _ := snapshotStore.LoadFixtureOperationalStates(ctx, uniqueFixtureIDsFromBundle(publishedBundle))
@@ -437,7 +431,7 @@ func (application *App) respondFromPublishedSnapshot(
 		filters.Start.UTC(),
 		filters.End.UTC(),
 		nowUTC,
-		application.config.OddsRelayMaxStaleness,
+		application.config.SportyBetDirectMaxStaleness,
 		forceRefresh,
 	)
 	if refreshErr == nil && updatedBundle != nil {
@@ -452,11 +446,11 @@ func (application *App) fetchRecommendedInputs(
 	ctx context.Context,
 	filters FixtureFilters,
 	forceRefresh bool,
-) (RecommendedDayInput, error, oddsrelay.DayOddsSnapshot, error) {
+) (RecommendedDayInput, error, odds.DayOddsSnapshot, error) {
 	var (
 		dayInput    RecommendedDayInput
 		dayInputErr error
-		snapshot    oddsrelay.DayOddsSnapshot
+		snapshot    odds.DayOddsSnapshot
 		providerErr error
 	)
 
@@ -480,8 +474,8 @@ func (application *App) fetchRecommendedInputs(
 			)
 		}()
 	} else {
-		providerErr = &oddsrelay.ProviderError{
-			Status:  oddsrelay.StatusUnconfigured,
+		providerErr = &odds.ProviderError{
+			Status:  odds.StatusUnconfigured,
 			Code:    "provider_unconfigured",
 			Message: activeName + " provider is not configured",
 		}
@@ -490,9 +484,6 @@ func (application *App) fetchRecommendedInputs(
 	return dayInput, dayInputErr, snapshot, providerErr
 }
 
-func (application *App) activeOddsProvider() (string, oddsrelay.Provider) {
-	if strings.EqualFold(strings.TrimSpace(application.config.OddsPrimaryProvider), "oddfeeds") {
-		return "oddfeeds", application.oddFeeds
-	}
-	return "oddsrelay", application.oddsRelay
+func (application *App) activeOddsProvider() (string, odds.Provider) {
+	return sportybetdirect.ProviderName, application.oddsProvider
 }

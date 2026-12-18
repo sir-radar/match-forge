@@ -1,4 +1,4 @@
-"""Strict isolation gate: OddsRelay / SportyBet NG odds must never enter prediction or learning."""
+"""Strict isolation gate: bookmaker odds providers must never enter prediction or learning."""
 
 from __future__ import annotations
 
@@ -6,8 +6,15 @@ import ast
 from pathlib import Path
 
 FOOTBALL_SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "football"
-FORBIDDEN_IMPORTS = frozenset({"oddsrelay", "odds_relay"})
-FORBIDDEN_TOKENS = ("ODDS_RELAY_API_KEY", "oddsrelay", "odds_relay", "sportybet_ng")
+FORBIDDEN_IMPORTS = frozenset({"oddsrelay", "odds_relay", "sportybetdirect", "sportybet_direct"})
+FORBIDDEN_TOKENS = (
+    "ODDS_RELAY_API_KEY",
+    "oddsrelay",
+    "odds_relay",
+    "sportybetdirect",
+    "sportybet_direct",
+    "sportybet_ng",
+)
 ODDFEEDS_FORBIDDEN_IMPORTS = frozenset({"oddfeeds", "odd_feeds"})
 ODDFEEDS_FORBIDDEN_TOKENS = ("ODD_FEEDS_API_KEY", "oddfeeds", "odd_feeds")
 # market_catalogue.py and market_coverage.py only list bookmaker aliases in static metadata;
