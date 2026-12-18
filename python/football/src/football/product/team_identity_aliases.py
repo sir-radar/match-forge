@@ -1328,7 +1328,15 @@ def register_canonical_team_alias(
         ),
     ).fetchone()
     assert inserted is not None
-    return UUID(str(inserted["alias_id"]))
+    alias_id = UUID(str(inserted["alias_id"]))
+    from football.product.standings_snapshots import invalidate_standings_after_identity_change
+
+    invalidate_standings_after_identity_change(
+        cursor.connection,
+        team_ids=(target_team_id,),
+        competition_ids=(competition_id,) if competition_id is not None else (),
+    )
+    return alias_id
 
 
 def promote_confirmed_team_alias(

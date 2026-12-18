@@ -46,9 +46,11 @@ from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY, exact_provider_
 from football.product.standings_snapshots import (
     StandingRowInput,
     ValidatedStandingTable,
+    allows_latest_standings_promotion,
     load_competition_team_index,
+    lock_competition_for_standings,
     parse_provider_timestamp,
-    persist_standings_snapshot,
+    validate_and_persist_standings_snapshot,
     validate_standing_table,
 )
 from football.product.sync_identity import ProductIdentityMixin
@@ -1424,19 +1426,13 @@ class ProductStorageMixin(ProductIdentityMixin):
         ]
         if not validated:
             return 0
-        for table in validated:
-            persist_standings_snapshot(
-                self.connection,
-                competition_id,
-                season_label,
-                table,
-                FALLBACK_PROVIDER_CODE,
-                observed_at,
-                source_snapshot_id=snapshot_id,
-                source_kind="PROVIDER_OBSERVED",
-            )
-        count = self._upsert_latest_standings(
-            competition_id, season_label, validated, FALLBACK_PROVIDER_CODE, observed_at
+        count = self._persist_and_upsert_standings(
+            competition_id,
+            season_label,
+            validated,
+            FALLBACK_PROVIDER_CODE,
+            snapshot_id,
+            observed_at,
         )
         if count:
             with self.connection.cursor() as cursor:
@@ -1452,6 +1448,35 @@ class ProductStorageMixin(ProductIdentityMixin):
                     (observed_at, competition_id),
                 )
         return count
+
+    def _persist_and_upsert_standings(
+        self,
+        competition_id: UUID,
+        season_label: str,
+        validated: Sequence[ValidatedStandingTable],
+        provider_code: str,
+        snapshot_id: UUID,
+        observed_at: datetime,
+    ) -> int:
+        allowed_tables: list[ValidatedStandingTable] = []
+        for table in validated:
+            _, check = validate_and_persist_standings_snapshot(
+                self.connection,
+                competition_id,
+                season_label,
+                table,
+                provider_code,
+                observed_at,
+                source_snapshot_id=snapshot_id,
+                source_kind="PROVIDER_OBSERVED",
+            )
+            if check.allowed:
+                allowed_tables.append(table)
+        if not allowed_tables:
+            return 0
+        return self._upsert_latest_standings(
+            competition_id, season_label, allowed_tables, provider_code, observed_at
+        )
 
     def _mark_context_available(self, league_ids: set[object], observed_at: datetime) -> None:
         for league_id in league_ids:
@@ -1560,20 +1585,11 @@ class ProductStorageMixin(ProductIdentityMixin):
             ]
             if not validated:
                 continue
-            for table in validated:
-                persist_standings_snapshot(
-                    self.connection,
-                    competition_id,
-                    season_label,
-                    table,
-                    PROVIDER_CODE,
-                    observed_at,
-                    source_snapshot_id=snapshot_id,
-                    source_kind="PROVIDER_OBSERVED",
-                )
-            inserted = self._upsert_latest_standings(
-                competition_id, season_label, validated, PROVIDER_CODE, observed_at
+            inserted = self._persist_and_upsert_standings(
+                competition_id, season_label, validated, PROVIDER_CODE, snapshot_id, observed_at
             )
+            if not inserted:
+                continue
             count += inserted
             if inserted:
                 with self.connection.cursor() as cursor:
@@ -1595,39 +1611,16 @@ class ProductStorageMixin(ProductIdentityMixin):
         tables: Sequence[ValidatedStandingTable],
         observed_at: datetime,
     ) -> bool:
-        cursor.execute(
-            "SELECT 1 FROM football.product_competitions WHERE competition_id = %s FOR UPDATE",
-            (competition_id,),
-        )
-        existing_rows = cursor.execute(
-            """
-            SELECT team_id, updated_at, season_label
-            FROM football.product_standings
-            WHERE competition_id = %s
-              AND source_provider_code <> 'matchforge_results'
-            """,
-            (competition_id,),
-        ).fetchall()
-        if not existing_rows:
-            return True
-        max_updated = max(cast(datetime, row[1]) for row in existing_rows if row[1] is not None)
-        if max_updated > observed_at:
-            return False
-        existing_ids = {cast(UUID, row[0]) for row in existing_rows}
-        existing_count = len(existing_ids)
-        if existing_count < 6:
-            return True
         new_ids = {row.team_id for table in tables for row in table.rows}
-        min_allowed = min(existing_count - 1, max(2, int(existing_count * 0.75)))
-        if len(new_ids) < min_allowed:
-            return False
-        target_season = season_label.strip()
-        existing_seasons = {str(row[2]).strip() for row in existing_rows if row[2]}
-        if target_season and existing_seasons == {target_season}:
-            overlap = len(new_ids & existing_ids)
-            if overlap < max(2, int(existing_count * 0.75)):
-                return False
-        return True
+        new_played = {row.team_id: row.played for table in tables for row in table.rows}
+        return allows_latest_standings_promotion(
+            cursor,
+            competition_id,
+            new_team_ids=new_ids,
+            target_season=season_label,
+            newest_observed_at=observed_at,
+            new_played_by_team=new_played,
+        )
 
     def _upsert_latest_standings(
         self,
@@ -1705,6 +1698,7 @@ class ProductStorageMixin(ProductIdentityMixin):
 
     def _reset_standings(self, competition_id: UUID) -> None:
         with self.connection.cursor() as cursor:
+            lock_competition_for_standings(cursor, competition_id)
             cursor.execute(
                 "DELETE FROM football.product_standings WHERE competition_id = %s",
                 (competition_id,),
