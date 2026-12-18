@@ -134,6 +134,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/market-thresholds", application.marketThresholds)
 	mux.HandleFunc("GET /v1/admin/market-thresholds/history", application.marketThresholdHistory)
 	mux.HandleFunc("POST /v1/admin/market-thresholds/global", application.updateGlobalMarketThreshold)
+	mux.HandleFunc("POST /v1/admin/market-thresholds/recommended-min-odds", application.updateRecommendedMinOdds)
 	mux.HandleFunc("POST /v1/admin/market-thresholds/markets/{market_id}", application.setMarketThresholdOverride)
 	mux.HandleFunc("POST /v1/admin/market-thresholds/markets/{market_id}/reset", application.resetMarketThresholdOverride)
 	mux.HandleFunc("POST /v1/admin/market-thresholds/reset-all", application.bulkResetMarketThresholdOverrides)

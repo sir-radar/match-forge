@@ -115,6 +115,7 @@ type RecommendedDayResponse struct {
 	Date                      string                        `json:"date"`
 	Timezone                  string                        `json:"timezone"`
 	GlobalDefaultThresholdPct float64                       `json:"global_default_threshold_pct"`
+	MinRecommendedOdds        float64                       `json:"min_recommended_odds"`
 	PolicyVersion             int64                         `json:"policy_version"`
 	SnapshotID                string                        `json:"snapshot_id,omitempty"`
 	SnapshotStatus            string                        `json:"snapshot_status,omitempty"`
@@ -174,10 +175,13 @@ func BuildRecommendedDay(
 		eventIndex = newOddsEventIndex(snapshot.Events)
 	}
 
+	minOdds := effectiveMinRecommendedOddsValue(input.MinRecommendedOdds)
+
 	resp := RecommendedDayResponse{
 		Date:                      input.Date,
 		Timezone:                  input.Timezone,
 		GlobalDefaultThresholdPct: input.GlobalDefaultThresholdPct,
+		MinRecommendedOdds:        minOdds,
 		PolicyVersion:             input.PolicyVersion,
 		OddsProvider:              providerStatus,
 		Summary: RecommendedSummary{
@@ -197,10 +201,10 @@ func BuildRecommendedDay(
 		inputByFixture[item.Fixture.ID] = item
 		resp.Summary.QualifyingMarketsEvaluated += item.QualifyingCount
 		card, eligibleCands, probOnly := evaluateRecommendedFixture(
-			item, oddsAvailable, providerStatus, eventIndex, now, maxStaleness, &resp.Summary,
+			item, oddsAvailable, providerStatus, eventIndex, now, maxStaleness, minOdds, &resp.Summary,
 		)
 		if probOnly != nil {
-			if snapCard := buildCardFromSnapshots(item, standardSnaps[item.Fixture.ID]); snapCard != nil {
+			if snapCard := buildCardFromSnapshots(item, standardSnaps[item.Fixture.ID], minOdds); snapCard != nil {
 				resp.Summary.RecommendedFixtures++
 				resp.Summary.TotalRecommendations += len(snapCard.Selections)
 				resp.Fixtures = append(resp.Fixtures, *snapCard)
@@ -219,6 +223,7 @@ func BuildRecommendedDay(
 		selectOnePickPerFeature(featurePool),
 		featureSnaps,
 		inputByFixture,
+		minOdds,
 	)
 
 	sort.Slice(resp.Fixtures, func(i, j int) bool {
@@ -245,6 +250,7 @@ func evaluateRecommendedFixture(
 	eventIndex *oddsEventIndex,
 	now time.Time,
 	maxStaleness time.Duration,
+	minRecommendedOdds float64,
 	summary *RecommendedSummary,
 ) (*RecommendedFixtureCard, []rankedCandidate, *ProbabilityOnlyFixture) {
 	if !isActionableFixtureStatus(item.Fixture.Status) {
@@ -279,7 +285,7 @@ func evaluateRecommendedFixture(
 	}
 
 	priceIndex := indexEventsMarketPrices(matchedEvents, now, maxStaleness)
-	candidates, staleExcluded := matchQualifyingCandidates(item.Markets, priceIndex)
+	candidates, staleExcluded, belowMinOddsExcluded := matchQualifyingCandidates(item.Markets, priceIndex, minRecommendedOdds)
 	summary.OddsMatchedMarkets += len(candidates)
 
 	if len(candidates) == 0 {
@@ -288,6 +294,9 @@ func evaluateRecommendedFixture(
 		if staleExcluded > 0 {
 			code = "STALE_ODDS"
 			msg = fmt.Sprintf("Matching %s odds were excluded because they exceeded freshness limits.", providerBookmakerLabel(providerStatus))
+		} else if belowMinOddsExcluded > 0 {
+			code = "BELOW_MIN_ODDS"
+			msg = fmt.Sprintf("Matching %s odds were below the configured minimum odds floor (%.2f).", providerBookmakerLabel(providerStatus), minRecommendedOdds)
 		}
 		p := buildProbabilityOnlyFixture(item, code, msg)
 		return nil, nil, &p
@@ -594,7 +603,8 @@ func indexEventsMarketPrices(events []*oddsrelay.EventOdds, now time.Time, maxSt
 func matchQualifyingCandidates(
 	entries []QualifyingMarketEntry,
 	priceIndex map[string]matchedOutcomePrice,
-) ([]rankedCandidate, int) {
+	minRecommendedOdds float64,
+) ([]rankedCandidate, int, int) {
 	type groupKey struct {
 		marketID     string
 		selectionKey string
@@ -612,6 +622,8 @@ func matchQualifyingCandidates(
 
 	candidates := make([]rankedCandidate, 0, len(bestBySelection))
 	staleExcluded := 0
+	belowMinOddsExcluded := 0
+	minOdds := effectiveMinRecommendedOddsValue(minRecommendedOdds)
 	for k, entry := range bestBySelection {
 		price, ok := priceIndex[k.marketID+"|"+k.selectionKey]
 		if !ok {
@@ -622,6 +634,10 @@ func matchQualifyingCandidates(
 			continue
 		}
 		if !oddsrelay.IsValidDecimalOdds(price.DecimalOdds) {
+			continue
+		}
+		if price.DecimalOdds+thresholdEpsilon < minOdds {
+			belowMinOddsExcluded++
 			continue
 		}
 		impliedPct := math.Round((1.0/price.DecimalOdds)*10000.0) / 100.0
@@ -663,7 +679,7 @@ func matchQualifyingCandidates(
 		return candidates[i].entry.SelectionKey < candidates[j].entry.SelectionKey
 	})
 
-	return candidates, staleExcluded
+	return candidates, staleExcluded, belowMinOddsExcluded
 }
 
 func correlationGroup(marketID, selectionKey string) string {
@@ -1022,13 +1038,13 @@ func appendFixtureToFeaturePool(
 func recommendedFeatureGroup(marketID, category string) (string, string) {
 	id := strings.ToUpper(strings.TrimSpace(marketID))
 	switch {
-	case strings.HasPrefix(id, "TOTAL_GOALS_"), id == "EXACT_TOTAL_GOALS", id == "GOAL_RANGE", id == "ODD_EVEN_GOALS":
+	case strings.HasPrefix(id, "TOTAL_GOALS_"), id == "EXACT_TOTAL_GOALS", id == "EXCLUDED_TOTAL_GOALS", id == "GOAL_RANGE", id == "ODD_EVEN_GOALS":
 		return "TOTAL_GOALS", "Total Goals"
 	case id == "BTTS", id == "SCORING_TEAMS":
 		return "BTTS", "Both Teams to Score (BTTS)"
 	case id == "RESULT_1X2", id == "DOUBLE_CHANCE", id == "DRAW_NO_BET", id == "HOME_NO_BET", id == "AWAY_NO_BET", id == "WINNING_MARGIN":
 		return "MATCH_RESULT", "Match Result"
-	case id == "TEAM_GOALS", id == "TEAM_TO_SCORE", id == "TEAM_EXACT_GOALS", id == "TEAM_GOAL_RANGE", id == "CLEAN_SHEET", id == "WIN_TO_NIL":
+	case id == "TEAM_GOALS", id == "TEAM_TO_SCORE", id == "TEAM_EXACT_GOALS", id == "EXCLUDED_HOME_GOALS", id == "EXCLUDED_AWAY_GOALS", id == "TEAM_GOAL_RANGE", id == "CLEAN_SHEET", id == "WIN_TO_NIL":
 		return "TEAM_GOALS", "Team Goals"
 	case id == "ASIAN_GOAL_HANDICAP", id == "EUROPEAN_GOAL_HANDICAP":
 		return "HANDICAP", "Handicap"
@@ -1175,12 +1191,22 @@ func indexSelectedSnapshots(
 func buildCardFromSnapshots(
 	item RecommendedFixtureInput,
 	snaps []RecommendationDecisionSnapshot,
+	minRecommendedOdds float64,
 ) *RecommendedFixtureCard {
 	if len(snaps) == 0 {
 		return nil
 	}
-	ordered := make([]RecommendationDecisionSnapshot, len(snaps))
-	copy(ordered, snaps)
+	minOdds := effectiveMinRecommendedOddsValue(minRecommendedOdds)
+	ordered := make([]RecommendationDecisionSnapshot, 0, len(snaps))
+	for _, snap := range snaps {
+		if snap.DecimalOdds != nil && *snap.DecimalOdds > 0 && *snap.DecimalOdds+thresholdEpsilon < minOdds {
+			continue
+		}
+		ordered = append(ordered, snap)
+	}
+	if len(ordered) == 0 {
+		return nil
+	}
 	sort.Slice(ordered, func(i, j int) bool {
 		ri, rj := snapshotRank(ordered[i]), snapshotRank(ordered[j])
 		if ri != rj {
@@ -1209,16 +1235,21 @@ func appendSnapshotFeaturePicks(
 	picks []RecommendedFeaturePick,
 	featureSnaps map[string]RecommendationDecisionSnapshot,
 	inputByFixture map[string]RecommendedFixtureInput,
+	minRecommendedOdds float64,
 ) []RecommendedFeaturePick {
 	if len(featureSnaps) == 0 {
 		return picks
 	}
+	minOdds := effectiveMinRecommendedOddsValue(minRecommendedOdds)
 	present := make(map[string]bool, len(picks))
 	for _, p := range picks {
 		present[p.FeatureKey] = true
 	}
 	for fKey, snap := range featureSnaps {
 		if present[fKey] {
+			continue
+		}
+		if snap.DecimalOdds != nil && *snap.DecimalOdds > 0 && *snap.DecimalOdds+thresholdEpsilon < minOdds {
 			continue
 		}
 		item, ok := inputByFixture[snap.FixtureID]
@@ -1354,6 +1385,49 @@ func snapshotRank(s RecommendationDecisionSnapshot) int {
 		return *s.RankingPosition
 	}
 	return 999
+}
+
+func effectiveMinRecommendedOddsValue(configured float64) float64 {
+	if math.IsNaN(configured) || math.IsInf(configured, 0) || configured <= 0 {
+		return defaultMinRecommendedOdds
+	}
+	return configured
+}
+
+func applyMinRecommendedOddsFilter(resp RecommendedDayResponse, minOdds float64) RecommendedDayResponse {
+	floor := effectiveMinRecommendedOddsValue(minOdds)
+	resp.MinRecommendedOdds = floor
+
+	filteredFixtures := make([]RecommendedFixtureCard, 0, len(resp.Fixtures))
+	totalRecs := 0
+	for _, card := range resp.Fixtures {
+		kept := make([]RecommendedSelection, 0, len(card.Selections))
+		for _, sel := range card.Selections {
+			if sel.DecimalOdds > 0 && sel.DecimalOdds+thresholdEpsilon < floor {
+				continue
+			}
+			kept = append(kept, sel)
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		card.Selections = kept
+		totalRecs += len(kept)
+		filteredFixtures = append(filteredFixtures, card)
+	}
+	resp.Fixtures = filteredFixtures
+	resp.Summary.RecommendedFixtures = len(filteredFixtures)
+	resp.Summary.TotalRecommendations = totalRecs
+
+	filteredPicks := make([]RecommendedFeaturePick, 0, len(resp.FeaturePicks))
+	for _, fp := range resp.FeaturePicks {
+		if fp.Selection.DecimalOdds > 0 && fp.Selection.DecimalOdds+thresholdEpsilon < floor {
+			continue
+		}
+		filteredPicks = append(filteredPicks, fp)
+	}
+	resp.FeaturePicks = filteredPicks
+	return resp
 }
 
 func sortFeaturePoolCandidates(items []featurePoolCandidate) {

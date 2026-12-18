@@ -246,8 +246,8 @@ export function RecommendedPage() {
           </h1>
           <p className="mt-1 text-sm text-mf-muted">
             {activeTab === "standard"
-              ? `Probability-first, contradiction-aware selections (up to two per fixture) from MatchForge's ${data ? `${data.global_default_threshold_pct.toFixed(0)}%+` : "80%+"} qualifying markets.`
-              : `Single strongest qualifying prediction per feature for the selected match day.`}
+              ? `Probability-first, contradiction-aware selections (up to two per fixture) from MatchForge's ${data ? `${data.global_default_threshold_pct.toFixed(0)}%+` : "80%+"} qualifying markets · Min odds ${(data?.min_recommended_odds ?? 1.08).toFixed(2)}+.`
+              : `Single strongest qualifying prediction per feature for the selected match day · Min odds ${(data?.min_recommended_odds ?? 1.08).toFixed(2)}+.`}
           </p>
         </div>
 

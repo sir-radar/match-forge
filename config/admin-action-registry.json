@@ -109,6 +109,7 @@
     "POST /v1/admin/owner-session": { "domain": "Owner access", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "NONE" },
     "POST /v1/admin/owner-confirmations": { "domain": "Owner access", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "OWNER_CONFIRMATION" },
     "POST /v1/admin/market-thresholds/global": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
+    "POST /v1/admin/market-thresholds/recommended-min-odds": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
     "POST /v1/admin/market-thresholds/markets/{market_id}": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
     "POST /v1/admin/market-thresholds/markets/{market_id}/reset": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
     "POST /v1/admin/market-thresholds/reset-all": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },

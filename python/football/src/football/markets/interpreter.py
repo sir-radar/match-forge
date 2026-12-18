@@ -266,6 +266,17 @@ _EXACT_GOALS_RE = re.compile(
     r"^(?:exact\s+goals?|total\s+goals?\s+exact)\s+(\d+)$",
     re.IGNORECASE,
 )
+_EXCLUDED_TEAM_GOALS_RE = re.compile(
+    r"^(?:excluded[_\s]+(?:number\s+of\s+)?goals?\s*[-:]?\s*(home|away)|"
+    r"(home|away)\s+excluded\s+(?:number\s+of\s+)?goals?|"
+    r"excluded_(home|away)_goals)\s*[-:]?\s*(?:not\s+)?(3\+|3_plus|[0-2])(?:\s+goals?)?$",
+    re.IGNORECASE,
+)
+_EXCLUDED_TOTAL_GOALS_RE = re.compile(
+    r"^(?:excluded[_\s]+(?:number\s+of\s+)?goals?|excluded[_\s]+total[_\s]+goals?)"
+    r"\s*[-:]?\s*(?:not\s+)?(5\+|5_plus|[0-4])(?:\s+goals?)?$",
+    re.IGNORECASE,
+)
 _COMBINED_RESULT_BTTS_RE = re.compile(
     r"^(1x|x2|12|1|x|2|home|draw|away)\s*(?:&|and|\+)\s*(btts|gg|ng|no btts|btts yes|btts no)$",
     re.IGNORECASE,
@@ -403,6 +414,30 @@ def _parse_goal_markets(
             parameters={"goals": goals},
             provider_code=provider_code,
             matched_rule="parametric:exact_goals",
+        )
+    if match := _EXCLUDED_TEAM_GOALS_RE.fullmatch(normalized):
+        team = (match[1] or match[2] or match[3]).upper()
+        raw_bucket = match[4].lower()
+        selection = "NOT_3_PLUS" if raw_bucket in {"3+", "3_plus"} else f"NOT_{int(raw_bucket)}"
+        market_id = "EXCLUDED_HOME_GOALS" if team == "HOME" else "EXCLUDED_AWAY_GOALS"
+        return _accepted(
+            market_id,
+            selection,
+            original,
+            parameters={"goals": raw_bucket, "team": team},
+            provider_code=provider_code,
+            matched_rule="parametric:excluded_team_goals",
+        )
+    if match := _EXCLUDED_TOTAL_GOALS_RE.fullmatch(normalized):
+        raw_bucket = match[1].lower()
+        selection = "NOT_5_PLUS" if raw_bucket in {"5+", "5_plus"} else f"NOT_{int(raw_bucket)}"
+        return _accepted(
+            "EXCLUDED_TOTAL_GOALS",
+            selection,
+            original,
+            parameters={"goals": raw_bucket},
+            provider_code=provider_code,
+            matched_rule="parametric:excluded_total_goals",
         )
     return None
 

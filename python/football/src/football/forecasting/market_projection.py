@@ -512,6 +512,57 @@ def _goal_markets() -> list[Market]:
     )
     markets.append(
         Market(
+            "EXCLUDED_TOTAL_GOALS",
+            "GOALS",
+            "Excluded Number of Goals",
+            "Betting against a specific regulation total-goals bucket.",
+            tuple(
+                Selection(
+                    f"NOT_{n}",
+                    f"Not {n}",
+                    _binary(_negate(_where(_count("TOTAL"), n, n))),
+                )
+                for n in range(5)
+            )
+            + (
+                Selection(
+                    "NOT_5_PLUS",
+                    "Not 5+",
+                    _binary(_negate(_where(_count("TOTAL"), 5, math.inf))),
+                ),
+            ),
+        )
+    )
+    for excluded_market_id, side, display in (
+        ("EXCLUDED_HOME_GOALS", "HOME", "Excluded Number of Goals - Home"),
+        ("EXCLUDED_AWAY_GOALS", "AWAY", "Excluded Number of Goals - Away"),
+    ):
+        count = _count(side)
+        markets.append(
+            Market(
+                excluded_market_id,
+                "GOALS",
+                display,
+                f"Betting against a specific regulation {side.lower()} team goal bucket.",
+                tuple(
+                    Selection(
+                        f"NOT_{n}",
+                        f"Not {n}",
+                        _binary(_negate(_where(count, n, n))),
+                    )
+                    for n in range(3)
+                )
+                + (
+                    Selection(
+                        "NOT_3_PLUS",
+                        "Not 3+",
+                        _binary(_negate(_where(count, 3, math.inf))),
+                    ),
+                ),
+            )
+        )
+    markets.append(
+        Market(
             "GOAL_RANGE",
             "GOALS",
             "Total goal range (multigoals)",

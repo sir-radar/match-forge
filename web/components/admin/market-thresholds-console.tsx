@@ -8,6 +8,19 @@ import { ActionButton } from "@/components/external-sources/owner-actions";
 import { Input } from "@/components/ui/input";
 import { TableScroll } from "@/components/table-scroll";
 
+function validateMinOddsInput(raw: string): { valid: true; value: number } | { valid: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed === "") return { valid: false, error: "Enter minimum decimal odds between 1.01 and 100.00." };
+  if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) {
+    return { valid: false, error: "Enter valid decimal odds (1.01–100.00, up to 2 decimal places)." };
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 1.01 || num > 100.0) {
+    return { valid: false, error: "Minimum odds must be between 1.01 and 100.00." };
+  }
+  return { valid: true, value: num };
+}
+
 function validatePercentageInput(raw: string): { valid: true; value: number } | { valid: false; error: string } {
   const trimmed = raw.trim();
   if (trimmed === "") return { valid: false, error: "Enter a percentage between 0 and 100." };
@@ -46,6 +59,8 @@ export function MarketThresholdsConsole({ initialData }: { initialData: MarketTh
 
   const [globalInput, setGlobalInput] = useState(initialData.global.default_threshold_pct.toFixed(2));
   const [globalReason, setGlobalReason] = useState("");
+  const [minOddsInput, setMinOddsInput] = useState((initialData.global.min_recommended_odds ?? 1.08).toFixed(2));
+  const [minOddsReason, setMinOddsReason] = useState("");
   const [marketInputs, setMarketInputs] = useState<Record<string, string>>(() =>
     Object.fromEntries(initialData.markets.map((m) => [m.market_id, m.effective_threshold_pct.toFixed(2)])),
   );
@@ -79,6 +94,7 @@ export function MarketThresholdsConsole({ initialData }: { initialData: MarketTh
   const applyView = (next: MarketThresholdsView, message: string) => {
     setData(next);
     setGlobalInput(next.global.default_threshold_pct.toFixed(2));
+    setMinOddsInput((next.global.min_recommended_odds ?? 1.08).toFixed(2));
     setMarketInputs(
       Object.fromEntries(next.markets.map((m) => [m.market_id, m.effective_threshold_pct.toFixed(2)])),
     );
@@ -132,6 +148,28 @@ export function MarketThresholdsConsole({ initialData }: { initialData: MarketTh
     }
     setGlobalReason("");
     applyView(res.data, `Global default threshold updated to ${parsed.value.toFixed(2)}%.`);
+  };
+
+  const handleSaveMinOdds = async (): Promise<void> => {
+    const parsed = validateMinOddsInput(minOddsInput);
+    if (!parsed.valid) {
+      setFeedback({ tone: "error", message: parsed.error });
+      return;
+    }
+    const res = await postThresholdUpdate(
+      "market-thresholds/recommended-min-odds",
+      {
+        min_odds: parsed.value,
+        expected_version: data.global.version,
+        reason: minOddsReason.trim(),
+      },
+    );
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error });
+      return;
+    }
+    setMinOddsReason("");
+    applyView(res.data, `Minimum odds for Recommended page updated to ${parsed.value.toFixed(2)}.`);
   };
 
   const handleBulkReset = async (): Promise<void> => {
@@ -264,6 +302,45 @@ export function MarketThresholdsConsole({ initialData }: { initialData: MarketTh
             primary
             label="Save global default"
             perform={handleSaveGlobal}
+          />
+        </div>
+      </section>
+
+      <section className="rounded border border-mf-high bg-mf-container p-4 space-y-3" aria-label="Minimum odds for Recommended page">
+        <div>
+          <h2 className="text-base font-semibold text-mf-ink">Minimum Odds for Recommended Page</h2>
+          <p className="text-xs text-mf-muted">
+            Minimum decimal odds required for any selection (including Excluded Goals) to appear on the Recommended page. Current:{" "}
+            <strong className="font-mono text-mf-primary">{(data.global.min_recommended_odds ?? 1.08).toFixed(2)}</strong> (inclusive; default 1.08)
+          </p>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="space-y-1 text-xs text-mf-muted">
+            <span>Minimum decimal odds</span>
+            <Input
+              aria-label="Minimum Odds for Recommended Page"
+              type="text"
+              inputMode="decimal"
+              value={minOddsInput}
+              onChange={(e) => setMinOddsInput(e.target.value)}
+              className="w-28 font-mono"
+            />
+          </label>
+          <label className="min-w-56 flex-1 space-y-1 text-xs text-mf-muted">
+            <span>Change reason (optional)</span>
+            <Input
+              aria-label="Minimum odds change reason"
+              type="text"
+              placeholder="e.g. Raise minimum recommended odds floor"
+              value={minOddsReason}
+              onChange={(e) => setMinOddsReason(e.target.value)}
+            />
+          </label>
+          <ActionButton
+            owner
+            primary
+            label="Save minimum odds"
+            perform={handleSaveMinOdds}
           />
         </div>
       </section>

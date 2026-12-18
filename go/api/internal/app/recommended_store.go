@@ -30,6 +30,7 @@ type RecommendedDayInput struct {
 	WindowStartUTC            time.Time
 	WindowEndUTC              time.Time
 	GlobalDefaultThresholdPct float64
+	MinRecommendedOdds        float64
 	PolicyVersion             int64
 	TotalFixtures             int
 	Fixtures                  []RecommendedFixtureInput
@@ -111,6 +112,7 @@ func (store *PostgresProductStore) RecommendedDayData(
 		WindowStartUTC:            filters.Start.UTC(),
 		WindowEndUTC:              filters.End.UTC(),
 		GlobalDefaultThresholdPct: policy.GlobalDefaultPct,
+		MinRecommendedOdds:        policy.MinRecommendedOdds,
 		PolicyVersion:             policy.PolicyVersion,
 		TotalFixtures:             totalFixtures,
 		Fixtures:                  []RecommendedFixtureInput{},
