@@ -2431,10 +2431,14 @@ class Worker:
         )
         progress["teams_consolidated"] = teams_done
         progress["competitions_consolidated"] = comps_done
+        teams_summary = asdict(summaries["teams"])
+        teams_summary["batch_id"] = str(teams_summary["batch_id"])
+        comps_summary = asdict(summaries["competitions"])
+        comps_summary["batch_id"] = str(comps_summary["batch_id"])
         report = {
             "serving_sha": running.get("sha"),
-            "teams": asdict(summaries["teams"]),
-            "competitions": asdict(summaries["competitions"]),
+            "teams": teams_summary,
+            "competitions": comps_summary,
             "opta_reconciliation": opta_recon,
         }
         audit = self.directory / "operation-evidence" / key
@@ -2546,6 +2550,7 @@ class Worker:
         )
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
+                db.autocommit = True
                 sw_client: SoccerwayClient | None = None
                 try:
                     require_provider_permission(db, "soccerway")

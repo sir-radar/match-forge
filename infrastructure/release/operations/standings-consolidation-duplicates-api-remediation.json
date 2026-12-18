@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "governed-duplicate-deletion-remediation-20261218",
+      "handler": "governed-duplicate-deletion@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Physically delete eligible DUPLICATE_RESOLVED non-canonical fixtures with backups, tombstones, and PROVIDER_INTEGRITY_DELETION_V1 receipts after consolidation FK indexes are applied.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}
