@@ -31,6 +31,10 @@ Before implementation, run `make agent-status`, create a task worktree detached 
 
 Before proposing or implementing any code change, follow [Reuse-first development](#reuse-first-development): investigate the existing codebase across relevant subsystem boundaries first, prefer reusing, extending, or consolidating existing code over creating new implementations, and include a proportionate Existing Functionality and Reuse Assessment in every task plan.
 
+Follow [Performance-first engineering](#performance-first-engineering) proactively from the start of every task across SQL, backend, frontend, API, data processing, and background-job changes, without sacrificing correctness or data integrity.
+
+Follow [Regression prevention and impact analysis](#regression-prevention-and-impact-analysis) before editing code: run proportionate cross-feature impact analysis, preserve existing contracts and compatibility, and verify both new behavior and affected existing workflows.
+
 Use `make local-ci` with no arguments as the default change-aware PR verification. Read [the testing guide](docs/testing.md) and [CI selection](docs/ci.md) first; do not replace an applicable focused Make workflow with an improvised test command. Use `make local-ci-targeted` and `make agent-merge-targeted PR=<n>` only when the classifier says the change is eligible.
 
 MatchForge runs a shared development environment under Docker Compose project `mf-dev` (`mf-dev-postgres-1` on `127.0.0.1:15432` and `mf-dev-redis-1` on `127.0.0.1:16380`; see [Shared MF dev container](#shared-mf-dev-container)). All agents must reuse these existing `mf-dev` containers with per-worktree database and Redis namespace isolation (`make agent-start` / `make up`; check `make dev-services-status` before troubleshooting). `TEST_DATABASE_URL` is supplied inside the integration harness, so its absence from the interactive shell does not mean PostgreSQL is unavailable. Never create, start, or provision additional containers, Docker stacks, PostgreSQL instances, or Redis instances for individual tasks, branches, or worktrees.
@@ -125,7 +129,9 @@ Choose the least-complex appropriate approach:
 - **Extract:** Multiple real consumers would benefit from a shared abstraction.
 - **Create new:** No suitable existing implementation can reasonably meet the requirement.
 
-Creating something new is permitted when justified, but explain why reuse or extension was unsuitable. Do not introduce speculative frameworks, unnecessary abstractions, or oversized refactors just to satisfy the reuse-first policy.
+Creating something new is permitted when justified, but explain why reuse or extension was unsuitable. Do not introduce speculative frameworks, unnecessary abstractions, or oversized refactors just to satisfy the reuse-first policy, and do not centralize unrelated logic just to reduce file count.
+
+Do not create duplicate logic simply because an existing implementation is located somewhere unexpected or is not immediately obvious.
 
 #### No competing implementations
 
@@ -172,6 +178,68 @@ Every task plan must include a concise **Existing Functionality and Reuse Assess
 | Gaps | What is genuinely missing. |
 | Implementation decision | Reuse, extend, consolidate, extract, or create new. |
 | Duplication risk | How the proposed change avoids competing implementations. |
+
+### Performance-first engineering
+
+Proactive performance and efficiency engineering is mandatory for every agent and every task — whether it is a bug fix, feature addition, refactor, optimization, integration, migration, or maintenance change. Do not wait for slow queries or production incidents before considering performance.
+
+This standard applies to:
+
+- SQL queries and database operations;
+- backend and application logic;
+- API integrations and data-fetching operations;
+- data processing, transformations, and synchronization;
+- frontend logic and rendering;
+- background jobs, scheduled tasks, and workers;
+- caching, pagination, filtering, and aggregation;
+- any other code that affects latency, throughput, or resource consumption.
+
+#### SQL and database optimization
+
+Whenever writing, modifying, extending, or reviewing database-related code:
+
+- Optimize queries from the initial implementation rather than deferring performance to later fixes.
+- Understand the actual database engine, schema, relationships, constraints, indexes, data volume, and access patterns before making changes. Do not assume a database engine or apply engine-specific techniques blindly; follow the database technology actually used by the affected subsystem.
+- Avoid unnecessary full-table scans, repeated queries, N+1 queries, inefficient joins, redundant subqueries, and unnecessarily expensive aggregations.
+- Retrieve only the columns and rows actually required, and use appropriate filtering, pagination, batching, indexing, and query strategies.
+- Check whether existing indexes are sufficient before introducing new ones; avoid redundant or overlapping indexes and account for their write and storage costs.
+- Inspect query execution plans and actual query behavior where appropriate using `EXPLAIN` (or the database engine's equivalent), and `EXPLAIN ANALYZE` where safe and appropriate.
+- Account for transaction boundaries, locking, concurrent writes, connection usage, and database resource consumption.
+- Do not mask poor queries with unnecessary caching, denormalization, or infrastructure complexity when a better query or existing capability solves the problem.
+- Preserve correctness, consistency, data integrity, reliability, and maintainability above superficial performance gains. Do not introduce unnecessary indexes, caching, abstractions, or refactoring.
+
+#### Evidence for performance claims
+
+Whenever a performance improvement is claimed, support it with evidence appropriate to the change (for example, query plans, query counts, benchmarks, or latency and resource measurements). Do not claim an implementation is optimized based solely on assumptions or code appearance, and do not invent arbitrary performance targets.
+
+### Regression prevention and impact analysis
+
+Adding, changing, optimizing, or removing functionality must not unexpectedly break existing functionality. Every change must account for its effects on the wider application.
+
+#### Protecting existing functionality
+
+Before changing code:
+
+- Identify affected modules, dependencies, callers, consumers, APIs, data flows, and downstream workflows.
+- Search for indirect dependencies and interactions with existing features, including features sharing database tables, services, business logic, APIs, or background jobs.
+- Understand existing behavior before changing its implementation.
+- Preserve existing contracts, data formats, API behavior, and expected outputs unless an intentional, justified change is explicitly required.
+- Consider migrations, existing records, historical data, and compatibility with previously stored data.
+- Consider concurrent operations, partial failures, retries, timeouts, network outages, and recovery after interruption where relevant.
+- Ensure new features coexist safely with existing features and that optimizations preserve existing behavior: a faster implementation that produces incorrect results or breaks another workflow is not acceptable.
+
+#### Proportionate impact analysis before implementation
+
+Before writing code, establish the answers to these questions at a depth proportionate to the task's risk and complexity (do not turn simple changes into oversized architectural exercises):
+
+- What already exists?
+- What can be reused?
+- What needs to change?
+- Which other parts of the application depend on it?
+- Could the proposed change duplicate existing logic?
+- Could it introduce additional database load, latency, memory usage, or unnecessary work?
+- Could it change existing behavior or break another feature?
+- What is the simplest efficient implementation that satisfies the requirement?
 
 ### Shared MF dev container
 
@@ -753,6 +821,17 @@ The goal is the most meaningful defect detection from the smallest sufficient su
 
 A PR that adds a test file, removes tests or adds a skip explains it in the PR's Test Footprint section; `make test-footprint` reports the change and delivery checks it ([docs/testing.md](docs/testing.md#test-footprint)).
 
+### Regression and performance verification
+
+Verify both the new requirement and existing behavior, escalating verification in proportion to risk rather than requiring full-suite runs for every minor change:
+
+- Run focused tests covering the changed functionality and regression tests for important existing consumers and dependent workflows.
+- Verify affected SQL queries and database behavior where applicable.
+- Check relevant edge cases, including empty data, large datasets, duplicate records, and unexpected inputs.
+- Check failure and recovery paths where the change affects state, persistence, synchronization, or background processing.
+- Provide evidence appropriate to the change for any claimed performance improvement.
+- Review the final diff for unnecessary duplication, complexity, resource consumption, and unrelated changes.
+
 Use the repository's configured cyclomatic complexity threshold.
 
 If no threshold exists, target cyclomatic complexity of 10 or less for new or materially changed executable units.
@@ -1018,9 +1097,11 @@ Do not declare completion until applicable items are true:
 
 - requested behavior is implemented;
 - contracts and architecture are respected;
+- existing functionality and compatibility are preserved;
 - point-in-time integrity is preserved;
 - failure paths are handled;
 - relevant tests pass;
+- claimed performance improvements are backed by appropriate evidence;
 - quality gates pass;
 - complexity is acceptable;
 - no task-introduced dead, duplicate, speculative, placeholder, or obsolete code remains;
@@ -1155,6 +1236,8 @@ Phase gates are real gates.
 Wayfinder completion returns control to the owner.
 Evidence is required for completion.
 Investigate first; reuse, extend, or consolidate before creating new code.
+Optimize proactively from the start without sacrificing correctness or data integrity.
+Protect existing functionality; analyze impact before changing code.
 Share the existing mf-dev infrastructure; isolate task-owned data.
 ```
 
