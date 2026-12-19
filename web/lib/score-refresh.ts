@@ -228,6 +228,43 @@ function representativeProblemNames(refresh: ScoreRefresh, fixtureNames?: Record
   return names;
 }
 
+const DISPOSITION_REASON_LABEL: Record<string, string> = {
+  IDENTITY_UNRESOLVED: "identity unverified",
+  AMBIGUOUS_MATCH: "ambiguous provider match",
+  PROVIDER_HAS_NO_SCORE: "no score published yet",
+  PROVIDER_UNAVAILABLE: "provider unavailable",
+  PROVIDER_RATE_LIMITED: "provider rate-limited",
+  PROVIDER_DISABLED: "providers disabled",
+  WAITING_FOR_VERIFICATION: "awaiting conflict verification",
+  WAITING_FOR_REPAIR: "queued for repair",
+  NO_PROVIDER_RECORD: "no provider record",
+};
+
+function unresolvedReasonBreakdown(refresh: ScoreRefresh): string[] {
+  const counts = new Map<string, number>();
+  const addReason = (disposition: string, reason?: string) => {
+    let label = DISPOSITION_REASON_LABEL[disposition];
+    if (!label) return;
+    if (reason && reason.toLowerCase().includes("verified mapping")) {
+      label = "no provider mapping";
+    } else if (reason && reason.toLowerCase().includes("outside active providers")) {
+      label = "outside provider window";
+    }
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  };
+  if (refresh.problem_fixtures && refresh.problem_fixtures.length > 0) {
+    for (const p of refresh.problem_fixtures) {
+      addReason(p.disposition, p.reason);
+    }
+  } else if (refresh.fixture_outcomes) {
+    for (const outcome of Object.values(refresh.fixture_outcomes)) {
+      if (RESOLVED_DISPOSITIONS.has(outcome.disposition)) continue;
+      addReason(outcome.disposition, outcome.reason);
+    }
+  }
+  return [...counts.entries()].map(([label, count]) => `${count} ${label}`);
+}
+
 export function scoreRefreshMessage(refresh: ScoreRefresh, fixtureNames?: Record<string, string>): string {
   if (!scoreRefreshFinished(refresh)) return refresh.reused ? "Score refresh already running for this day…" : "Refreshing awaiting-result scores…";
   if (refresh.status !== "SUCCEEDED") return "Score refresh could not finish. Scores will keep updating automatically.";
@@ -254,6 +291,8 @@ export function scoreRefreshMessage(refresh: ScoreRefresh, fixtureNames?: Record
     add(queued, queued === 1 ? "background repair queued" : "background repairs queued");
     add(active, active === 1 ? "background repair active" : "background repairs active");
     add(failed, failed === 1 ? "repair dispatch failed" : "repair dispatches failed");
+    const reasons = unresolvedReasonBreakdown(refresh);
+    if (reasons.length > 0) parts.push(`Reasons: ${reasons.join(", ")}`);
     const problemNames = representativeProblemNames(refresh, fixtureNames);
     if (problemNames.length > 0) {
       const shown = problemNames.slice(0, 3).join(", ");

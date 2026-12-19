@@ -156,12 +156,15 @@ def normalize_livescores(
 
 
 def normalize_schedule(
-    response: SoccervitalResponse, *, match_date: date | None = None
+    response: SoccervitalResponse,
+    *,
+    match_date: date | None = None,
+    known_kickoffs: Mapping[str, datetime] | None = None,
 ) -> tuple[PitchApiFixture, ...]:
     """Normalize SoccerVital / or /soccer-games/?date=... schedule HTML into fixtures."""
     html = response.raw.decode("utf-8", errors="replace")
     parsed = parse_schedule_html(html, base_url=response.resource_url)
-    return rows_to_fixtures(parsed, response, match_date=match_date)
+    return rows_to_fixtures(parsed, response, match_date=match_date, known_kickoffs=known_kickoffs)
 
 
 def normalize_events(response: SoccervitalResponse) -> tuple[dict[str, object], ...]:

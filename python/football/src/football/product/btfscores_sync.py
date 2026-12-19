@@ -12,6 +12,7 @@ from uuid import UUID
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts
 from football.product.provider_admission import require_provider_permission
+from football.product.result_recovery import recover_provider_results
 from football.providers.base import ProviderFetchError
 from football.providers.btfscores import (
     BTFScoresClient,
@@ -80,6 +81,39 @@ def _sync_day(
     resolved = _ingest(sync, fixtures, snapshot_id, counts)
     sync.connection.commit()
     return resolved
+
+
+def recover_btfscores_results(
+    sync: OperationalProviderSync,
+    client: BTFScoresClient,
+    *,
+    limit: int,
+    day: date | None = None,
+    fixture_id: UUID | None = None,
+    fixture_ids: Sequence[UUID] | None = None,
+    window: tuple[datetime, datetime] | None = None,
+    competition_root: UUID | None = None,
+) -> dict[str, object]:
+    """Recover BTFScores results for due mappings via the shared recovery engine."""
+    require_provider_permission(sync.connection, PROVIDER)
+    today = datetime.now(UTC).date()
+
+    def _normalize(response: BTFScoresResponse) -> Sequence[PitchApiFixture]:
+        rows = parse_schedule_html(response.raw.decode("utf-8", errors="replace"))
+        return rows_to_fixtures(rows, response)
+
+    return recover_provider_results(
+        sync,
+        client.fetch_day,
+        _normalize,
+        limit=limit,
+        day=day,
+        fixture_id=fixture_id,
+        fixture_ids=fixture_ids,
+        window=window,
+        competition_root=competition_root,
+        requestable=lambda target: _in_window(target, today),
+    )
 
 
 def _sync_match_events(

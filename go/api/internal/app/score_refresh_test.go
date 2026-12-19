@@ -72,15 +72,32 @@ func assertMatchdayRecovery(t *testing.T, request SyncRequest, day, timezone, fi
 }
 
 func TestScoreRefreshReusesARecentRunOfTheSameMatchday(t *testing.T) {
+	fixID := "00000000-0000-4000-8000-000000000001"
 	recent := refreshRun("SUCCEEDED", "2026-11-29", "Africa/Lagos")
+	recent.Summary["fixture_states"] = map[string]interface{}{fixID: "VERIFIED"}
 	runner := &scoreRefreshRunnerStub{recent: &recent}
-	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos","fixture_ids":["00000000-0000-4000-8000-000000000001"]}`)
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos","fixture_ids":["`+fixID+`"]}`)
 	if response.Code != http.StatusOK || len(runner.started) != 0 || payload["reused"] != true || payload["recovered"] != float64(2) {
 		t.Fatalf("recent: %d %v", response.Code, payload)
 	}
 	if _, leaked := payload["summary"]; leaked || strings.Contains(response.Body.String(), "hidden") {
 		t.Fatalf("diagnostics leaked: %s", response.Body)
 	}
+}
+
+func TestScoreRefreshDoesNotReuseRunMissingRequestedFixtures(t *testing.T) {
+	fixA := "00000000-0000-4000-8000-000000000001"
+	fixB := "00000000-0000-4000-8000-000000000002"
+	recent := refreshRun("SUCCEEDED", "2026-11-29", "Africa/Lagos")
+	recent.Summary["fixture_outcomes"] = map[string]interface{}{
+		fixA: map[string]interface{}{"disposition": "NO_PROVIDER_RECORD"},
+	}
+	runner := &scoreRefreshRunnerStub{recent: &recent}
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos","fixture_ids":["`+fixA+`","`+fixB+`"]}`)
+	if response.Code != http.StatusAccepted || len(runner.started) != 1 || payload["reused"] != false {
+		t.Fatalf("expected fresh run for uncovered fixture: code=%d started=%d payload=%v", response.Code, len(runner.started), payload)
+	}
+	assertMatchdayRecovery(t, runner.started[0], "2026-11-29", "Africa/Lagos", fixA+","+fixB)
 }
 
 func TestScoreRefreshJoinsTheActiveRunOfTheSameMatchdayOnly(t *testing.T) {

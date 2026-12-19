@@ -475,3 +475,71 @@ def test_event_rotation_prioritizes_unfetched_and_stalest_with_telemetry(
     assert data["resources_inserted"] == 10
     assert data["skipped"] == {"limit_reached": 5}
     assert data["http_statuses"] == {"200": 10}
+
+
+def test_recover_soccervital_results_uses_known_kickoffs_on_past_dates() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from football.product.soccervital_sync import recover_soccervital_results
+    from football.providers.soccervital import SoccervitalResponse
+
+    past_day = date(2026, 12, 16)
+    known_ko = datetime(2026, 12, 16, 19, 45, tzinfo=UTC)
+    html = (
+        b"<table><tr><td>England - Premier League</td></tr>"
+        b'<tr><td><a href="/matches/123456-arsenal-vs-chelsea/">'
+        b"FT</a></td><td>Arsenal</td><td>2 - 1</td><td>Chelsea</td></tr></table>"
+    )
+    resp = SoccervitalResponse(
+        resource_url=f"https://www.soccervital.com/soccer-games/?date={past_day.isoformat()}",
+        fetched_at=datetime(2026, 12, 19, 1, 0, tzinfo=UTC),
+        sha256="deadbeef",
+        raw=html,
+        content_type="text/html",
+    )
+    sync = MagicMock()
+    sync.connection = MagicMock()
+    client = MagicMock()
+    client.fetch_schedule_by_date.return_value = resp
+    captured: dict[str, object] = {}
+
+    def _fake_recover(_sync: object, _fetch: object, normalize: object, **_kw: object) -> dict:
+        captured["normalize"] = normalize
+        return {"selected_dates": 1}
+
+    with (
+        patch("football.product.soccervital_sync.require_provider_permission"),
+        patch(
+            "football.product.soccervital_sync.known_kickoffs",
+            return_value={"123456": known_ko},
+        ) as mock_known,
+        patch(
+            "football.product.soccervital_sync.parse_schedule_html",
+            return_value=(
+                SimpleNamespace(
+                    provider_match_id="123456",
+                    competition="England - Premier League",
+                    home_team="Arsenal",
+                    away_team="Chelsea",
+                    home_team_id="",
+                    away_team_id="",
+                    home_score=2,
+                    away_score=1,
+                    status_text="FT",
+                ),
+            ),
+        ),
+        patch("football.product.soccervital_sync.recover_provider_results", _fake_recover),
+    ):
+        recover_soccervital_results(sync, client, limit=10)
+        normalize = captured["normalize"]
+        assert callable(normalize)
+        rows = normalize(resp)
+    mock_known.assert_called_once()
+    assert len(rows) == 1
+    assert rows[0].provider_match_id == "123456"
+    assert rows[0].status == "FINISHED"
+    assert rows[0].home_score == 2
+    assert rows[0].away_score == 1
+    assert rows[0].kickoff_at == known_ko

@@ -126,11 +126,11 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
         ? { ...previous, loading: previous.groups === null, refreshing: previous.groups !== null && !background, error: null }
         : {
             date,
-            loadedDate: previous.loadedDate,
-            groups: previous.groups,
+            loadedDate: null,
+            groups: null,
             checkpoint: null,
-            loading: previous.groups === null,
-            refreshing: previous.groups !== null,
+            loading: true,
+            refreshing: false,
             error: null,
           });
     });
@@ -309,11 +309,11 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     ? state
     : {
         date,
-        loadedDate: state.loadedDate,
-        groups: state.groups,
+        loadedDate: null,
+        groups: null,
         checkpoint: null,
-        loading: state.groups === null,
-        refreshing: state.groups !== null,
+        loading: true,
+        refreshing: false,
         error: null,
       };
   return {

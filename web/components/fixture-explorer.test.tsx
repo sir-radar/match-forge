@@ -160,7 +160,7 @@ describe("FixtureExplorer", () => {
     expect(screen.queryByText("14.0%")).not.toBeInTheDocument();
   });
 
-  it("retains fixtures when a reload or date change fails, retries locally, and labels stale date", async () => {
+  it("retains fixtures when a same-date reload fails, clears them with a loading state on date change, and recovers on retry", async () => {
     const original = fetch;
     let fail = false;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => fail && String(input).includes("/v1/fixtures?")
@@ -179,10 +179,15 @@ describe("FixtureExplorer", () => {
       await vi.waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
       fail = true;
       fireEvent.click(screen.getByRole("button", { name: "Next day" }));
-      expect(screen.getByText("Arsenal")).toBeInTheDocument();
+      expect(screen.queryByText("Arsenal")).not.toBeInTheDocument();
+      expect(screen.getByText("Loading fixtures for 2026-09-30…", { selector: ".resource-state" })).toBeInTheDocument();
       await vi.advanceTimersByTimeAsync(1000);
-      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not load fixtures for 2026-09-30: Report unavailable. Showing previously loaded fixtures for 2026-09-29."));
-      expect(screen.getByText("Arsenal")).toBeInTheDocument();
+      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Report unavailable"));
+      expect(screen.queryByText("Arsenal")).not.toBeInTheDocument();
+      fail = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await vi.waitFor(() => expect(screen.getByText("Arsenal")).toBeInTheDocument());
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     } finally { vi.useRealTimers(); }
   });
 
@@ -1037,7 +1042,7 @@ describe("FixtureExplorer", () => {
     expect(indicators[1]).toHaveAttribute("aria-label", "5th in league standings");
   });
 
-  it("syncs ?date= in URL on date navigation and labels retained previous date clearly on failure", async () => {
+  it("syncs ?date= in URL on date navigation, shows loading state, and renders error without stale fixtures on failure", async () => {
     const original = globalThis.fetch;
     let failTarget = false;
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
@@ -1062,8 +1067,11 @@ describe("FixtureExplorer", () => {
     failTarget = true;
     fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
     expect(window.location.search).toContain("date=2026-09-28");
+    expect(screen.queryByText("Arsenal")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading fixtures for 2026-09-28…", { selector: ".resource-state" })).toBeInTheDocument();
 
-    await screen.findByText(/Could not load fixtures for 2026-09-28:.*Showing previously loaded fixtures for 2026-09-29/);
-    expect(screen.getByText(/1 matching fixture of 1 \(showing 2026-09-29\)/)).toBeInTheDocument();
+    await screen.findByText(/database unavailable/);
+    expect(screen.queryByText("Arsenal")).not.toBeInTheDocument();
+    expect(screen.getByText("Fixture count unavailable")).toBeInTheDocument();
   });
 });
