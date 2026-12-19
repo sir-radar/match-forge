@@ -947,8 +947,8 @@ HANDLERS = {
         completion_condition="All eligible competitions have recovered standings snapshots or zero recoverable items remain.",
     ),
     REPAIR_SOCCERVITAL_EVENTS_HANDLER: Handler(
-        frozenset({"APPROVAL_REQUIRED"}),
-        (),
+        frozenset({"AUTOMATIC"}),
+        ("202610090300",),
         "football",
         (
             "python/football/src/football/product/soccervital_event_repair.py",
@@ -956,24 +956,25 @@ HANDLERS = {
             "python/football/src/football/providers/soccervital.py",
         ),
         25,
-        "Zero eligible AUTO_ACCEPTED SoccerVital event observations remain unlinked and zero"
-        " historical NORMALIZED_EVENTS penalty goals remain misclassified.",
-        "Committed batches are idempotent and preserved. Resume the same operation from Admin"
-        " to continue from the remaining candidates.",
-        needs_migrations=False,
+        "Zero eligible AUTO_ACCEPTED SoccerVital event observations remain unlinked, zero"
+        " historical NORMALIZED_EVENTS penalty goals remain misclassified, REVIEW_REQUIRED and"
+        " NO_DECISION records are preserved, no multi-fixture links exist, post-deployment"
+        " event_telemetry is populated, and Live Sync Admin counts reconcile with the database.",
+        "Committed batches are idempotent and preserved. Transient database errors retry"
+        " automatically; inspect operation-evidence report.json on verification failure.",
+        needs_migrations=True,
         follows_release=False,
         execution="BOUNDED_STEP",
         lifecycle="TEMPORARY",
         read_resources=frozenset({"fixtures", "fixture_provider_mappings"}),
         write_resources=frozenset({"fixture_observations"}),
         progress_stages=(
-            "require_approval",
             "dry_run_inventory",
             "repair_associations",
             "repair_penalties",
-            "verify_complete",
+            "verify_post_repair",
         ),
-        completion_condition="Zero eligible AUTO_ACCEPTED unlinked SoccerVital event matches and zero misclassified historical penalty-goal rows remain.",
+        completion_condition="Zero eligible AUTO_ACCEPTED unlinked SoccerVital event matches, zero misclassified historical penalty rows, preserved REVIEW_REQUIRED/NO_DECISION records, valid telemetry, and reconciled Admin counts.",
     ),
 }
 
