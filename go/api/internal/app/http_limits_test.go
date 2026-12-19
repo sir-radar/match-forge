@@ -25,6 +25,44 @@ func TestServingDefaults(t *testing.T) {
 	}
 }
 
+func TestLongRunningBackupPreflightOutlivesRequestDeadlines(t *testing.T) {
+	application := limitsApp(Config{HandlerTimeout: 20 * time.Millisecond, WriteTimeout: 20 * time.Millisecond})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	application.handler = application.requestDeadline(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_, _ = response.Write([]byte("preflight ready"))
+	}))
+	address := serveLimits(t, application)
+	type result struct {
+		body string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		response, err := http.Post("http://"+address+"/v1/admin/backup/preview", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(response.Body)
+		done <- result{body: string(body), err: readErr}
+	}()
+	<-entered
+	select {
+	case early := <-done:
+		t.Fatalf("backup preflight was cut off before it completed: %+v", early)
+	case <-time.After(80 * time.Millisecond):
+	}
+	close(release)
+	completed := <-done
+	if completed.err != nil || completed.body != "preflight ready" {
+		t.Fatalf("backup preflight response = %+v", completed)
+	}
+}
+
 func TestHandlerExecutionCancellation(t *testing.T) {
 	application := limitsApp(Config{HandlerTimeout: 20 * time.Millisecond})
 	cancelled := make(chan struct{})
