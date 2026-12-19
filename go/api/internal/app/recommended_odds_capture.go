@@ -230,12 +230,18 @@ func BuildRecommendationOddsQuotes(
 	}
 
 	quotes := make([]RecommendationOddsQuote, 0, len(input.Fixtures)*2)
+	lagos := mustLoadLagosLocation()
 	for _, item := range input.Fixtures {
 		if !item.Fixture.KickoffAt.After(capturedUTC) {
 			continue
 		}
+		// A scheduled collection spans several match days, so it has no single date to record.
+		matchdayDate := input.Date
+		if matchdayDate == "" {
+			matchdayDate = item.Fixture.KickoffAt.In(lagos).Format("2006-01-02")
+		}
 		quotes = appendFixtureOddsQuotes(
-			quotes, input.Date, providerName, defaultBookKey, defaultBookName, item, eventIndex, providerErr != nil, providerErrCode, capturedUTC, bucketUTC, maxStaleness,
+			quotes, matchdayDate, providerName, defaultBookKey, defaultBookName, item, eventIndex, providerErr != nil, providerErrCode, capturedUTC, bucketUTC, maxStaleness,
 		)
 	}
 	return quotes

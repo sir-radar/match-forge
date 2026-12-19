@@ -295,12 +295,11 @@ describe("useFixtureDay", () => {
     expect(result.current.data![0].fixtures[0].id).toBe("f2");
   });
 
-  it("shows loading state when navigating from an empty day and back to a previously visited day", async () => {
+  it("loads an unvisited day from scratch and shows a visited day at once while it reloads", async () => {
     let resolveNext!: (value: FixtureDay) => void;
     fixtureDay
       .mockResolvedValueOnce({ groups: [], checkpoint: "v1;fixtures:2026-11-15=0" })
-      .mockImplementationOnce(() => new Promise<FixtureDay>((resolve) => { resolveNext = resolve; }))
-      .mockResolvedValueOnce({ groups: [], checkpoint: "v1;fixtures:2026-11-15=0" });
+      .mockImplementationOnce(() => new Promise<FixtureDay>((resolve) => { resolveNext = resolve; }));
 
     const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
     await settle();
@@ -320,13 +319,31 @@ describe("useFixtureDay", () => {
     expect(result.current.loadedDate).toBe("2026-11-16");
     expect(result.current.data![0].fixtures[0].id).toBe("f-16");
 
+    let resolveBack!: (value: FixtureDay) => void;
+    fixtureDay.mockReset().mockImplementationOnce(() => new Promise<FixtureDay>((resolve) => { resolveBack = resolve; }));
     rerender({ date: "2026-11-15" });
-    expect(result.current.loading).toBe(true);
-    expect(result.current.data).toBeNull();
+    await flush(1);
+    expect(result.current).toMatchObject({ loading: false, refreshing: true, loadedDate: "2026-11-15", data: [] });
+    resolveBack(day([fixture("f1", 1)]));
     await settle();
-    expect(result.current.loading).toBe(false);
-    expect(result.current.loadedDate).toBe("2026-11-15");
+    expect(result.current.refreshing).toBe(false);
+    expect(result.current.data![0].fixtures[0].id).toBe("f1");
+  });
+
+  it("prefetches one day at a time and asks for the latest data only when the stream cannot replay", async () => {
+    fixtureDay.mockImplementation(async (query) => ({ groups: [], checkpoint: `v1;fixtures:${query.get("date")}=1` }));
+    const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
+    await settle();
+    expect(fixtureDay.mock.calls[0][0].get("fresh")).toBeNull();
+    act(() => { result.current.prefetch("2026-11-17"); result.current.prefetch("2026-11-16"); });
+    expect(fixtureDay.mock.calls[1][1]!.aborted).toBe(true);
+    await flush(1);
+    rerender({ date: "2026-11-16" });
+    await flush(1);
     expect(result.current.data).toEqual([]);
+    FakeSource.instances.at(-1)!.emit("reset", { scope: "fixtures:2026-11-16", reason: "retention_gap", checkpoint: "v1;fixtures:2026-11-16=90" });
+    await flush(1);
+    expect(fixtureDay.mock.calls.at(-1)![0].get("fresh")).toBe("true");
   });
 
   it("distinguishes genuinely empty dates from failures", async () => {

@@ -132,6 +132,10 @@ func (application *App) CollectSportyBetDirectPreMatchQuotes(ctx context.Context
 	})
 
 	snap, err := application.oddsProvider.FetchSoccerDayOdds(ctx, nowUTC, endUTC, true)
+	if err == nil && snap.RefreshError != nil {
+		// An earlier snapshot is fine for display but is not a new observation.
+		err = snap.RefreshError
+	}
 	if err != nil {
 		application.updateOddsSyncProgress(func(p *SportyBetDirectSyncProgress) {
 			p.FailedRequests++

@@ -69,6 +69,12 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
     setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation", "high_probability_markets"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
+  // Someone stepping through days gets the next one in that direction loaded ahead.
+  const [step, setStep] = useState(0);
+  const { loadedDate, loading: dayLoading, refreshing: dayRefreshing, prefetch } = fixtures;
+  useEffect(() => {
+    if (step !== 0 && loadedDate === date && !dayLoading && !dayRefreshing) prefetch(shiftDate(date, step));
+  }, [date, dayLoading, dayRefreshing, loadedDate, prefetch, step]);
   const currentDateData = fixtures.loadedDate === date ? fixtures.data : null;
   const awaitingFixtureIds = useMemo(() => selectAwaitingResultFixtureIds(currentDateData ?? []), [currentDateData]);
   const fixtureNames = useMemo(() => buildFixtureNameMap(currentDateData ?? []), [currentDateData]);
@@ -94,9 +100,8 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const reset = useCallback(() => { setFilters(DEFAULT_FIXTURE_FILTERS); }, [setFilters]);
 
   const moveDate = (days: number) => {
-    const next = new Date(`${date}T12:00:00Z`);
-    next.setUTCDate(next.getUTCDate() + days);
-    selectDate(next.toISOString().slice(0, 10));
+    setStep(days);
+    selectDate(shiftDate(date, days));
   };
 
   return (
@@ -123,6 +128,12 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
     </div>
     </DuplicateSelectionProvider>
   );
+}
+
+function shiftDate(date: string, days: number): string {
+  const next = new Date(`${date}T12:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + days);
+  return next.toISOString().slice(0, 10);
 }
 
 type ExpandedRow = { rowKey: string; fixtureId: string };

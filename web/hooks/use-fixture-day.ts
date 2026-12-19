@@ -15,6 +15,9 @@ const REFETCH_DELAY = 250;
 const MAX_TARGETED = 100;
 const REQUEST_TIMEOUT = 15_000;
 const MAX_RETRY_DELAY = 30_000;
+// Days already shown reappear at once while they reload; older copies would show old scores.
+const KEPT_DAYS = 5;
+const KEPT_DAY_AGE = 5 * 60_000;
 const SNAPSHOT_RETRY_DELAYS = [250, 500] as const;
 
 type DayState = {
@@ -26,6 +29,8 @@ type DayState = {
   refreshing: boolean;
   error: string | null;
 };
+
+type KeptDay = { day: FixtureDay; at: number };
 
 type FixtureChangeListener = (event: ProductEvent) => void;
 
@@ -71,6 +76,8 @@ function patchFreshness(groups: FixtureGroup[], event: ProductEvent, deadline: s
 
 export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListener, onSnapshotRecovery?: () => void) {
   const [state, setState] = useState<DayState>({ date, loadedDate: null, groups: null, checkpoint: null, loading: true, refreshing: false, error: null });
+  const kept = useRef(new Map<string, KeptDay>());
+  const prefetching = useRef<AbortController | null>(null);
   const versions = useRef(new Map<string, number>());
   const offsets = useRef(new Map<string, number>());
   const pending = useRef(new Set<string>());
@@ -103,11 +110,14 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     listener.current = onFixtureChange;
     snapshotRecovered.current = onSnapshotRecovery;
     hasError.current = state.error !== null;
+    if (state.loadedDate && state.groups) keepDay(kept.current, state.loadedDate, { groups: state.groups, checkpoint: state.checkpoint });
   });
 
-  const load = useCallback((background: boolean, afterCurrent = false): void => {
+  // latest waits for the newest committed data; otherwise the API may answer with
+  // a day a few changes behind, which the event stream brings up to date.
+  const load = useCallback((background: boolean, latest = false): void => {
     if ((snapshot.current || snapshotRetryTimer.current !== null) && background) {
-      snapshotDue.current ||= afterCurrent;
+      snapshotDue.current ||= latest;
       return;
     }
     clearSnapshotRetry();
@@ -122,19 +132,20 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     snapshot.current = controller;
     queueMicrotask(() => {
       if (snapshot.current !== controller) return;
+      const shown = keptDay(kept.current, date);
       setState((previous) => previous.date === date
         ? { ...previous, loading: previous.groups === null, refreshing: previous.groups !== null && !background, error: null }
         : {
             date,
-            loadedDate: null,
-            groups: null,
-            checkpoint: null,
-            loading: true,
-            refreshing: false,
+            loadedDate: shown ? date : null,
+            groups: shown?.groups ?? null,
+            checkpoint: shown?.checkpoint ?? null,
+            loading: !shown,
+            refreshing: shown !== null,
             error: null,
           });
     });
-    api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE }), requestSignal(controller))
+    api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE, ...(latest ? { fresh: "true" } : {}) }), requestSignal(controller))
       .then((day: FixtureDay) => {
         if (snapshot.current !== controller || controller.signal.aborted) return;
         snapshotRetries.current = 0;
@@ -173,7 +184,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   }, [clearSnapshotRetry, date, scheduleTargeted]);
 
   useEffect(() => {
-    loadLater.current = () => load(true);
+    loadLater.current = () => load(true, true);
     retryLoadLater.current = () => load(false);
   }, [load]);
 
@@ -188,6 +199,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
       clearSnapshotRetry();
       snapshot.current?.abort();
       targeted.current?.controller.abort();
+      prefetching.current?.abort();
       snapshot.current = null;
       snapshotDue.current = false;
       targeted.current = null;
@@ -202,7 +214,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     const ids = pending.current;
     if (ids.size === 0) return;
     pending.current = new Set();
-    if (ids.size > MAX_TARGETED) { load(true); return; }
+    if (ids.size > MAX_TARGETED) { load(true, true); return; }
     const controller = new AbortController();
     targeted.current = { controller, ids };
     api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE, fixtures: [...ids].join(",") }), requestSignal(controller))
@@ -302,9 +314,19 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   const retry = useCallback(() => {
     snapshotRetries.current = SNAPSHOT_RETRY_DELAYS.length;
     clearSnapshotRetry();
-    load(false);
+    load(false, true);
   }, [clearSnapshotRetry, load]);
-  const refresh = useCallback(() => { load(true); }, [load]);
+  const refresh = useCallback(() => { load(true, true); }, [load]);
+  /** Loads the day the user is heading for; only one such request is open at a time. */
+  const prefetch = useCallback((next: string) => {
+    prefetching.current?.abort();
+    if (document.hidden || keptDay(kept.current, next)) return;
+    const controller = new AbortController();
+    prefetching.current = controller;
+    api.fixtureDay(new URLSearchParams({ date: next, timezone: DISPLAY_TIME_ZONE }), requestSignal(controller))
+      .then((day) => { if (!controller.signal.aborted) keepDay(kept.current, next, day); })
+      .catch(() => undefined); // Opening the day loads it and reports any error.
+  }, []);
   const current = state.date === date
     ? state
     : {
@@ -325,7 +347,19 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
     live: current.checkpoint !== null && current.loadedDate === date,
     retry,
     refresh,
+    prefetch,
   };
+}
+
+function keptDay(days: Map<string, KeptDay>, date: string): FixtureDay | null {
+  const entry = days.get(date);
+  return entry && Date.now() - entry.at < KEPT_DAY_AGE ? entry.day : null;
+}
+
+function keepDay(days: Map<string, KeptDay>, date: string, day: FixtureDay) {
+  days.delete(date);
+  days.set(date, { day, at: Date.now() });
+  if (days.size > KEPT_DAYS) days.delete(days.keys().next().value!);
 }
 
 function idsOf(groups: FixtureGroup[], excluded: Set<string>): Set<string> {

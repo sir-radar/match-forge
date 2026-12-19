@@ -3,7 +3,6 @@ package sportybetdirect
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -400,7 +399,18 @@ func (c *Client) retryDelay(attempt int, rateLimited bool) time.Duration {
 	return time.Duration(float64(d) * jitter)
 }
 
+// getEnvelope performs one logical request and records its final outcome, whatever the failure,
+// so Health() never misses transport errors, timeouts or HTTP failures.
 func (c *Client) getEnvelope(ctx context.Context, path string, query url.Values) (RawEnvelope, RequestMetrics, error) {
+	env, metrics, err := c.requestEnvelope(ctx, path, query)
+	if err != nil {
+		err = odds.AsProviderError(ProviderName, err)
+	}
+	c.recordRequestOutcome(metrics, err)
+	return env, metrics, err
+}
+
+func (c *Client) requestEnvelope(ctx context.Context, path string, query url.Values) (RawEnvelope, RequestMetrics, error) {
 	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
@@ -448,7 +458,9 @@ func (c *Client) getEnvelope(ctx context.Context, path string, query url.Values)
 		if err != nil {
 			lastErr = err
 			metrics.Error = err.Error()
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// The HTTP client's own per-request timeout also reads as DeadlineExceeded; only a
+			// finished caller context makes another attempt pointless.
+			if ctx.Err() != nil {
 				return RawEnvelope{}, metrics, err
 			}
 			if attempt < maxRetries {
@@ -509,7 +521,6 @@ func (c *Client) getEnvelope(ctx context.Context, path string, query url.Values)
 				Message:  fmt.Sprintf("sportybet returned empty body on %s", path),
 			}
 			metrics.Error = err.Error()
-			c.recordRequestOutcome(metrics, err)
 			return RawEnvelope{}, metrics, err
 		}
 
@@ -523,7 +534,6 @@ func (c *Client) getEnvelope(ctx context.Context, path string, query url.Values)
 				Err:      err,
 			}
 			metrics.Error = perr.Error()
-			c.recordRequestOutcome(metrics, perr)
 			return RawEnvelope{}, metrics, perr
 		}
 
@@ -548,12 +558,10 @@ func (c *Client) getEnvelope(ctx context.Context, path string, query url.Values)
 			metrics.Error = lastErr.Error()
 			if rateLimited && attempt < maxRetries {
 				if serr := c.sleepCtx(ctx, c.retryDelay(attempt, true)); serr != nil {
-					c.recordRequestOutcome(metrics, serr)
 					return RawEnvelope{}, metrics, serr
 				}
 				continue
 			}
-			c.recordRequestOutcome(metrics, lastErr)
 			return RawEnvelope{}, metrics, lastErr
 		}
 
@@ -565,20 +573,18 @@ func (c *Client) getEnvelope(ctx context.Context, path string, query url.Values)
 				Message:  fmt.Sprintf("sportybet response missing data field on %s", path),
 			}
 			metrics.Error = err.Error()
-			c.recordRequestOutcome(metrics, err)
 			return RawEnvelope{}, metrics, err
 		}
 
 		metrics.Error = ""
-		c.recordRequestOutcome(metrics, nil)
 		return env, metrics, nil
 	}
 
-	c.recordRequestOutcome(metrics, lastErr)
 	return RawEnvelope{}, metrics, lastErr
 }
 
 // FetchUpcomingEvents pages through factsCenter/pcUpcomingEvents and deduplicates by eventId.
+// When a later page fails after its retries, the events already read are returned with the error.
 func (c *Client) FetchUpcomingEvents(ctx context.Context, timelineHours int, marketIDs string, maxPages int) ([]RawEvent, []RequestMetrics, error) {
 	if strings.TrimSpace(marketIDs) == "" {
 		marketIDs = c.MarketIDs
@@ -616,7 +622,7 @@ func (c *Client) FetchUpcomingEvents(ctx context.Context, timelineHours int, mar
 		env, metrics, err := c.getEnvelope(ctx, "factsCenter/pcUpcomingEvents", q)
 		allMetrics = append(allMetrics, metrics)
 		if err != nil {
-			return nil, allMetrics, err
+			return eventsInOrder(order, seen), allMetrics, err
 		}
 
 		var payload rawUpcomingData
@@ -629,7 +635,7 @@ func (c *Client) FetchUpcomingEvents(ctx context.Context, timelineHours int, mar
 				Err:      err,
 			}
 			allMetrics[len(allMetrics)-1].Error = perr.Error()
-			return nil, allMetrics, perr
+			return eventsInOrder(order, seen), allMetrics, perr
 		}
 
 		pageEvents := 0
@@ -671,11 +677,15 @@ func (c *Client) FetchUpcomingEvents(ctx context.Context, timelineHours int, mar
 		}
 	}
 
+	return eventsInOrder(order, seen), allMetrics, nil
+}
+
+func eventsInOrder(order []string, byID map[string]RawEvent) []RawEvent {
 	out := make([]RawEvent, 0, len(order))
 	for _, id := range order {
-		out = append(out, seen[id])
+		out = append(out, byID[id])
 	}
-	return out, allMetrics, nil
+	return out
 }
 
 // FetchEventDetail retrieves full market coverage for a single eventId.
@@ -826,7 +836,7 @@ func (c *Client) FetchSoccerDayOdds(ctx context.Context, startUTC, endUTC time.T
 		}
 	}
 	rawEvents, _, err := c.FetchUpcomingEvents(ctx, horizonHours, c.MarketIDs, c.MaxPages)
-	if err != nil {
+	if err != nil && len(rawEvents) == 0 {
 		return odds.DayOddsSnapshot{}, err
 	}
 
@@ -857,6 +867,7 @@ func (c *Client) FetchSoccerDayOdds(ctx context.Context, startUTC, endUTC time.T
 		FetchedAt:   fetchedAt,
 		ProcessedAt: fetchedAt,
 		Cached:      false,
+		Partial:     err != nil,
 		Events:      events,
 	}
 	c.healthMu.Lock()

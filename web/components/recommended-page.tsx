@@ -4,13 +4,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type {
   Fixture,
-  ProbabilityOnlyFixture,
   RecommendedDayResponse,
   RecommendedFeaturePick,
   RecommendedFixtureCard,
   RecommendedOddsProviderStatus,
   RecommendedSelection,
 } from "@/lib/contracts";
+import { formatCompetitionDisplayName } from "@/lib/competition-display";
 import { DISPLAY_TIME_ZONE, dayLabel, displayDay, isDateOnlyKickoff, validDay } from "@/lib/display-date";
 import {
   isFinalSettlementStatus,
@@ -58,19 +58,28 @@ function maxCardEV(card: RecommendedFixtureCard): number {
   return card.selections.reduce((best, s) => Math.max(best, s.estimated_ev_pct), -1000);
 }
 
+const ODDS_FAILURE_REASONS: Record<string, string> = {
+  timeout: "SportyBet NG took too long to answer.",
+  network_error: "MatchForge could not reach SportyBet NG.",
+};
+
 function providerAlertMessage(provider: RecommendedOddsProviderStatus): { title: string; detail: string } | null {
-  if (provider.status === "OK") return null;
+  const reason = ODDS_FAILURE_REASONS[provider.code ?? ""] ?? provider.message ?? "SportyBet NG did not return prices.";
   switch (provider.status) {
+    case "OK":
+      return provider.code
+        ? { title: "Showing the last confirmed SportyBet NG odds", detail: `The latest refresh did not complete. ${reason}` }
+        : null;
     case "EXPIRED":
       return {
         title: "SportyBet NG Direct feed unavailable",
-        detail: "SportyBet NG odds could not be verified. MatchForge predictions and High Probability Markets continue operating normally below.",
+        detail: "SportyBet NG odds could not be verified. Picks appear here once their odds are confirmed.",
       };
     case "AUTH_FAILED":
     case "UNCONFIGURED":
       return {
         title: "SportyBet NG Direct unconfigured",
-        detail: "SportyBet NG Direct odds retrieval is currently unavailable. Probability-qualified fixtures are listed separately without verified odds.",
+        detail: "SportyBet NG odds cannot be retrieved, so no pick can be confirmed.",
       };
     case "RATE_LIMITED":
       return {
@@ -78,11 +87,22 @@ function providerAlertMessage(provider: RecommendedOddsProviderStatus): { title:
         detail: "Too many odds requests in a short window. Please wait a moment before refreshing.",
       };
     default:
-      return {
-        title: "SportyBet NG odds temporarily unavailable",
-        detail: provider.message ?? "SportyBet NG Direct did not return live prices. Probability-qualified fixtures remain available below.",
-      };
+      return { title: "SportyBet NG odds temporarily unavailable", detail: reason };
   }
+}
+
+/** Published picks whose odds do not currently qualify; the API leaves them out of the lists. */
+function unavailableOddsDetail(data: RecommendedDayResponse): string {
+  if (data.summary.qualifying_fixtures === 0) {
+    return `No fixtures on ${data.date} currently meet MatchForge's qualifying probability thresholds.`;
+  }
+  return data.odds_provider.status === "OK"
+    ? `Qualifying High Probability Markets exist for this date, but none has a current SportyBet NG price of ${(data.min_recommended_odds ?? 1.08).toFixed(2)} or higher.`
+    : "Qualifying High Probability Markets exist for this date, but their SportyBet NG odds could not be confirmed. They return when the odds do.";
+}
+
+function competitionLabel(competition: { country: string; name: string }): string {
+  return formatCompetitionDisplayName(competition.country, competition.name);
 }
 
 export function RecommendedPage() {
@@ -90,7 +110,6 @@ export function RecommendedPage() {
   const [activeTab, setActiveTab] = useState<RecommendedTab>("standard");
   const [sortMode, setSortMode] = useState<SortMode>("published_order");
   const [competitionFilter, setCompetitionFilter] = useState<string>("ALL");
-  const [showProbOnly, setShowProbOnly] = useState<boolean>(false);
   const [data, setData] = useState<RecommendedDayResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -181,10 +200,10 @@ export function RecommendedPage() {
     if (!data) return [];
     const seen = new Map<string, string>();
     for (const card of data.fixtures) {
-      seen.set(card.competition.id, card.competition.name);
+      seen.set(card.competition.id, competitionLabel(card.competition));
     }
     for (const fp of data.feature_picks) {
-      seen.set(fp.competition.id, fp.competition.name);
+      seen.set(fp.competition.id, competitionLabel(fp.competition));
     }
     return Array.from(seen.entries())
       .map(([id, name]) => ({ id, name }))
@@ -215,7 +234,7 @@ export function RecommendedPage() {
         case "kickoff":
           return Date.parse(a.fixture.kickoff_at) - Date.parse(b.fixture.kickoff_at);
         case "competition": {
-          const cmp = a.competition.name.localeCompare(b.competition.name);
+          const cmp = competitionLabel(a.competition).localeCompare(competitionLabel(b.competition));
           return cmp !== 0 ? cmp : maxCardOdds(b) - maxCardOdds(a);
         }
         case "highest_odds":
@@ -412,7 +431,7 @@ export function RecommendedPage() {
                 onChange={(e) => setCompetitionFilter(e.target.value)}
                 className="rounded border border-mf-high bg-mf-container px-2 py-1 text-mf-ink"
               >
-                <option value="ALL">All competitions ({data.fixtures.length})</option>
+                <option value="ALL">All competitions ({activeTab === "standard" ? data.fixtures.length : data.feature_picks.length})</option>
                 {competitions.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -510,18 +529,14 @@ export function RecommendedPage() {
         </div>
       )}
 
-      {activeTab === "standard" && isPublished && visibleFixtures.length === 0 && !loading && (
+      {data && activeTab === "standard" && isPublished && visibleFixtures.length === 0 && !loading && (
         <EmptyState
           title={
-            data?.summary.qualifying_fixtures === 0
+            data.summary.qualifying_fixtures === 0
               ? "No qualifying High Probability Markets"
               : "No SportyBet NG verified recommendations"
           }
-          detail={
-            data?.summary.qualifying_fixtures === 0
-              ? `No fixtures on ${data?.date ?? date} currently meet MatchForge's qualifying probability thresholds.`
-              : "Qualifying High Probability Markets exist for this date, but no valid fresh SportyBet NG odds could be matched."
-          }
+          detail={unavailableOddsDetail(data)}
         />
       )}
 
@@ -554,7 +569,7 @@ export function RecommendedPage() {
                 </div>
                 <div className="mt-3">
                   <p className="text-xs font-medium text-mf-muted">
-                    {fp.competition.name} · {formatTime(fp.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
+                    {competitionLabel(fp.competition)} · {formatTime(fp.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
                     <span className="font-mono">{fp.fixture.status}</span>
                     {isFinalSettlementStatus(fp.fixture.status) &&
                       fp.fixture.home_score !== null &&
@@ -590,7 +605,7 @@ export function RecommendedPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-mf-high pb-3">
                 <div>
                   <p className="text-xs font-medium text-mf-muted">
-                    {card.competition.name} · {formatTime(card.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
+                    {competitionLabel(card.competition)} · {formatTime(card.fixture.kickoff_at)} ({DISPLAY_TIME_ZONE}) ·{" "}
                     <span className="font-mono">{card.fixture.status}</span>
                     {isFinalSettlementStatus(card.fixture.status) &&
                       card.fixture.home_score !== null &&
@@ -621,47 +636,6 @@ export function RecommendedPage() {
               </div>
             </article>
           ))}
-        </div>
-      )}
-
-      {activeTab === "standard" && data && data.probability_only_fixtures.length > 0 && (
-        <div className="rounded-xl border border-mf-high bg-mf-low p-4">
-          <button
-            type="button"
-            onClick={() => setShowProbOnly((v) => !v)}
-            className="flex w-full items-center justify-between text-left text-sm font-semibold text-mf-ink"
-          >
-            <span>
-              Probability-qualified without verified SportyBet NG odds (
-              {data.probability_only_fixtures.length})
-            </span>
-            <span className="font-mono text-xs text-mf-muted">
-              {showProbOnly ? "Hide" : "Show"}
-            </span>
-          </button>
-          {showProbOnly && (
-            <ul className="mt-3 divide-y divide-mf-high text-xs">
-              {data.probability_only_fixtures.map((item: ProbabilityOnlyFixture) => (
-                <li key={item.fixture.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <div>
-                    <span className="font-semibold text-mf-ink">
-                      {item.fixture.home.name} vs {item.fixture.away.name}
-                    </span>{" "}
-                    <span className="text-mf-muted">· {item.competition.name}</span>
-                    <div className="text-mf-muted">{item.reason}</div>
-                  </div>
-                  <div className="text-right font-mono text-mf-muted">
-                    <div>{item.qualifying_markets_count} qualifying</div>
-                    {item.top_market_label && (
-                      <div>
-                        Top: {item.top_market_label} ({item.top_probability_pct.toFixed(1)}%)
-                      </div>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       )}
 

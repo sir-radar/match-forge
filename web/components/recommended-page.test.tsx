@@ -274,7 +274,11 @@ describe("RecommendedPage", () => {
     expect(screen.getByText("#1 of 5 eligible")).toBeInTheDocument();
     expect(screen.getAllByText("Why this pick?")).toHaveLength(2);
     expect(screen.getByText(/Chosen ahead of Both Teams to Score/)).toBeInTheDocument();
-    expect(screen.getByText(/Probability-qualified without verified SportyBet NG odds \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText(/^England — Premier League ·/)).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "England — Premier League" })).toBeInTheDocument();
+    // A fixture without qualified odds is never listed, even if a response carries one.
+    expect(baseResponse().probability_only_fixtures).toHaveLength(1);
+    expect(screen.queryByText(/without verified SportyBet NG odds/)).not.toBeInTheDocument();
   });
 
   it("shows clear degraded banner when SportyBet NG Direct feed is unavailable", async () => {
@@ -305,6 +309,17 @@ describe("RecommendedPage", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("SportyBet NG Direct feed unavailable"));
     expect(screen.getByText("No SportyBet NG verified recommendations")).toBeInTheDocument();
+  });
+
+  it("keeps confirmed picks and names the cause when a refresh fails, and labels a missing country", async () => {
+    const response = baseResponse();
+    response.odds_provider = { ...response.odds_provider, code: "timeout", cached: true };
+    response.fixtures[0].competition = { ...response.fixtures[0].competition, country: "" };
+    vi.spyOn(api, "recommendedDay").mockResolvedValue(response);
+    render(<RecommendedPage />);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/last confirmed SportyBet NG odds.*took too long/));
+    expect(screen.getAllByTestId("recommended-selection")).toHaveLength(2);
+    expect(screen.getByText(/^Country unavailable — Premier League ·/)).toBeInTheDocument();
   });
 
   it("keeps Refresh odds enabled when clicking Today while already on today", async () => {
@@ -743,7 +758,7 @@ describe("RecommendedPage", () => {
     expect(screen.getByText("Not 2")).toBeInTheDocument();
   });
 
-  it("renders stale odds reason clearly, identifies SportyBet NG Direct, and never mentions retired providers", async () => {
+  it("shows an empty state, not an error, when no pick has qualified odds, identifies SportyBet NG Direct, and never mentions retired providers", async () => {
     const staleResp = baseResponse({
       odds_provider: {
         provider: "sportybet_direct",
@@ -777,8 +792,8 @@ describe("RecommendedPage", () => {
     const { container } = render(<RecommendedPage />);
     await waitFor(() => expect(screen.getByText("No SportyBet NG verified recommendations")).toBeInTheDocument());
     expect(screen.getByText(/High Probability Markets · SportyBet NG \(Direct\)/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Probability-qualified without verified SportyBet NG odds/ }));
-    expect(screen.getByText(/SportyBet NG odds were older than the freshness threshold\./)).toBeInTheDocument();
+    expect(screen.getByText(/none has a current SportyBet NG price of 1\.08 or higher/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(container.textContent ?? "").not.toMatch(/oddsrelay|oddfeeds/i);
   });
 });
