@@ -786,6 +786,11 @@ def build_parser() -> argparse.ArgumentParser:
     sw_standings.add_argument("--report", action="store_true")
     sw_standings.add_argument("--dry-run", action="store_true")
     sw_standings.add_argument("--recover", action="store_true")
+    sw_standings.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     review = commands.add_parser("provider-mapping-review")
     review.add_argument("--provider", choices=("fotmob", "pitchapi"))
     review.add_argument("--limit", type=int, default=100)
@@ -2445,7 +2450,7 @@ def _run_soccerway_standings(args: argparse.Namespace) -> int:
                     soccerway_client=sw_client,
                     api_football_client=af_client,
                     football_data_client=fd_client,
-                    data_root=getattr(args, "data_root", None),
+                    data_root=args.data_root,
                     limit=None if args.all else args.limit,
                     competition=args.competition,
                     delay_seconds=max(0, args.delay_ms) / 1000.0,

@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+
 from scripts.release_operation_worker import Block, Worker
 
 
@@ -150,6 +152,12 @@ def test_recover_standings_batch_sets_autocommit_and_accumulates(
         conns.append(c)
         return c
 
+    roots: list[Path] = []
+
+    def _recover(_db: object, *, data_root: Path, **_kw: object) -> dict[str, object]:
+        roots.append(data_root)
+        return next(batches)
+
     batches = iter(
         [
             {"planned": 2, "attempted": 2, "recovered": 1, "rejected": 1, "failed": 0, "by_provider": {"soccerway": 1}, "results": []},
@@ -177,7 +185,7 @@ def test_recover_standings_batch_sets_autocommit_and_accumulates(
     monkeypatch.setitem(
         sys.modules,
         "football.product.soccerway_standings",
-        SimpleNamespace(recover_standings=lambda _db, **_kw: next(batches)),
+        SimpleNamespace(recover_standings=_recover),
     )
     monkeypatch.setitem(
         sys.modules,
@@ -191,7 +199,9 @@ def test_recover_standings_batch_sets_autocommit_and_accumulates(
     )
 
     worker = Worker.__new__(Worker)
-    worker.directory = tmp_path
+    worker.directory = tmp_path / ".local/release-agent"
+    worker.agent = SimpleNamespace(config=SimpleNamespace(workspace=tmp_path))
+    worker.now = lambda: datetime.now(UTC)
     worker.environment = {"DATABASE_URL": "postgresql://unused"}
     worker.connect = _connect  # type: ignore[method-assign]
     worker.save = lambda _key, _p: None  # type: ignore[method-assign]
@@ -201,6 +211,8 @@ def test_recover_standings_batch_sets_autocommit_and_accumulates(
     assert worker.recover_standings_batch({"id": "standings-test"}, progress, {"sha": "abc"}) is False
     assert conns[0].autocommit is True
     assert worker.recover_standings_batch({"id": "standings-test"}, progress, {"sha": "abc"}) is True
+    # Registered originals go to the shared store, never the release folder the worker runs in.
+    assert roots == [tmp_path / ".local/football-data"] * 2
     assert progress["totals"] == {
         "batches": 2,
         "attempted": 2,

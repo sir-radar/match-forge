@@ -1671,6 +1671,14 @@ class Worker:
                 status="RETRY_SCHEDULED", next_attempt_at=iso(self.now() + timedelta(seconds=delay))
             )
 
+    def data_root(self) -> Path:
+        """The operating data folder. Workers run from a release folder, which is deleted later."""
+        root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
+        if root.is_absolute():
+            return root
+        workspace: Path = getattr(self.agent.config, "workspace", self.directory.parent.parent)
+        return workspace / root
+
     def connect(
         self,
         *,
@@ -2098,10 +2106,7 @@ class Worker:
             "Refreshing curated competition and team identity aliases.",
             total_units=4,
         )
-        data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
-        if not data_root.is_absolute():
-            workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
-            data_root = workspace / data_root
+        data_root = self.data_root()
         try:
             with self.connect(read_only=False, statement_timeout="120s", lock_timeout="5s") as db:
                 aliases = refresh_identity_aliases(db)
@@ -2761,6 +2766,7 @@ class Worker:
                 fd_client = FootballDataOrgClient(fd_token) if fd_token else None
                 summary = recover_standings(
                     db,
+                    data_root=self.data_root(),
                     soccerway_client=sw_client,
                     api_football_client=af_client,
                     football_data_client=fd_client,
@@ -4382,10 +4388,7 @@ class Worker:
         policy = integrity_policies.load_policy(
             self.reviewed_input(operation, running, integrity_policies.POLICY_V1)
         )
-        data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
-        if not data_root.is_absolute():
-            workspace = getattr(self.agent.config, "workspace", self.directory.parent.parent)
-            data_root = workspace / data_root
+        data_root = self.data_root()
         with psycopg.connect(
             self.environment["DATABASE_URL"],
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
