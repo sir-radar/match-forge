@@ -217,6 +217,7 @@ def test_discover_external_drives_and_revalidate_destination(
         return subprocess.CompletedProcess(cmd, 0, info_plist, b"")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    assert Restic.identity_timeout is None
     drives = discover_external_drives("ext-uuid-1")
     assert len(drives) == 1
     assert drives[0]["volume_name"] == "MatchForge SSD"
