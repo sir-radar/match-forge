@@ -261,14 +261,41 @@ export class BackupRequestError extends Error {
   constructor(message: string, readonly ownerLocked = false) { super(message); }
 }
 
+function backupOperation(path: string): string {
+  const endpoint = path.split("?")[0];
+  const labels: Record<string, string> = {
+    "backup": "queue the backup",
+    "backup/preview": "check the destination, recovery files and available space",
+    "backup/destination/check": "test the external-drive connection",
+    "backup/schedule": "save the backup schedule",
+    "backup/retention": "save the retention policy",
+    "backup/retention/preview": "preview retention changes",
+    "backup/jobs": "load backup history",
+  };
+  if (labels[endpoint]) return labels[endpoint];
+  const jobAction = endpoint.match(/^backup\/jobs\/[0-9a-f-]+\/(pause|resume|cancel|retry|protection)$/i);
+  if (jobAction) {
+    return jobAction[1] === "protection" ? "update backup protection" : `${jobAction[1]} this backup`;
+  }
+  if (/^backup\/jobs\/[0-9a-f-]+\/log$/i.test(endpoint)) return "load the backup log";
+  if (/^backup\/jobs\/[0-9a-f-]+$/i.test(endpoint)) return "load backup details";
+  return "complete this backup request";
+}
+
 async function call<T>(path: string, parse: (value: unknown) => T, body?: object): Promise<T> {
-  return adminJsonRequest(`backup${path}`, {
+  const endpoint = `backup${path}`;
+  const operation = backupOperation(endpoint);
+  const queued = endpoint === "backup";
+  return adminJsonRequest(endpoint, {
     init: {
       method: body ? "POST" : "GET",
       ...(body ? { body: JSON.stringify(body) } : {}),
     },
     parse,
-    fallbackError: (status) => `The request failed (HTTP ${status}).`,
+    fallbackError: (status) => `The backup request failed (HTTP ${status}).`,
+    networkError: queued
+      ? `The connection to Backup & Recovery was interrupted while trying to ${operation}. Refresh the backup status before submitting again; the request may already have been queued.`
+      : `The connection to Backup & Recovery was interrupted while trying to ${operation}. Check the current backup status before retrying.`,
     createError: (message, _code, status) =>
       new BackupRequestError(
         message.charAt(0).toUpperCase() + message.slice(1),
