@@ -39,7 +39,7 @@ function Destination({ initial }: { initial: BackupView["destination"] }) {
     </dl>
     <Problem>{error}</Problem>
     <button type="button" className="mf-button justify-self-start" disabled={pending !== null}
-      onClick={() => void run("check", backupApi.checkDestination).then((result) => { if (result) setCheck(result); })}>{pending ? "Testing…" : "Test connection"}</button>
+      onClick={() => void run("destination-check", backupApi.checkDestination).then((result) => { if (result) setCheck(result); })}>{pending ? "Testing…" : "Test connection"}</button>
     <p className="mf-muted text-sm">The destination and its keys are set in the server configuration, never in the browser.</p>
   </section>;
 }
