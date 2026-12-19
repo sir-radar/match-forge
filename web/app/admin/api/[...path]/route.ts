@@ -184,7 +184,9 @@ function backupFailureMessage(path: string, method: AdminMethod, error: unknown)
 }
 
 function unreachable(error: unknown, path: string, method: AdminMethod) {
-  const timeout = error instanceof DOMException && error.name === "TimeoutError";
+  const transportCode = errorCode(error);
+  const timeout = errorName(error) === "TimeoutError" ||
+    transportCode === "ETIMEDOUT" || transportCode === "UND_ERR_CONNECT_TIMEOUT";
   if (timeout && path === "external-sources/predictz/import-html") {
     return denied(504, "timeout", "PredictZ HTML import timed out before completing. Check the import status before retrying the upload.");
   }
