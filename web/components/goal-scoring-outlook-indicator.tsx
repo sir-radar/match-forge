@@ -8,8 +8,8 @@ function formatPct(value: number) {
 }
 
 function outlookHeading(outlook: FixtureGoalScoringOutlook, hasProbabilities: boolean) {
-  if (outlook.direction === "OVER_2_5") return "Goal-scoring outlook: High";
-  if (outlook.direction === "UNDER_2_5") return "Goal-scoring outlook: Low";
+  if (outlook.direction === "OVER_2_5") return "Goal-scoring outlook: Over 2.5";
+  if (outlook.direction === "UNDER_2_5") return "Goal-scoring outlook: Under 2.5";
   return hasProbabilities ? "Goal-scoring outlook: Neutral" : "Goal-scoring outlook: Unavailable";
 }
 
@@ -76,8 +76,6 @@ export function GoalScoringOutlookIndicator({ outlook }: { outlook: FixtureGoalS
 
   const over25 = outlook.over_2_5_probability;
   const under25 = outlook.under_2_5_probability;
-  const over35 = outlook.over_3_5_probability;
-  const expectedTotal = outlook.expected_total_goals;
   const hasProbabilities = typeof over25 === "number" && typeof under25 === "number";
   const isOver = outlook.direction === "OVER_2_5";
   const isUnder = outlook.direction === "UNDER_2_5";
@@ -151,18 +149,6 @@ export function GoalScoringOutlookIndicator({ outlook }: { outlook: FixtureGoalS
                 <span>Under 2.5 probability</span>
                 <b>{formatPct(under25)}</b>
               </span>
-              {typeof over35 === "number" && (
-                <span className="goal-outlook-tooltip-row">
-                  <span>Over 3.5 probability</span>
-                  <b>{formatPct(over35)}</b>
-                </span>
-              )}
-              {typeof expectedTotal === "number" && (
-                <span className="goal-outlook-tooltip-row">
-                  <span>Expected total goals</span>
-                  <b>{expectedTotal.toFixed(1)}</b>
-                </span>
-              )}
             </span>
           ) : (
             <span className="goal-outlook-tooltip-note">
@@ -172,7 +158,7 @@ export function GoalScoringOutlookIndicator({ outlook }: { outlook: FixtureGoalS
             </span>
           )}
           <span className="goal-outlook-tooltip-note">
-            Primary direction uses the 2.5-goal threshold (≥{confidencePct}% probability). Over 3.5 indicates additional high-scoring potential.
+            Based on MatchForge&apos;s pre-match 2.5-goal threshold (≥{confidencePct}% probability).
           </span>
         </span>
       )}

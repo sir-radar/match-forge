@@ -151,17 +151,14 @@ describe("GoalScoringOutlookIndicator", () => {
 
     fireEvent.mouseEnter(indicator);
     const tooltip = screen.getByTestId("goal-scoring-outlook-tooltip");
-    expect(tooltip.textContent).toContain("Goal-scoring outlook: High");
+    expect(tooltip.textContent).toContain("Goal-scoring outlook: Over 2.5");
     expect(tooltip.textContent).toContain("Over 2.5 probability");
     expect(tooltip.textContent).toContain("72%");
     expect(tooltip.textContent).toContain("Under 2.5 probability");
     expect(tooltip.textContent).toContain("28%");
-    expect(tooltip.textContent).toContain("Over 3.5 probability");
-    expect(tooltip.textContent).toContain("49%");
-    expect(tooltip.textContent).toContain("Expected total goals");
-    expect(tooltip.textContent).toContain("3.1");
     expect(tooltip.textContent).toContain("2.5-goal threshold");
-    expect(tooltip.textContent).toContain("Over 3.5");
+    expect(tooltip.textContent).not.toContain("Over 3.5");
+    expect(tooltip.textContent).not.toContain("Expected total goals");
 
     fireEvent.keyDown(indicator, { key: "Escape" });
     expect(screen.queryByTestId("goal-scoring-outlook-tooltip")).toBeNull();
