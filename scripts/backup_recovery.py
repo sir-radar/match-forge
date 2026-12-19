@@ -38,6 +38,7 @@ from scripts.capture_architecture_v2_baseline import file_sha256 as digest_file
 from scripts.recovery_dispositions import disposition_records
 from scripts.recovery_files import (
     capture_files,
+    registered_file_size,
     registered_files,
     regular_file,
     repository_source_root,
@@ -232,10 +233,11 @@ def recovery_estimate(
             extra["preflight_excluded_sha256"] = checked["excluded_sha256"]
         elif recovery_plan is None:
             refs = registered_files(connection, data_root, repository_root=source_root)
+            directories: dict[tuple[Path, str], str] = {}
             referenced_bytes = sum(
-                regular_file(data_root if ref.root == "data" else source_root, ref.path)
-                .stat()
-                .st_size
+                registered_file_size(
+                    data_root if ref.root == "data" else source_root, ref.path, directories
+                )
                 for ref in refs
             )
             referenced_files = len(refs)

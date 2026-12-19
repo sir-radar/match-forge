@@ -10,7 +10,7 @@ import stat
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,16 @@ class FileReference:
         if self.sha256 is not None and not SHA256_PATTERN.fullmatch(self.sha256):
             raise ValueError("invalid registered checksum")
 
+    def registered_by(self, registrations: tuple[dict[str, Any], ...]) -> FileReference:
+        """This reference with other owners. Its path and checksum are already validated, and
+        validating hundreds of thousands of them again is most of a preflight's work."""
+        copied = object.__new__(FileReference)
+        copied.__dict__.update(self.__dict__, registrations=registrations)
+        return copied
+
+
+_registration_order = json.JSONEncoder(sort_keys=True).encode
+
 
 def repository_source_root(default: Path) -> Path:
     """Find registered originals when application code runs from a release copy."""
@@ -59,8 +69,7 @@ def protected_recovery_file(path: Path, default: Path) -> Path:
     return regular_file(root, path.absolute().relative_to(root).as_posix())
 
 
-def regular_file(root: Path, relative: str) -> Path:
-    validate_relative_posix_path(relative)
+def _path_without_symlinks(root: Path, relative: str) -> Path:
     current = root
     if current.is_symlink():
         raise ValueError("symlink recovery root")
@@ -68,10 +77,38 @@ def regular_file(root: Path, relative: str) -> Path:
         current /= part
         if current.is_symlink():
             raise ValueError("symlink recovery dependency")
+    return current
+
+
+def regular_file(root: Path, relative: str) -> Path:
+    validate_relative_posix_path(relative)
+    current = _path_without_symlinks(root, relative)
     current.resolve().relative_to(root.resolve())
     if not stat.S_ISREG(current.stat().st_mode):
         raise ValueError("recovery dependency is not a regular file")
     return current
+
+
+def registered_file_size(
+    root: Path, relative: str, directories: dict[tuple[Path, str], str]
+) -> int:
+    """Size of one dependency, under the same rules as ``regular_file``.
+
+    ``relative`` is a path a ``FileReference`` has already validated. ``directories`` keeps
+    the parents already proven free of symlinks, so checking hundreds of thousands of files
+    inspects each directory once, not once per file. Capture still checks every file alone.
+    """
+    parent, _, name = relative.rpartition("/")
+    directory = directories.get((root, parent))
+    if directory is None:
+        directory = str(_path_without_symlinks(root, parent))
+        directories[root, parent] = directory
+    found = os.lstat(f"{directory}/{name}")
+    if stat.S_ISLNK(found.st_mode):
+        raise ValueError("symlink recovery dependency")
+    if not stat.S_ISREG(found.st_mode):
+        raise ValueError("recovery dependency is not a regular file")
+    return found.st_size
 
 
 def unique_references(references: Iterable[FileReference]) -> list[FileReference]:
@@ -102,12 +139,9 @@ def unique_references(references: Iterable[FileReference]) -> list[FileReference
             )
         result[key] = ref
     return [
-        replace(
-            ref,
-            registrations=tuple(
-                sorted(ref.registrations, key=lambda r: json.dumps(r, sort_keys=True))
-            ),
-        )
+        ref
+        if len(ref.registrations) < 2
+        else ref.registered_by(tuple(sorted(ref.registrations, key=_registration_order)))
         for ref in sorted(result.values(), key=lambda ref: (ref.root, ref.path))
     ]
 
@@ -393,7 +427,7 @@ def _snapshot_files(
                     if ref.sha256 is None
                     else ("PHYSICAL" if ref.sha256 == digest else "LOGICAL_IDENTITY")
                 )
-            references.append(replace(ref, registrations=(owner,)))
+            references.append(ref.registered_by((owner,)))
         except (OSError, ValueError, KeyError, TypeError) as error:
             _unresolved_reference(
                 unresolved,
@@ -484,7 +518,7 @@ def source_files(
         }
         try:
             ref = _source_reference(root, row[:9], manifests)
-            refs.append(replace(ref, registrations=(owner,)))
+            refs.append(ref.registered_by((owner,)))
         except (OSError, ValueError, KeyError, TypeError) as error:
             _unresolved_reference(
                 unresolved, {"registration": owner, "sha256": row[6], "size": row[7]}, error
