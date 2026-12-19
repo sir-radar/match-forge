@@ -10,12 +10,14 @@ import { FakeEventSource } from "@/test-utils/fake-event-source";
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 const calls: { path: string; body: unknown }[] = [];
+const requests: { path: string; signal: AbortSignal | null | undefined }[] = [];
 let answers: Record<string, () => Response>;
 const idle = { ...fixture, active: null };
 const detail = { ...fixture.latest, job: null, attempts: [], events: [], destination: fixture.destination.configured, verification: null, retention_reason: "LAST_VERIFIED" };
 
 beforeEach(() => {
   calls.length = 0;
+  requests.length = 0;
   FakeEventSource.instances = [];
   answers = {
     "/admin/api/backup/jobs": () => Response.json({ backups: [fixture.latest], total: 1, page: 1, page_size: 20 }),
@@ -24,6 +26,7 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.split("?")[0]!;
+    requests.push({ path, signal: init?.signal });
     if (init?.method === "POST") calls.push({ path, body: JSON.parse(init.body as string) });
     return answers[path]?.() ?? Response.json({ error: "unexpected request" }, { status: 500 });
   }));
@@ -95,6 +98,7 @@ it("blocks a start that the preflight refuses and shows detected drives", async 
   show(idle);
   await userEvent.click(screen.getByRole("button", { name: "Back up now" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Connect the enrolled external drive");
+  expect(requests.find((request) => request.path === "/admin/api/backup/preview")?.signal).toBeUndefined();
   const dialog = screen.getByRole("dialog", { name: "Back up now" });
   expect(within(dialog).getByText("/Volumes/MatchForge Backup/MatchForgeBackup")).toBeVisible();
   expect(within(dialog).getByText(/Other SSD/)).toBeVisible();
