@@ -150,7 +150,9 @@ function FixtureCount({ date, groups, state }: { date: string; groups: FixtureGr
   const count = fixtureCount(groups);
   const showingPreviousDate = state.loadedDate !== null && state.loadedDate !== date;
   const label = state.data === null
-    ? "Loading fixture count…"
+    ? state.error
+      ? "Fixture count unavailable"
+      : `Loading fixtures for ${date}…`
     : showingPreviousDate && state.refreshing
       ? `Loading fixtures for ${date}… (showing ${state.loadedDate})`
       : showingPreviousDate
@@ -216,7 +218,7 @@ function possibleFixtureDuplicates(groups: FixtureGroup[]) {
 
 function FixtureResults({ date, state, expanded, setExpanded, groups, changes, now, competitionIntegrity }: { date: string; state: FixtureDayState; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number; competitionIntegrity: CompetitionIntegrityControls }) {
   const possibleDuplicates = useMemo(() => possibleFixtureDuplicates(state.data ?? []), [state.data]);
-  if (state.loading) return <ResourceLoading label="Loading fixtures" />;
+  if (state.loading) return <ResourceLoading label={`Loading fixtures for ${date}…`} />;
   if (state.error && state.data === null) return <ResourceError message={state.error} retry={state.retry} />;
   const staleDateBanner = state.error
     ? state.loadedDate && state.loadedDate !== date

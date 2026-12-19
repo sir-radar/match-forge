@@ -574,9 +574,7 @@ def test_operational_sync_score_only_skips_mapping_insert_for_feed_origin(
     fixture_id = UUID("00000000-0000-0000-0000-000000000021")
     snapshot_id = UUID("00000000-0000-0000-0000-000000000022")
     conn = Mock()
-    sync = OperationalProviderSync(
-        conn, tmp_path, provider_code="soccervital", score_only=True
-    )
+    sync = OperationalProviderSync(conn, tmp_path, provider_code="soccervital", score_only=True)
     monkeypatch.setattr(
         "football.product.operational_provider_sync.origin_fixture",
         lambda *_a, **_kw: (fixture_id, "api_football match ID, both team names and kickoff agree"),
@@ -617,3 +615,179 @@ def test_operational_sync_score_only_skips_mapping_insert_for_feed_origin(
             "reason": "feed_origin_missing_mapping",
         }
     ]
+
+
+def test_operational_route_cross_targets_links_unambiguous_and_skips_ambiguous() -> None:
+    from unittest.mock import patch
+
+    from football.product.result_recovery import operational_route
+    from football.providers.pitchapi import PitchApiFixture
+
+    comp_id, home_id, away_id = "c1", "h1", "a1"
+    cross_key = (comp_id, home_id, away_id)
+    target_day = date(2026, 12, 18)
+
+    def _obs(match_id: str, home_score: int, away_score: int) -> PitchApiFixture:
+        return PitchApiFixture(
+            provider_match_id=match_id,
+            provider_competition_id=comp_id,
+            provider_home_team_id=home_id,
+            provider_away_team_id=away_id,
+            home_team_name="Home FC",
+            away_team_name="Away FC",
+            kickoff_at=NOW,
+            status="FINISHED",
+            provider_status="FT",
+            home_score=home_score,
+            away_score=away_score,
+            minute=None,
+            added_time=None,
+            period=None,
+            result_score_basis="REGULATION_90",
+            source_updated_at=NOW,
+            observed_at=NOW,
+        )
+
+    sync = Mock(provider_code="soccerway", kickoff_tolerance=timedelta(hours=2))
+    sync.connection = Mock()
+    sync._record_response.return_value = UUID(int=99)
+    sync._calendar_rows.side_effect = lambda rows, *_args: list(rows)
+    sync._ingest_observations.return_value = None
+
+    with patch("football.product.result_recovery.require_provider_permission"):
+        # Unambiguous single match -> indexed by cross:c1:h1:a1
+        route = operational_route(
+            sync,
+            lambda _d: Mock(),
+            lambda _r: [_obs("m-unique", 2, 1)],
+            cross_targets={target_day: {cross_key}},
+        )
+        returned, _snap = route.acquire(target_day, frozenset({"cross:c1:h1:a1"}), SyncCounts())
+        assert "cross:c1:h1:a1" in returned
+        assert returned["cross:c1:h1:a1"].home == 2
+        assert returned["cross:c1:h1:a1"].away == 1
+
+        # Ambiguous two matches for same (comp, home, away) on same day -> skipped!
+        route_amb = operational_route(
+            sync,
+            lambda _d: Mock(),
+            lambda _r: [_obs("m-1", 1, 0), _obs("m-2", 0, 1)],
+            cross_targets={target_day: {cross_key}},
+        )
+        returned_amb, _snap_amb = route_amb.acquire(
+            target_day, frozenset({"cross:c1:h1:a1"}), SyncCounts()
+        )
+        assert "cross:c1:h1:a1" not in returned_amb
+        assert "m-1" not in returned_amb
+        assert "m-2" not in returned_amb
+
+
+def test_run_recovery_merges_cross_due_and_records_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    from football.product.result_recovery import RecoveryRequest, RecoveryRoute
+
+    fid = UUID(int=555)
+    target_day = date(2026, 12, 18)
+    cross_fixture = DueFixture(
+        fixture_id=fid,
+        provider_match_id="",
+        day=target_day,
+        kickoff_at=NOW - timedelta(hours=3),
+        purpose="RECOVERY",
+        attempts=0,
+        previous_outcome=None,
+        last_checked_at=None,
+        cross_key=("c1", "h1", "a1"),
+    )
+    requested_keys: list[frozenset[str]] = []
+
+    def _acquire(_day: date, needed: frozenset[str], _counts: SyncCounts):
+        requested_keys.append(needed)
+        return (
+            {
+                "cross:c1:h1:a1": ReturnedResult("FINISHED", 3, 0, "REGULATION_90"),
+            },
+            UUID(int=77),
+        )
+
+    before_state = {fid: CanonicalResult("SCHEDULED", None, None, "UNKNOWN", True)}
+    after_state = {fid: CanonicalResult("FINISHED", 3, 0, "REGULATION_90", False)}
+    monkeypatch.setattr(result_recovery, "require_provider_permission", lambda *_: None)
+    monkeypatch.setattr(result_recovery, "due_fixtures", lambda *_: [])
+    monkeypatch.setattr(result_recovery, "discover_unmapped_fixtures", lambda *_: [])
+    monkeypatch.setattr(result_recovery, "provider_cooldown", lambda *_: None)
+    monkeypatch.setattr(result_recovery, "_claim_date", lambda *_: datetime.now(UTC))
+    monkeypatch.setattr(result_recovery, "_release_date", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        result_recovery, "_store_state", lambda *_a, outcome="RECOVERED", **_kw: outcome
+    )
+    monkeypatch.setattr(
+        result_recovery,
+        "_canonical",
+        lambda _c, _f, lock_for_state=False: after_state if lock_for_state else before_state,
+    )
+    monkeypatch.setattr(result_recovery, "_finish_scoped", lambda *_: None)
+
+    route = RecoveryRoute(
+        provider="soccerway",
+        connection=Mock(),
+        pace=lambda: None,
+        acquire=_acquire,
+        replay=Mock(side_effect=AssertionError("replay should not be called with empty match id")),
+        cross_due=(cross_fixture,),
+    )
+    request = RecoveryRequest(
+        limit=10,
+        window=(NOW - timedelta(days=1), NOW),
+        fixture_ids=(fid,),
+    )
+    report = result_recovery.run_recovery(route, request)
+    assert requested_keys == [frozenset({"cross:c1:h1:a1"})]
+    assert report["selected_dates"] == 1
+    assert report["recovered"] == 1
+    assert report["fixtures"] == {str(fid): "RECOVERED"}
+
+
+def test_soccerway_precheck_includes_cross_due_fixtures() -> None:
+    from unittest.mock import patch
+
+    from football.product.result_recovery import RecoveryRequest
+    from football.product.soccerway_recovery import _precheck_soccerway_score_refresh, _Run
+
+    fid = UUID(int=777)
+    target_day = date(2026, 12, 18)
+    cross_fixture = DueFixture(
+        fixture_id=fid,
+        provider_match_id="",
+        day=target_day,
+        kickoff_at=NOW - timedelta(hours=3),
+        purpose="RECOVERY",
+        attempts=0,
+        previous_outcome=None,
+        last_checked_at=None,
+        cross_key=("sw_c1", "sw_h1", "sw_a1"),
+    )
+    sync = Mock(connection=Mock(), kickoff_tolerance=timedelta(hours=2))
+    run = _Run(sync, Mock(), SyncCounts(), {}, set(), {}, {}, score_only=True)
+    request = RecoveryRequest(limit=10, window=(NOW - timedelta(days=1), NOW), fixture_ids=(fid,))
+
+    with (
+        patch("football.product.result_recovery.due_fixtures", return_value=[]),
+        patch("football.product.result_recovery.discover_unmapped_fixtures", return_value=[]),
+        patch(
+            "football.product.soccerway_recovery.trusted_cross_provider_due_fixtures",
+            return_value=([cross_fixture], {target_day: {("sw_c1", "sw_h1", "sw_a1")}}),
+        ),
+    ):
+        empty_summary, window_days, cross_due, cross_targets = _precheck_soccerway_score_refresh(
+            sync,
+            run,
+            request,
+            None,
+            score_only=True,
+            scoped_ids=(fid,),
+            routes=(),
+        )
+    assert empty_summary is None
+    assert window_days == frozenset({target_day})
+    assert cross_due == [cross_fixture]
+    assert cross_targets == {target_day: {("sw_c1", "sw_h1", "sw_a1")}}

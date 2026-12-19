@@ -303,3 +303,75 @@ def test_btfscores_client_prefers_ipv4_and_maps_http_errors(
     with pytest.raises(ProviderFetchError) as exc_info:
         error_client.fetch_day(date(2026, 12, 16))
     assert not isinstance(exc_info.value, BTFScoresRefusedError)
+
+
+def test_btfscores_wired_into_score_refresh_recovery_steps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    from argparse import Namespace
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from football.product import cli as product_cli
+
+    monkeypatch.setenv("MATCHFORGE_BTFSCORES_ENABLED", "true")
+    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "false")
+    monkeypatch.setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "false")
+    monkeypatch.setenv("MATCHFORGE_PITCHAPI_ENABLED", "false")
+    monkeypatch.setenv("MATCHFORGE_FOTMOB_ENABLED", "false")
+    monkeypatch.setenv("MATCHFORGE_SCORE_REFRESH_FOTMOB_ENABLED", "false")
+    monkeypatch.delenv("API_FOOTBALL_API_KEY", raising=False)
+
+    args = Namespace(
+        data_root=Path(str(tmp_path)),
+        limit=50,
+        date=None,
+        fixture_id=None,
+        soccerway_route=(),
+        database_url="postgresql://unused",
+    )
+    steps = product_cli._recovery_steps(args, window=None, score_only=True)
+    assert [name for name, _fn in steps] == ["btfscores"]
+
+    with (
+        patch.object(product_cli, "_btfscores_sync", return_value=(MagicMock(), MagicMock())),
+        patch.object(
+            product_cli,
+            "recover_btfscores_results",
+            return_value={"selected_dates": 1, "recovered": 1},
+        ) as mock_recover,
+    ):
+        result = steps[0][1](MagicMock())
+    assert result == {"selected_dates": 1, "recovered": 1}
+    mock_recover.assert_called_once()
+
+
+def test_recover_btfscores_results_respects_date_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import patch
+
+    from football.product.btfscores_sync import recover_btfscores_results
+
+    sync = MagicMock()
+    sync.connection = MagicMock()
+    client = MagicMock()
+    client.fetch_day.return_value = _dummy_response()
+    captured: dict[str, object] = {}
+
+    def _fake_recover(*_args: object, **kwargs: object) -> dict[str, object]:
+        captured.update(kwargs)
+        return {"selected_dates": 0}
+
+    with (
+        patch("football.product.btfscores_sync.require_provider_permission"),
+        patch("football.product.btfscores_sync.recover_provider_results", _fake_recover),
+    ):
+        summary = recover_btfscores_results(sync, client, limit=10)
+    assert summary == {"selected_dates": 0}
+    requestable = captured["requestable"]
+    assert callable(requestable)
+    today = datetime.now(UTC).date()
+    from datetime import timedelta
+
+    assert requestable(today) is True
+    assert requestable(today - timedelta(days=7)) is True
+    assert requestable(today - timedelta(days=8)) is False

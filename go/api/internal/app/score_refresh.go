@@ -348,6 +348,29 @@ func (application *App) validateScoreRefreshHeaders(response http.ResponseWriter
 	return true
 }
 
+func scoreRefreshCoversFixtures(view scoreRefreshStatus, fixtureIDs []string) bool {
+	if len(fixtureIDs) == 0 {
+		return true
+	}
+	if len(view.FixtureOutcomes) > 0 {
+		for _, id := range fixtureIDs {
+			if _, ok := view.FixtureOutcomes[id]; !ok {
+				return false
+			}
+		}
+		return true
+	}
+	if len(view.FixtureStates) > 0 {
+		for _, id := range fixtureIDs {
+			if _, ok := view.FixtureStates[id]; !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (application *App) findExistingScoreRefresh(ctx context.Context, input scoreRefreshInput) (scoreRefreshStatus, int, bool, error) {
 	if input.CompetitionID != "" {
 		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
@@ -359,12 +382,26 @@ func (application *App) findExistingScoreRefresh(ctx context.Context, input scor
 	}
 	if recent, ok := application.syncRunner.(recentScopedScoreRefreshRunner); ok {
 		run, found, err := recent.RecentScopedScoreRefresh(ctx, input.Date, input.Timezone, input.CompetitionID, scoreRefreshReuseWindow)
-		return scoreRefreshView(run, true), http.StatusOK, found, err
+		if err != nil || !found {
+			return scoreRefreshStatus{}, 0, false, err
+		}
+		view := scoreRefreshView(run, true)
+		if !scoreRefreshCoversFixtures(view, input.FixtureIDs) {
+			return scoreRefreshStatus{}, 0, false, nil
+		}
+		return view, http.StatusOK, true, nil
 	}
 	if input.CompetitionID == "" {
 		if recent, ok := application.syncRunner.(recentScoreRefreshRunner); ok {
 			run, found, err := recent.RecentScoreRefresh(ctx, input.Date, input.Timezone, scoreRefreshReuseWindow)
-			return scoreRefreshView(run, true), http.StatusOK, found, err
+			if err != nil || !found {
+				return scoreRefreshStatus{}, 0, false, err
+			}
+			view := scoreRefreshView(run, true)
+			if !scoreRefreshCoversFixtures(view, input.FixtureIDs) {
+				return scoreRefreshStatus{}, 0, false, nil
+			}
+			return view, http.StatusOK, true, nil
 		}
 	}
 	return scoreRefreshStatus{}, 0, false, nil

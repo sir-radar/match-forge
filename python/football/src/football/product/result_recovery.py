@@ -48,6 +48,7 @@ from football.product.provider_admission import ProviderSuspendedError, require_
 from football.product.shared_feed_identity import FEED_ORIGIN
 from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
+from football.providers.btfscores import BTFScoresResponse
 from football.providers.fotmob import FotmobResponse
 from football.providers.pitchapi import PitchApiResponse
 from football.providers.soccervital import SoccervitalResponse
@@ -57,7 +58,9 @@ from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 if TYPE_CHECKING:
     from football.product.sync import ProductSync
 
-Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse | SoccervitalResponse
+Calendar = (
+    BTFScoresResponse | FotmobResponse | PitchApiResponse | SoccerwayResponse | SoccervitalResponse
+)
 
 RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football", "soccervital", "btfscores")
 LEASE = timedelta(minutes=15)
@@ -105,7 +108,7 @@ _REPLAYABLE_FINAL = """snapshot.acquired_at<=statement_timestamp()
 # Providers that keep retained fixture observations. New final evidence for one of
 # them wakes a fixture whose recovery horizon has passed; Soccerway's archived
 # season pages deliver exactly such evidence long after kickoff.
-_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway','soccervital','api_football'"
+_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway','soccervital','api_football','btfscores'"
 _RETAINED_EVIDENCE_WAKE = f"""EXISTS (
     SELECT 1 FROM football.product_provider_fixture_observations o
     JOIN football.source_snapshots snapshot
@@ -126,6 +129,16 @@ class DueFixture:
     previous_outcome: str | None
     last_checked_at: datetime | None
     urgent_live: bool = False
+    cross_key: tuple[str, str, str] | None = None
+
+
+def _result_key(fixture: DueFixture) -> str:
+    if fixture.provider_match_id:
+        return fixture.provider_match_id
+    if fixture.cross_key is not None:
+        comp_id, home_id, away_id = fixture.cross_key
+        return f"cross:{comp_id}:{home_id}:{away_id}"
+    return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,6 +265,9 @@ class RecoveryRoute:
     # Operational providers whose retained observations can be offered to the identity
     # resolver for fixtures that have no exact mapping for this provider yet.
     discovery_tolerance: timedelta | None = None
+    # Unmapped VERIFIED fixtures that have trusted competition + team mappings for
+    # this provider and should trigger a day fetch during score-only refresh.
+    cross_due: tuple[DueFixture, ...] = ()
 
 
 # --------------------------------------------------------------------------- selection
@@ -829,12 +845,15 @@ def _needed_provider_ids(
     connection: Connection[Any], fixtures: Sequence[DueFixture]
 ) -> frozenset[str]:
     current = _canonical(connection, fixtures)
-    return frozenset(
-        fixture.provider_match_id
-        for fixture in fixtures
-        if fixture.fixture_id in current
-        and (fixture.purpose == "CORRECTION" or current[fixture.fixture_id].candidate)
-    )
+    keys: set[str] = set()
+    for fixture in fixtures:
+        if fixture.fixture_id not in current:
+            continue
+        if fixture.purpose == "CORRECTION" or current[fixture.fixture_id].candidate:
+            key = _result_key(fixture)
+            if key:
+                keys.add(key)
+    return frozenset(keys)
 
 
 def _acquire_date(
@@ -843,8 +862,9 @@ def _acquire_date(
     """Replay retained evidence, then request the date only for fixtures still needing it."""
     result = _Acquisition()
     try:
-        if route.replay is not None:
-            declined = route.replay(day, frozenset(f.provider_match_id for f in fixtures), counts)
+        replay_ids = frozenset(f.provider_match_id for f in fixtures if f.provider_match_id)
+        if route.replay is not None and replay_ids:
+            declined = route.replay(day, replay_ids, counts)
             result.replay_declined = declined or {}
         needed = _needed_provider_ids(route.connection, fixtures)
         held = route.held_until(day) if needed and route.held_until is not None else None
@@ -946,7 +966,7 @@ def _process_date(
             # Postponed at the same kickoff: the case is Awaiting Reschedule, not a
             # recovered result, and keeps no result-recovery obligation.
             continue
-        result = returned.get(fixture.provider_match_id)
+        result = returned.get(_result_key(fixture))
         outcome = classify(
             fixture.purpose,
             before[fixture.fixture_id],
@@ -986,6 +1006,23 @@ def _detail(result: ReturnedResult | None) -> str | None:
     return f"provider {result.status}{score} {result.basis}"
 
 
+def _collect_due_fixtures(route: RecoveryRoute, request: RecoveryRequest) -> list[DueFixture]:
+    due = due_fixtures(route.connection, route.provider, request)
+    seen_ids = {f.fixture_id for f in due}
+    if route.discovery_tolerance is not None:
+        for fixture in discover_unmapped_fixtures(
+            route.connection, route.provider, request, route.discovery_tolerance
+        ):
+            if fixture.fixture_id not in seen_ids:
+                seen_ids.add(fixture.fixture_id)
+                due.append(fixture)
+    for fixture in route.cross_due:
+        if fixture.fixture_id not in seen_ids:
+            seen_ids.add(fixture.fixture_id)
+            due.append(fixture)
+    return due
+
+
 def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, object]:
     """Run one bounded recovery pass for a provider.
 
@@ -996,11 +1033,7 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
     require_provider_permission(route.connection, route.provider)
     route.connection.commit()
     report = RecoveryReport()
-    due = due_fixtures(route.connection, route.provider, request)
-    if route.discovery_tolerance is not None:
-        due += discover_unmapped_fixtures(
-            route.connection, route.provider, request, route.discovery_tolerance
-        )
+    due = _collect_due_fixtures(route, request)
     selected = select_dates(due, request.limit)
     report.selected_dates = len(selected)
     cooldown = provider_cooldown(route.connection, route.provider)
@@ -1180,6 +1213,121 @@ def _ingest_for_recovery(
         )
 
 
+def trusted_cross_provider_due_fixtures(
+    connection: Connection[Any], provider: str, request: RecoveryRequest
+) -> tuple[list[DueFixture], dict[date, set[tuple[str, str, str]]]]:
+    """Return due unmapped VERIFIED candidates with trusted comp/home/away mappings.
+
+    Only fixtures with already-trusted competition, home-team, and away-team mappings
+    for ``provider`` are returned; never matches by name similarity.
+    """
+    if request.window is None or provider in FEED_ORIGIN:
+        return [], {}
+    rows = connection.execute(
+        """SELECT f.fixture_id,
+                  (f.kickoff_at AT TIME ZONE 'UTC')::date AS utc_day,
+                  f.kickoff_at,
+                  COALESCE(s.attempts, 0) AS attempts,
+                  s.outcome,
+                  s.last_checked_at,
+                  f.status IN ('LIVE', 'HALF_TIME')
+                      AND f.kickoff_at >= statement_timestamp() - interval '2 days' AS live_urgent,
+                  cm.provider_competition_id,
+                  hm.provider_team_id,
+                  am.provider_team_id
+             FROM football.product_result_recovery_candidates c
+             JOIN football.product_fixtures f ON f.fixture_id = c.fixture_id
+             JOIN football.providers p ON p.code = %(provider)s
+             JOIN football.competition_provider_mappings cm
+               ON cm.competition_id = f.competition_id
+              AND cm.provider_id = p.id
+              AND cm.valid_to IS NULL
+              AND cm.mapping_confidence = 1
+              AND cm.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic')
+              AND football.product_mapping_trusted('competition', cm.id, cm.competition_id)
+             JOIN LATERAL (
+                 SELECT m.provider_team_id
+                   FROM football.product_effective_team_mappings m
+                  WHERE m.provider_id = p.id
+                    AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
+                        = football.product_team_merge_at(f.home_team_id, statement_timestamp())
+                  ORDER BY m.effective_team_id = f.home_team_id DESC LIMIT 1
+             ) hm ON true
+             JOIN LATERAL (
+                 SELECT m.provider_team_id
+                   FROM football.product_effective_team_mappings m
+                  WHERE m.provider_id = p.id
+                    AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
+                        = football.product_team_merge_at(f.away_team_id, statement_timestamp())
+                  ORDER BY m.effective_team_id = f.away_team_id DESC LIMIT 1
+             ) am ON true
+             LEFT JOIN football.product_result_recovery_state s
+               ON s.fixture_id = f.fixture_id AND s.provider_code = %(provider)s
+            WHERE f.identity_status = 'VERIFIED'
+              AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
+              AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
+              AND c.kickoff_at >= %(window_start)s
+              AND c.kickoff_at < %(window_end)s
+              AND c.kickoff_at <= statement_timestamp()
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id) = %(competition_root)s)
+              AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at <= statement_timestamp())
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.match_provider_mappings existing
+                   WHERE existing.match_id = f.fixture_id
+                     AND existing.provider_id = p.id
+                     AND existing.valid_to IS NULL
+                     AND existing.mapping_confidence = 1
+                     AND existing.mapping_method IN (
+                         'deterministic', 'explicit_crosswalk', 'manual'
+                     )
+              )
+            ORDER BY f.kickoff_at, f.fixture_id""",
+        {
+            "provider": provider,
+            "manual": request.manual,
+            "competition_root": request.competition_root,
+            "fixture_ids": list(request.fixture_ids) if request.fixture_ids is not None else None,
+            **request.window_params,
+        },
+    ).fetchall()
+    connection.commit()
+    due: list[DueFixture] = []
+    targets: dict[date, set[tuple[str, str, str]]] = {}
+    seen: set[UUID] = set()
+    for (
+        fixture_id,
+        utc_day,
+        kickoff_at,
+        attempts,
+        prev_outcome,
+        last_checked_at,
+        live_urgent,
+        comp_id,
+        home_id,
+        away_id,
+    ) in rows:
+        cross_key = (str(comp_id), str(home_id), str(away_id))
+        targets.setdefault(utc_day, set()).add(cross_key)
+        if fixture_id not in seen:
+            seen.add(fixture_id)
+            due.append(
+                DueFixture(
+                    fixture_id=fixture_id,
+                    provider_match_id="",
+                    day=utc_day,
+                    kickoff_at=kickoff_at,
+                    purpose="RECOVERY",
+                    attempts=int(attempts),
+                    previous_outcome=prev_outcome,
+                    last_checked_at=last_checked_at,
+                    urgent_live=bool(live_urgent),
+                    cross_key=cross_key,
+                )
+            )
+    return due, targets
+
+
 def trusted_cross_provider_targets(
     connection: Connection[Any], provider: str, request: RecoveryRequest
 ) -> dict[date, set[tuple[str, str, str]]]:
@@ -1188,69 +1336,34 @@ def trusted_cross_provider_targets(
     Only fixtures with already-trusted competition, home-team, and away-team mappings
     for ``provider`` are returned; never matches by name similarity.
     """
-    if request.window is None or provider in FEED_ORIGIN:
-        return {}
-    rows = connection.execute(
-        """SELECT (f.kickoff_at AT TIME ZONE 'UTC')::date AS utc_day,
-                   cm.provider_competition_id,
-                   hm.provider_team_id,
-                   am.provider_team_id
-              FROM football.product_result_recovery_candidates c
-              JOIN football.product_fixtures f ON f.fixture_id = c.fixture_id
-              JOIN football.providers p ON p.code = %(provider)s
-              JOIN football.competition_provider_mappings cm
-                ON cm.competition_id = f.competition_id
-               AND cm.provider_id = p.id
-               AND cm.valid_to IS NULL
-               AND cm.mapping_confidence = 1
-               AND cm.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic')
-               AND football.product_mapping_trusted('competition', cm.id, cm.competition_id)
-              JOIN LATERAL (
-                  SELECT m.provider_team_id
-                    FROM football.product_effective_team_mappings m
-                   WHERE m.provider_id = p.id
-                     AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
-                         = football.product_team_merge_at(f.home_team_id, statement_timestamp())
-                   ORDER BY m.effective_team_id = f.home_team_id DESC LIMIT 1
-              ) hm ON true
-              JOIN LATERAL (
-                  SELECT m.provider_team_id
-                    FROM football.product_effective_team_mappings m
-                   WHERE m.provider_id = p.id
-                     AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
-                         = football.product_team_merge_at(f.away_team_id, statement_timestamp())
-                   ORDER BY m.effective_team_id = f.away_team_id DESC LIMIT 1
-              ) am ON true
-             WHERE f.identity_status = 'VERIFIED'
-               AND (%(fixture_ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(fixture_ids)s::uuid[]))
-               AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
-               AND c.kickoff_at >= %(window_start)s
-               AND c.kickoff_at < %(window_end)s
-               AND c.kickoff_at <= statement_timestamp()
-               AND (%(competition_root)s::uuid IS NULL
-                    OR football.product_competition_root(f.competition_id) = %(competition_root)s)
-               AND NOT EXISTS (
-                   SELECT 1 FROM football.match_provider_mappings existing
-                    WHERE existing.match_id = f.fixture_id
-                      AND existing.provider_id = p.id
-                      AND existing.valid_to IS NULL
-                      AND existing.mapping_confidence = 1
-                      AND existing.mapping_method IN (
-                          'deterministic', 'explicit_crosswalk', 'manual'
-                      )
-               )""",
-        {
-            "provider": provider,
-            "competition_root": request.competition_root,
-            "fixture_ids": list(request.fixture_ids) if request.fixture_ids is not None else None,
-            **request.window_params,
-        },
-    ).fetchall()
-    connection.commit()
-    targets: dict[date, set[tuple[str, str, str]]] = {}
-    for utc_day, comp_id, home_id, away_id in rows:
-        targets.setdefault(utc_day, set()).add((str(comp_id), str(home_id), str(away_id)))
+    _, targets = trusted_cross_provider_due_fixtures(connection, provider, request)
     return targets
+
+
+def _select_cross_target_rows(
+    normalized: Sequence[FixtureObservation],
+    requested: frozenset[str],
+    day_targets: set[tuple[str, str, str]] | tuple[()],
+) -> tuple[tuple[FixtureObservation, ...], dict[tuple[str, str, str], FixtureObservation]]:
+    cross_matches: dict[tuple[str, str, str], list[FixtureObservation]] = {}
+    if day_targets:
+        for row in normalized:
+            key = (
+                row.provider_competition_id,
+                row.provider_home_team_id,
+                row.provider_away_team_id,
+            )
+            if key in day_targets:
+                cross_matches.setdefault(key, []).append(row)
+    unambiguous_cross = {
+        key: matches[0] for key, matches in cross_matches.items() if len(matches) == 1
+    }
+    selected_by_id: dict[str, FixtureObservation] = {
+        row.provider_match_id: row for row in normalized if row.provider_match_id in requested
+    }
+    for row in unambiguous_cross.values():
+        selected_by_id[row.provider_match_id] = row
+    return tuple(selected_by_id.values()), unambiguous_cross
 
 
 def operational_route(
@@ -1260,8 +1373,9 @@ def operational_route(
     *,
     requestable: Callable[[date], bool] | None = None,
     cross_targets: Mapping[date, set[tuple[str, str, str]]] | None = None,
+    cross_due: Sequence[DueFixture] = (),
 ) -> RecoveryRoute:
-    """FotMob, PitchAPI or Soccerway through the operational observation owner."""
+    """FotMob, PitchAPI, BTFScores or Soccerway through the operational observation owner."""
 
     def acquire(
         day: date, requested: frozenset[str], counts: SyncCounts
@@ -1277,31 +1391,30 @@ def operational_route(
         snapshot = sync._record_response(f"fixtures-{day.isoformat()}", response)
         sync.connection.commit()
         day_targets = cross_targets.get(day, ()) if cross_targets else ()
-        rows = sync._calendar_rows(
-            tuple(
-                row
-                for row in normalize(response)
-                if row.provider_match_id in requested
-                or (
-                    row.provider_competition_id,
-                    row.provider_home_team_id,
-                    row.provider_away_team_id,
-                )
-                in day_targets
-            ),
-            snapshot,
-            day,
-            counts,
+        selected_rows, unambiguous_cross = _select_cross_target_rows(
+            list(normalize(response)), requested, day_targets
         )
+        rows = sync._calendar_rows(selected_rows, snapshot, day, counts)
         counts.fetched += len(rows)
         _ingest_for_recovery(sync, rows, snapshot, counts)
         sync.connection.commit()
-        return {
+        returned: dict[str, ReturnedResult] = {
             row.provider_match_id: ReturnedResult(
                 row.status, row.home_score, row.away_score, row.result_score_basis
             )
             for row in rows
-        }, snapshot
+        }
+        rows_by_id = {row.provider_match_id: row for row in rows}
+        for (comp_id, home_id, away_id), matched_row in unambiguous_cross.items():
+            final_row = rows_by_id.get(matched_row.provider_match_id)
+            if final_row is not None:
+                returned[f"cross:{comp_id}:{home_id}:{away_id}"] = ReturnedResult(
+                    final_row.status,
+                    final_row.home_score,
+                    final_row.away_score,
+                    final_row.result_score_basis,
+                )
+        return returned, snapshot
 
     def replay(_day: date, ids: frozenset[str], counts: SyncCounts) -> dict[str, str]:
         return _replay_retained(sync, sorted(ids), counts)
@@ -1314,6 +1427,7 @@ def operational_route(
         replay,
         requestable=requestable,
         discovery_tolerance=sync.kickoff_tolerance,
+        cross_due=tuple(cross_due),
     )
 
 
@@ -1330,16 +1444,22 @@ def recover_provider_results(
     fixture_ids: Sequence[UUID] | None = None,
     requestable: Callable[[date], bool] | None = None,
 ) -> dict[str, object]:
-    """Recover FotMob, PitchAPI or SoccerVital results for due exact mappings."""
+    """Recover FotMob, PitchAPI, BTFScores or SoccerVital results for due mappings."""
     scoped_ids = tuple(dict.fromkeys(fixture_ids)) if fixture_ids is not None else None
     request = RecoveryRequest(limit, day, fixture_id, window, competition_root, scoped_ids)
-    cross_targets = (
-        trusted_cross_provider_targets(sync.connection, sync.provider_code, request)
-        if getattr(sync, "score_only", False)
-        else {}
-    )
+    cross_due: list[DueFixture] = []
+    cross_targets: dict[date, set[tuple[str, str, str]]] = {}
+    if getattr(sync, "score_only", False):
+        cross_due, cross_targets = trusted_cross_provider_due_fixtures(
+            sync.connection, sync.provider_code, request
+        )
     route = operational_route(
-        sync, fetch, normalize, requestable=requestable, cross_targets=cross_targets
+        sync,
+        fetch,
+        normalize,
+        requestable=requestable,
+        cross_targets=cross_targets,
+        cross_due=cross_due,
     )
     summary = run_recovery(route, request)
     if getattr(sync, "missing_mappings_detected", None):

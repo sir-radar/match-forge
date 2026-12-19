@@ -56,9 +56,11 @@ from football.product.history_requests import HistoryDeferred
 from football.product.mapping_convergence import converge_all_providers
 from football.product.operational_support import FixtureObservation, SyncCounts
 from football.product.result_recovery import (
+    DueFixture,
     RecoveryRequest,
     operational_route,
     run_recovery,
+    trusted_cross_provider_due_fixtures,
 )
 from football.product.schedule_corroboration import (
     ALIGNMENT_REPLAY_VERSION,
@@ -256,9 +258,19 @@ def _precheck_soccerway_score_refresh(
     score_only: bool,
     scoped_ids: tuple[UUID, ...] | None,
     routes: Sequence[str],
-) -> tuple[dict[str, object] | None, frozenset[date] | None]:
-    if not (score_only and scoped_ids is not None and not routes):
-        return None, window_days
+) -> tuple[
+    dict[str, object] | None,
+    frozenset[date] | None,
+    list[DueFixture],
+    dict[date, set[tuple[str, str, str]]],
+]:
+    if not (score_only and not routes):
+        return None, window_days, [], {}
+    cross_due, cross_targets = trusted_cross_provider_due_fixtures(
+        sync.connection, "soccerway", request
+    )
+    if scoped_ids is None:
+        return None, window_days, cross_due, cross_targets
     from football.product.result_recovery import discover_unmapped_fixtures, due_fixtures
 
     pre_due = list(due_fixtures(sync.connection, "soccerway", request))
@@ -268,21 +280,31 @@ def _precheck_soccerway_score_refresh(
                 sync.connection, "soccerway", request, sync.kickoff_tolerance
             )
         )
+    seen_ids = {f.fixture_id for f in pre_due}
+    for fixture in cross_due:
+        if fixture.fixture_id not in seen_ids:
+            seen_ids.add(fixture.fixture_id)
+            pre_due.append(fixture)
     if not pre_due:
-        return {
-            "selected_dates": 0,
-            "outcomes": {},
-            "counts": SyncCounts().to_dict(),
-            "fixtures": {},
-            "acquisition": run.counts.to_dict(),
-            "listings_read": [],
-            "competitions_read": {},
-            "corroboration": {},
-            "hybrid_acquisition": run.hybrid.to_dict(),
-            "rejected_matches": {},
-            "errors": {},
-        }, window_days
-    return None, frozenset(f.day for f in pre_due)
+        return (
+            {
+                "selected_dates": 0,
+                "outcomes": {},
+                "counts": SyncCounts().to_dict(),
+                "fixtures": {},
+                "acquisition": run.counts.to_dict(),
+                "listings_read": [],
+                "competitions_read": {},
+                "corroboration": {},
+                "hybrid_acquisition": run.hybrid.to_dict(),
+                "rejected_matches": {},
+                "errors": {},
+            },
+            window_days,
+            [],
+            {},
+        )
+    return None, frozenset(f.day for f in pre_due), cross_due, cross_targets
 
 
 def recover_soccerway_results(
@@ -314,7 +336,7 @@ def recover_soccerway_results(
     run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, score_only=score_only)
     competitions: dict[str, str] = {}
     window_days = _window_days(window)
-    empty_summary, window_days = _precheck_soccerway_score_refresh(
+    empty_summary, window_days, cross_due, cross_targets = _precheck_soccerway_score_refresh(
         sync,
         run,
         request,
@@ -344,7 +366,13 @@ def recover_soccerway_results(
     corroborated = {} if score_only else _corroborate(run, competitions)
     recovery = run_recovery(
         replace(
-            operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
+            operational_route(
+                sync,
+                lambda listed: _listing(run, listed),
+                _normalize(run),
+                cross_targets=cross_targets,
+                cross_due=cross_due,
+            ),
             requestable=client.requestable,
         ),
         request,

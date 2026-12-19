@@ -213,4 +213,19 @@ describe("score refresh", () => {
     expect(msg).toContain("4 failed");
     expect(msg).toContain("Affected: Arsenal vs Chelsea, Roma vs Lazio, Porto vs Braga (+1 more)");
   });
+
+  it("includes concise unresolved reason breakdowns in the refresh message", () => {
+    const parsed = parseScoreRefresh(run("SUCCEEDED", {
+      recovered: 1,
+      result: { outcome: "PARTIAL", selected: 4, resolved: 1, refreshed: 1, unresolved: 3, failed: 0, providers_total: 3, providers_failed: 0 },
+      problem_fixtures: [
+        { fixture_id: "f1", fixture_name: "A vs B", disposition: "NO_PROVIDER_RECORD", reason: "No active score provider has a verified mapping for this fixture" },
+        { fixture_id: "f2", fixture_name: "C vs D", disposition: "PROVIDER_UNAVAILABLE", reason: "Fixture is outside active providers' date window" },
+        { fixture_id: "f3", fixture_name: "E vs F", disposition: "PROVIDER_HAS_NO_SCORE", reason: "Provider has not published a score yet" },
+      ],
+    }));
+    const msg = scoreRefreshMessage(parsed);
+    expect(msg).toContain("Reasons: 1 no provider mapping, 1 outside provider window, 1 no score published yet");
+    expect(msg).toContain("Affected: A vs B, C vs D, E vs F");
+  });
 });

@@ -272,3 +272,46 @@ def test_empty_refresh_summary_reports_zero_selected_and_skipped() -> None:
     assert summary["providers"] == {}
     assert summary["result"]["selected"] == 0
     assert summary["result"]["skipped"] == 5
+
+
+def test_build_fixture_outcomes_reports_missing_mapping_and_outside_window_reasons() -> None:
+    fid_unmapped = str(UUID(int=21))
+    fid_outside = str(UUID(int=22))
+    rows = [
+        (
+            fid_unmapped,
+            "SCHEDULED",
+            False,
+            True,
+            "VERIFIED",
+            [],
+            {},
+            "Team A vs Team B",
+            False,
+            False,
+        ),
+        (
+            fid_outside,
+            "SCHEDULED",
+            False,
+            True,
+            "VERIFIED",
+            ["PROVIDER_UNAVAILABLE"],
+            {"soccerway": "PROVIDER_UNAVAILABLE"},
+            "Team C vs Team D",
+            True,
+            True,
+        ),
+    ]
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = rows
+    outcomes = build_fixture_outcomes(
+        conn,
+        WINDOW,
+        {"soccerway": {"status": "COMPLETED"}},
+        set(),
+    )
+    assert outcomes[fid_unmapped]["disposition"] == "NO_PROVIDER_RECORD"
+    assert "verified mapping" in str(outcomes[fid_unmapped]["reason"])
+    assert outcomes[fid_outside]["disposition"] == "PROVIDER_UNAVAILABLE"
+    assert "date window" in str(outcomes[fid_outside]["reason"])

@@ -257,7 +257,7 @@ describe("useFixtureDay", () => {
     expect(result.current.data![0].fixtures[0].id).toBe("f1");
   });
 
-  it("preserves previously loaded date on timeout and formats timeout errors cleanly", async () => {
+  it("clears previous day into loading state on date change, formats timeout errors cleanly, and recovers on retry", async () => {
     fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
     const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
     await settle();
@@ -266,15 +266,67 @@ describe("useFixtureDay", () => {
     const timeoutErr = new DOMException("signal timed out", "TimeoutError");
     fixtureDay.mockRejectedValue(timeoutErr);
     rerender({ date: "2026-11-14" });
+    expect(result.current.loading).toBe(true);
+    expect(result.current.refreshing).toBe(false);
+    expect(result.current.loadedDate).toBeNull();
+    expect(result.current.data).toBeNull();
+
     await flush(1);
     await flush(250);
     await flush(500);
     await flush(1);
 
     expect(fixtureDay).toHaveBeenCalledTimes(4); // 1 initial + 1 new date + 2 bounded retries
+    expect(result.current.loading).toBe(false);
     expect(result.current.error).toBe("Fixture request timed out. Please retry.");
+    expect(result.current.loadedDate).toBeNull();
+    expect(result.current.data).toBeNull();
+
+    let resolveRetry!: (value: FixtureDay) => void;
+    fixtureDay.mockImplementationOnce(() => new Promise<FixtureDay>((resolve) => { resolveRetry = resolve; }));
+    act(() => { result.current.retry(); });
+    await flush(1);
+    expect(result.current.loading).toBe(true);
+    expect(result.current.error).toBeNull();
+    resolveRetry(day([fixture("f2", 1)], "v1;fixtures:2026-11-14=1"));
+    await settle();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.loadedDate).toBe("2026-11-14");
+    expect(result.current.data![0].fixtures[0].id).toBe("f2");
+  });
+
+  it("shows loading state when navigating from an empty day and back to a previously visited day", async () => {
+    let resolveNext!: (value: FixtureDay) => void;
+    fixtureDay
+      .mockResolvedValueOnce({ groups: [], checkpoint: "v1;fixtures:2026-11-15=0" })
+      .mockImplementationOnce(() => new Promise<FixtureDay>((resolve) => { resolveNext = resolve; }))
+      .mockResolvedValueOnce({ groups: [], checkpoint: "v1;fixtures:2026-11-15=0" });
+
+    const { result, rerender } = renderHook(({ date }) => useFixtureDay(date), { initialProps: { date: "2026-11-15" } });
+    await settle();
+    expect(result.current.data).toEqual([]);
+    expect(result.current.loading).toBe(false);
+
+    rerender({ date: "2026-11-16" });
+    expect(result.current.loading).toBe(true);
+    expect(result.current.data).toBeNull();
+    await flush(1);
+    expect(result.current.loading).toBe(true);
+    expect(result.current.data).toBeNull();
+
+    resolveNext(day([fixture("f-16", 1)], "v1;fixtures:2026-11-16=1"));
+    await settle();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.loadedDate).toBe("2026-11-16");
+    expect(result.current.data![0].fixtures[0].id).toBe("f-16");
+
+    rerender({ date: "2026-11-15" });
+    expect(result.current.loading).toBe(true);
+    expect(result.current.data).toBeNull();
+    await settle();
+    expect(result.current.loading).toBe(false);
     expect(result.current.loadedDate).toBe("2026-11-15");
-    expect(result.current.data![0].fixtures[0].id).toBe("f1");
+    expect(result.current.data).toEqual([]);
   });
 
   it("distinguishes genuinely empty dates from failures", async () => {

@@ -33,6 +33,7 @@ from football.providers.soccervital import (
     parse_livescores_html,
     parse_match_page_params,
     parse_match_result_html,
+    parse_schedule_html,
 )
 
 PROVIDER = "soccervital"
@@ -929,7 +930,21 @@ def recover_soccervital_results(
             )
             known = known_kickoffs(sync.connection, PROVIDER, [r.provider_match_id for r in rows])
             return rows_to_fixtures(rows, resp, known_kickoffs=known)
-        return normalize_schedule(resp)
+        match_date = None
+        if "date=" in resp.resource_url:
+            from urllib.parse import parse_qs, urlsplit
+
+            raw_dates = parse_qs(urlsplit(resp.resource_url).query).get("date")
+            if raw_dates:
+                try:
+                    match_date = date.fromisoformat(raw_dates[0])
+                except ValueError:
+                    match_date = None
+        rows = parse_schedule_html(
+            resp.raw.decode("utf-8", errors="replace"), base_url=resp.resource_url
+        )
+        known = known_kickoffs(sync.connection, PROVIDER, [r.provider_match_id for r in rows])
+        return rows_to_fixtures(rows, resp, match_date=match_date, known_kickoffs=known)
 
     return recover_provider_results(
         sync,

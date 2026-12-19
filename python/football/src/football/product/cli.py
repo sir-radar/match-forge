@@ -31,6 +31,7 @@ from football.product.btfscores_sync import (
     VALID_SYNC_MODES as BTFSCORES_SYNC_MODES,
 )
 from football.product.btfscores_sync import (
+    recover_btfscores_results,
     sync_btfscores,
     sync_btfscores_live,
 )
@@ -1835,6 +1836,34 @@ def _maybe_add_score_refresh_fotmob(
         )
 
 
+def _maybe_add_btfscores_step(
+    steps: list[tuple[str, RecoveryStep]],
+    args: argparse.Namespace,
+    window: tuple[datetime, datetime] | None,
+    competition_root: UUID | None,
+    *,
+    score_only: bool,
+    fixture_ids: Sequence[UUID] | None,
+) -> None:
+    if not _btfscores_enabled():
+        return
+
+    def run_btfscores(connection: psycopg.Connection[Any]) -> dict[str, object]:
+        sync, client = _btfscores_sync(connection, args.data_root, score_only=score_only)
+        return recover_btfscores_results(
+            sync,
+            client,
+            limit=args.limit,
+            day=args.date,
+            fixture_id=args.fixture_id,
+            fixture_ids=fixture_ids,
+            window=window,
+            competition_root=competition_root,
+        )
+
+    steps.append(("btfscores", run_btfscores))
+
+
 def _recovery_steps(
     args: argparse.Namespace,
     window: tuple[datetime, datetime] | None,
@@ -1946,6 +1975,14 @@ def _recovery_steps(
             )
 
         steps.append(("soccervital", run_soccervital))
+    _maybe_add_btfscores_step(
+        steps,
+        args,
+        window,
+        competition_root,
+        score_only=score_only,
+        fixture_ids=fixture_ids,
+    )
     api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
     af_ids = api_football_fixture_ids if api_football_fixture_ids is not None else fixture_ids
     if api_key and (af_ids is None or len(af_ids) > 0):
@@ -2834,7 +2871,10 @@ def _btfscores_enabled() -> bool:
 
 
 def _btfscores_sync(
-    connection: psycopg.Connection[Any], data_root: Path
+    connection: psycopg.Connection[Any],
+    data_root: Path,
+    *,
+    score_only: bool = False,
 ) -> tuple[OperationalProviderSync, Any]:
     from football.providers.btfscores import BTFScoresClient
 
@@ -2848,6 +2888,7 @@ def _btfscores_sync(
         data_root,
         provider_code="btfscores",
         minimum_interval_seconds=1.0,
+        score_only=score_only,
     )
     return sync, BTFScoresClient(budget=budget)
 

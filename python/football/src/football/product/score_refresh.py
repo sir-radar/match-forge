@@ -323,12 +323,26 @@ def _repair_targets_by_fixture(
     return targets
 
 
+_OUTCOME_DISPOSITIONS: tuple[tuple[str, str, str], ...] = (
+    (
+        "IDENTITY_UNRESOLVED",
+        "AMBIGUOUS_MATCH",
+        "Provider observation could not be uniquely matched",
+    ),
+    ("PROVIDER_RATE_LIMITED", "PROVIDER_RATE_LIMITED", "Provider rate-limited"),
+    ("NOT_YET_PUBLISHED", "PROVIDER_HAS_NO_SCORE", "Provider has not published a score yet"),
+    ("NOT_RETURNED", "NO_PROVIDER_RECORD", "No provider returned a record for this fixture"),
+)
+
+
 def _resolve_unresolved_disposition(
     identity_status: str,
     outcomes: set[str],
     repair_target: tuple[str, str] | None,
     *,
     providers_disabled: bool,
+    outside_window: bool = False,
+    has_active_mapping: bool | None = None,
 ) -> tuple[str, str]:
     if repair_target is not None:
         worker, disp = repair_target
@@ -342,18 +356,23 @@ def _resolve_unresolved_disposition(
         return "IDENTITY_UNRESOLVED", "Fixture identity is not verified"
     if outcomes & _CONFLICT:
         return "WAITING_FOR_VERIFICATION", "Conflicting provider results"
-    if "IDENTITY_UNRESOLVED" in outcomes:
-        return "AMBIGUOUS_MATCH", "Provider observation could not be uniquely matched"
-    if "PROVIDER_RATE_LIMITED" in outcomes:
-        return "PROVIDER_RATE_LIMITED", "Provider rate-limited"
     if "PROVIDER_UNAVAILABLE" in outcomes:
-        return "PROVIDER_UNAVAILABLE", "Provider unavailable"
-    if "NOT_YET_PUBLISHED" in outcomes:
-        return "PROVIDER_HAS_NO_SCORE", "Provider has not published a score yet"
-    if "NOT_RETURNED" in outcomes:
-        return "NO_PROVIDER_RECORD", "No provider returned a record for this fixture"
+        reason = (
+            "Fixture is outside active providers' date window"
+            if outside_window
+            else "Provider unavailable"
+        )
+        return "PROVIDER_UNAVAILABLE", reason
+    for key, disp, reason in _OUTCOME_DISPOSITIONS:
+        if key in outcomes:
+            return disp, reason
     if providers_disabled and not outcomes:
         return "PROVIDER_DISABLED", "Eligible score providers are disabled"
+    if not outcomes and has_active_mapping is False:
+        return (
+            "NO_PROVIDER_RECORD",
+            "No active score provider has a verified mapping for this fixture",
+        )
     return "NO_PROVIDER_RECORD", "No eligible provider returned a final score"
 
 
@@ -369,6 +388,8 @@ def _classify_fixture_outcome(
 ) -> tuple[str, dict[str, object]]:
     fid, status, upcoming, incomplete, identity_status, outcomes_raw, by_provider = row[:7]
     row_name = str(row[7]) if len(row) > 7 and row[7] else ""
+    outside_window = bool(row[8]) if len(row) > 8 else False
+    has_active_mapping = bool(row[9]) if len(row) > 9 and row[9] is not None else None
     fixture_name = row_name or (fixture_names.get(fid, "") if fixture_names else "")
     outcomes = set(outcomes_raw or ())
     providers_checked = dict(by_provider) if isinstance(by_provider, Mapping) else {}
@@ -391,6 +412,8 @@ def _classify_fixture_outcome(
             outcomes,
             repair_target,
             providers_disabled=providers_disabled,
+            outside_window=outside_window,
+            has_active_mapping=has_active_mapping,
         )
 
     entry: dict[str, object] = {
@@ -447,7 +470,17 @@ def build_fixture_outcomes(
                        FILTER (WHERE st.provider_code IS NOT NULL),
                    '{}'::jsonb
                ),
-               s.fixture_name
+               s.fixture_name,
+               COALESCE(bool_or(st.detail LIKE '%%OUTSIDE_PROVIDER_DATE_WINDOW%%'), false),
+               EXISTS (
+                   SELECT 1 FROM football.match_provider_mappings m
+                   JOIN football.providers p ON p.id = m.provider_id
+                   WHERE m.match_id = s.fixture_id
+                     AND m.valid_to IS NULL
+                     AND m.mapping_confidence = 1
+                     AND m.mapping_method IN ('deterministic', 'explicit_crosswalk', 'manual')
+                     AND p.code = ANY(%(active_providers)s::text[])
+               )
         FROM served s
         LEFT JOIN football.product_result_recovery_state st ON st.fixture_id = s.fixture_id
         GROUP BY s.fixture_id, s.status, s.kickoff_at,
@@ -457,6 +490,7 @@ def build_fixture_outcomes(
             "end": window[1],
             "competition_root": competition_root,
             "fixture_ids": scoped_ids,
+            "active_providers": list(providers.keys()),
         },
     ).fetchall()
     connection.commit()
