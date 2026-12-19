@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,28 @@ def test_encrypted_incremental_repository_independent_restore_and_corruption(
     pack.write_bytes(b"corrupt" + content[7:])
     with pytest.raises(BackupError):
         restic.run("check", "--read-data")
+
+
+def test_a_killed_command_cannot_lock_out_the_attempt_that_clears_its_lock(tmp_path: Path) -> None:
+    environment = {**os.environ, "RESTIC_PASSWORD": "disposable-fixture-password-only"}
+    restic = Restic(tmp_path, environment)
+    restic.run("init", "--repository-version", "2")
+    expected = restic.identity()
+    with restic.invocation(("check",)) as (command, options):
+        process = subprocess.Popen(
+            command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options
+        )
+    while process.poll() is None and not any((tmp_path / "locks").iterdir()):
+        time.sleep(0.005)
+    process.kill()  # Restic waits after taking its exclusive lock, so it is still held.
+    process.wait()
+    assert any((tmp_path / "locks").iterdir())
+    with pytest.raises(BackupError, match="using the repository"):
+        restic.run("snapshots")
+
+    assert restic.identity() == expected
+    restic.run("unlock")
+    restic.run("snapshots")
 
 
 def test_repository_operations_pin_directory_before_path_substitution(
