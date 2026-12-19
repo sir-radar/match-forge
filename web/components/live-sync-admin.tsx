@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, PostMatchCycle, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, PostMatchCycle, SoccerVitalEventHealth, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
@@ -174,6 +174,7 @@ function ProviderCard({ provider, enabled: on, livePolling, configuration }: { p
         <Metric term="Live sessions" value={liveSessions(provider)} />
       </>}
       {provider.post_match && <PostMatch cycle={provider.post_match} />}
+      {provider.events && <SoccerVitalEvents health={provider.events} />}
       {provider.live_reliability && <SoccerwayReliability metrics={provider.live_reliability} />}
       {provider.discrepancies && <Metric term="Live states held for review" value={discrepancies(provider)} />}
     </dl>
@@ -227,6 +228,19 @@ function liveSessions(provider: LiveProvider): string {
     `${live.canonical_updates.toLocaleString("en-GB")} score updates`,
     live.listing_rereads > 0 ? `${countLabel(live.listing_rereads)} listing ${live.listing_rereads === 1 ? "refresh" : "refreshes"}` : "",
   ].filter(Boolean).join(" · ");
+}
+
+function SoccerVitalEvents({ health }: { health: SoccerVitalEventHealth }) {
+  return <>
+    <Metric term="Live event fetching status" value={plainLabel(health.live_health_status)} />
+    <Metric term="Last successful event fetch" value={health.last_event_fetch_at ? formatTime(health.last_event_fetch_at) : "Never"} />
+    <Metric term="Returned by SoccerVital (events · empty)" value={`${countLabel(health.matches_with_events)} with events · ${countLabel(health.matches_empty)} empty (not an error)`} />
+    <Metric term="Persisted SoccerVital events" value={countLabel(health.total_events)} />
+    <Metric term="Canonical linkage (linked · unlinked)" value={`${countLabel(health.linked_matches)} linked · ${countLabel(health.unlinked_matches)} unlinked`} />
+    <Metric term="Awaiting review · awaiting repair" value={`${countLabel(health.awaiting_review_matches)} awaiting review · ${countLabel(health.awaiting_repair_matches)} awaiting repair`} />
+    <Metric term="App serving (served · shadowed)" value={`${countLabel(health.served_matches)} served · ${countLabel(health.shadowed_matches)} shadowed by higher-priority provider`} />
+    <Metric term="Recent failed · cancelled live runs" value={`${countLabel(health.recent_failed_runs)} · ${countLabel(health.recent_cancelled_runs)}`} />
+  </>;
 }
 
 function PostMatch({ cycle }: { cycle: PostMatchCycle }) {

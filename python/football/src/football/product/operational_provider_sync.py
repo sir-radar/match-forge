@@ -8,6 +8,7 @@ from uuid import UUID
 
 from football.product.operational_details import OperationalDetailMixin
 from football.product.operational_reviewed import OperationalReviewedMappingMixin
+from football.product.operational_store import relink_provider_resource_observations
 from football.product.operational_support import FixtureObservation
 from football.product.pitchapi_live import (
     DEFAULT_FALLBACK_AFTER,
@@ -76,6 +77,14 @@ class OperationalProviderSync(
             (provider_id, row.provider_match_id),
         ).fetchone()
         if bound is not None and bound[0] == fixture_id:
+            relink_provider_resource_observations(
+                self.connection,
+                self.provider_code,
+                row.provider_match_id,
+                fixture_id,
+                datetime.now(UTC),
+                only_unlinked=True,
+            )
             return fixture_id
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         fixture_id, reason = origin_fixture(self.connection, origin, row, self.kickoff_tolerance)
@@ -87,6 +96,14 @@ class OperationalProviderSync(
             (provider_id, row.provider_match_id),
         ).fetchone()
         if bound is not None and bound[0] == fixture_id:
+            relink_provider_resource_observations(
+                self.connection,
+                self.provider_code,
+                row.provider_match_id,
+                fixture_id,
+                datetime.now(UTC),
+                only_unlinked=True,
+            )
             return fixture_id
         now = datetime.now(UTC)
         if bound is not None:
@@ -102,6 +119,13 @@ class OperationalProviderSync(
                    last_seen_at, mapping_method, mapping_confidence, source_snapshot_id)
                VALUES (%s, %s, %s, %s, %s, %s, 'explicit_crosswalk', 1, %s)""",
             (fixture_id, provider_id, row.provider_match_id, now, now, now, snapshot_id),
+        )
+        relink_provider_resource_observations(
+            self.connection,
+            self.provider_code,
+            row.provider_match_id,
+            fixture_id,
+            now,
         )
         self._record_mapping_decision(
             row,

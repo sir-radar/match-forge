@@ -1486,18 +1486,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                         mapping_method,
                     ),
                 )
-            if not preserve_observations and not competition_only:
-                cursor.execute(
-                    """UPDATE football.product_provider_resource_observations
-                      SET canonical_fixture_id = %s,
-                          known_at = CASE WHEN point_in_time_eligibility = 'UNKNOWN'
-                              THEN GREATEST(COALESCE(known_at, observed_at), %s)
-                              ELSE known_at END,
-                          point_in_time_eligibility = CASE
-                              WHEN point_in_time_eligibility = 'UNKNOWN' THEN 'ELIGIBLE'
-                              ELSE point_in_time_eligibility END
-                    WHERE provider_code = %s AND provider_match_id = %s""",
-                    (fixture_id, mapping_at, self.provider_code, row.provider_match_id),
+            if not competition_only:
+                from football.product.operational_store import relink_provider_resource_observations
+
+                relink_provider_resource_observations(
+                    self.connection,
+                    self.provider_code,
+                    row.provider_match_id,
+                    fixture_id,
+                    mapping_at,
+                    only_unlinked=preserve_observations,
                 )
         self._store_observation(row, snapshot_id, fixture_id)
 

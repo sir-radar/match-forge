@@ -2186,10 +2186,26 @@ export type LiveProvider = {
   // Soccerway live sessions (#505); null for other providers or with no session in the window.
   live_sessions: LiveSessionMetrics | null;
   post_match?: PostMatchCycle | null;
+  events?: SoccerVitalEventHealth | null;
   live_reliability?: { handoffs: number; handoff_p50_seconds: number | null; handoff_p95_seconds: number | null; handoff_max_seconds: number | null; ends: Record<string, number> } | null;
   fixture_discovery?: Record<string, number> | null;
   // Live states the cross-provider resolver held from this provider (#505); null when it observes nothing.
   discrepancies: { open: number; score_conflicts: number; contradicted_finals: number; last_detected_at: string | null } | null;
+};
+export type SoccerVitalEventHealth = {
+  last_event_fetch_at: string | null;
+  matches_with_events: number;
+  matches_empty: number;
+  total_events: number;
+  linked_matches: number;
+  unlinked_matches: number;
+  awaiting_review_matches: number;
+  awaiting_repair_matches: number;
+  served_matches: number;
+  shadowed_matches: number;
+  recent_failed_runs: number;
+  recent_cancelled_runs: number;
+  live_health_status: string;
 };
 // SoccerVital's daily retrieval of finished matches; null for other providers.
 export type PostMatchCycle = {
@@ -2291,6 +2307,21 @@ function parseLiveProvider(value: unknown): LiveProvider {
         expired_matches: optionalCount(run.expired_matches, "post_match.expired_matches"),
       }), "post_match.last_run"),
     }), "post_match"),
+    events: nullableObject(item.events, (ev) => ({
+      last_event_fetch_at: nullableText(ev.last_event_fetch_at, "events.last_event_fetch_at"),
+      matches_with_events: integer(ev.matches_with_events, "events.matches_with_events", 0),
+      matches_empty: integer(ev.matches_empty, "events.matches_empty", 0),
+      total_events: integer(ev.total_events, "events.total_events", 0),
+      linked_matches: integer(ev.linked_matches, "events.linked_matches", 0),
+      unlinked_matches: integer(ev.unlinked_matches, "events.unlinked_matches", 0),
+      awaiting_review_matches: integer(ev.awaiting_review_matches, "events.awaiting_review_matches", 0),
+      awaiting_repair_matches: integer(ev.awaiting_repair_matches, "events.awaiting_repair_matches", 0),
+      served_matches: integer(ev.served_matches, "events.served_matches", 0),
+      shadowed_matches: integer(ev.shadowed_matches, "events.shadowed_matches", 0),
+      recent_failed_runs: integer(ev.recent_failed_runs, "events.recent_failed_runs", 0),
+      recent_cancelled_runs: integer(ev.recent_cancelled_runs, "events.recent_cancelled_runs", 0),
+      live_health_status: text(ev.live_health_status, "events.live_health_status"),
+    }), "events"),
     live_reliability: nullableObject(item.live_reliability, (live) => ({
       handoffs: integer(live.handoffs, "reliability.handoffs", 0),
       handoff_p50_seconds: nullableSeconds(live.handoff_p50_seconds, "reliability.handoff_p50_seconds"),

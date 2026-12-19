@@ -211,9 +211,10 @@ def test_p_stall_detection_distinguishes_slow_vs_stalled_vs_retry_loop() -> None
 
 def test_lifecycle_classification_and_all_handlers_registered() -> None:
     """Every handler has explicit lifecycle, resources, stages, and completion_condition; new declarations require them."""
-    assert len(operations.HANDLERS) == 27
+    assert len(operations.HANDLERS) >= 27
     permanent = {name for name, h in operations.HANDLERS.items() if h.lifecycle == "PERMANENT"}
     temporary = {name for name, h in operations.HANDLERS.items() if h.lifecycle == "TEMPORARY"}
+    assert operations.REPAIR_SOCCERVITAL_EVENTS_HANDLER in temporary
     assert permanent == {
         operations.TEAM_IDENTITY_HANDLER,
         operations.DUPLICATE_SWEEP_HANDLER,

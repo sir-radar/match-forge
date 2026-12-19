@@ -251,6 +251,162 @@ def _resolve_event_params(
     return static_id, home_team_id
 
 
+@dataclass(slots=True)
+class _EventTelemetry:
+    """Lightweight per-run event-fetch telemetry (no response bodies or secrets)."""
+
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    operation: str = "loadscorenew.php"
+    requests: int = 0
+    http_statuses: Counter[str] = field(default_factory=Counter)
+    duration_ms_total: int = 0
+    duration_ms_max: int = 0
+    matches_eligible: int = 0
+    matches_requested: int = 0
+    matches_returned_with_events: int = 0
+    matches_returned_empty: int = 0
+    events_returned: int = 0
+    resources_inserted: int = 0
+    resources_updated: int = 0
+    skipped: Counter[str] = field(default_factory=Counter)
+    error_categories: Counter[str] = field(default_factory=Counter)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "timestamp": self.timestamp,
+            "operation": self.operation,
+            "requests": self.requests,
+            "http_statuses": dict(self.http_statuses),
+            "duration_ms_total": self.duration_ms_total,
+            "duration_ms_max": self.duration_ms_max,
+            "matches_eligible": self.matches_eligible,
+            "matches_requested": self.matches_requested,
+            "matches_returned_with_events": self.matches_returned_with_events,
+            "matches_returned_empty": self.matches_returned_empty,
+            "events_returned": self.events_returned,
+            "resources_inserted": self.resources_inserted,
+            "resources_updated": self.resources_updated,
+            "skipped": dict(self.skipped),
+            "error_categories": dict(self.error_categories),
+        }
+
+
+_EVENT_ELIGIBLE_STATUSES = frozenset({"LIVE", "HALF_TIME", "INTERRUPTED", "FINISHED"})
+
+
+def _latest_event_fetch_times(
+    sync: OperationalProviderSync,
+    provider_match_ids: Sequence[str],
+) -> dict[str, datetime]:
+    """Return latest NORMALIZED_EVENTS last_fetched_at per provider_match_id (one query)."""
+    if not provider_match_ids:
+        return {}
+    try:
+        rows = sync.connection.execute(
+            """SELECT provider_match_id, max(last_fetched_at)
+                 FROM football.product_provider_resource_observations
+                WHERE provider_code = %s
+                  AND resource_type = 'NORMALIZED_EVENTS'
+                  AND provider_match_id = ANY(%s)
+                GROUP BY provider_match_id""",
+            (PROVIDER, list(provider_match_ids)),
+        ).fetchall()
+    except Exception:
+        return {}
+    result: dict[str, datetime] = {}
+    if not isinstance(rows, Sequence):
+        return result
+    for row in rows:
+        if (
+            isinstance(row, tuple)
+            and len(row) == 2
+            and isinstance(row[0], str)
+            and isinstance(row[1], datetime)
+        ):
+            result[row[0]] = row[1]
+    return result
+
+
+def _prioritize_event_candidates(
+    sync: OperationalProviderSync,
+    resolved_batch: dict[str, tuple[PitchApiFixture, UUID | None]],
+    *,
+    telemetry: _EventTelemetry | None = None,
+) -> list[tuple[PitchApiFixture, UUID | None]]:
+    """Order eligible matches: never-fetched first, then stalest last_fetched_at, then kickoff."""
+    eligible: list[tuple[PitchApiFixture, UUID | None]] = []
+    for obs, fixture_id in resolved_batch.values():
+        if obs.status not in _EVENT_ELIGIBLE_STATUSES:
+            if telemetry is not None:
+                telemetry.skipped["not_in_play"] += 1
+            continue
+        eligible.append((obs, fixture_id))
+    if telemetry is not None:
+        telemetry.matches_eligible += len(eligible)
+    if len(eligible) <= 1:
+        return eligible
+    last_fetched = _latest_event_fetch_times(
+        sync, [obs.provider_match_id for obs, _fid in eligible]
+    )
+    epoch = datetime.min.replace(tzinfo=UTC)
+    eligible.sort(
+        key=lambda item: (
+            item[0].provider_match_id in last_fetched,
+            last_fetched.get(item[0].provider_match_id, epoch),
+            item[0].kickoff_at,
+            item[0].provider_match_id,
+        )
+    )
+    return eligible
+
+
+def _record_event_error(
+    telemetry: _EventTelemetry | None,
+    started_req: float,
+    exc: BaseException,
+    *,
+    skipped: bool = False,
+) -> None:
+    if telemetry is None:
+        return
+    elapsed_ms = int((monotonic() - started_req) * 1000)
+    telemetry.duration_ms_total += elapsed_ms
+    telemetry.duration_ms_max = max(telemetry.duration_ms_max, elapsed_ms)
+    if isinstance(exc, SoccervitalFetchError):
+        status = str(exc.http_status) if exc.http_status is not None else "unknown"
+        telemetry.http_statuses[status] += 1
+        telemetry.error_categories[exc.category] += 1
+    else:
+        telemetry.error_categories[type(exc).__name__] += 1
+    if skipped:
+        telemetry.skipped["fetch_error"] += 1
+
+
+def _record_event_success(
+    telemetry: _EventTelemetry | None,
+    client: SoccervitalClient,
+    started_req: float,
+    event_count: int,
+    norm_rowcount: int,
+) -> None:
+    if telemetry is None:
+        return
+    elapsed_ms = int((monotonic() - started_req) * 1000)
+    status = str(getattr(client, "last_http_status", 200) or 200)
+    telemetry.http_statuses[status] += 1
+    telemetry.duration_ms_total += elapsed_ms
+    telemetry.duration_ms_max = max(telemetry.duration_ms_max, elapsed_ms)
+    telemetry.events_returned += event_count
+    if event_count > 0:
+        telemetry.matches_returned_with_events += 1
+    else:
+        telemetry.matches_returned_empty += 1
+    if norm_rowcount == 1:
+        telemetry.resources_inserted += 1
+    else:
+        telemetry.resources_updated += 1
+
+
 def _sync_match_events(
     sync: OperationalProviderSync,
     client: SoccervitalClient,
@@ -259,30 +415,40 @@ def _sync_match_events(
     *,
     limit: int,
     counts: SyncCounts,
+    telemetry: _EventTelemetry | None = None,
 ) -> int:
+    candidates = _prioritize_event_candidates(sync, resolved_batch, telemetry=telemetry)
     stored = 0
-    for obs, fixture_id in resolved_batch.values():
+    for idx, (obs, fixture_id) in enumerate(candidates):
         if stored >= limit:
+            if telemetry is not None:
+                telemetry.skipped["limit_reached"] += len(candidates) - idx
             break
-        if obs.status not in {"LIVE", "HALF_TIME", "INTERRUPTED", "FINISHED"}:
-            continue
         raw_row = raw_by_id.get(obs.provider_match_id)
         params = _resolve_event_params(sync, client, obs, raw_row, counts)
         if params is None:
+            if telemetry is not None:
+                telemetry.skipped["missing_home_team_id"] += 1
             continue
         static_id, home_team_id = params
         sync.pacer.wait()
         counts.attempted_requests += 1
+        started_req = monotonic()
+        if telemetry is not None:
+            telemetry.requests += 1
+            telemetry.matches_requested += 1
         try:
             response = client.fetch_match_events(
                 static_id,
                 home_team_id,
                 referer=raw_row.detail_url if raw_row else None,
             )
-        except SoccervitalRefusedError:
+        except SoccervitalRefusedError as exc:
+            _record_event_error(telemetry, started_req, exc)
             raise
-        except (ProviderFetchError, ValueError):
+        except (ProviderFetchError, ValueError) as exc:
             counts.failed += 1
+            _record_event_error(telemetry, started_req, exc, skipped=True)
             continue
         counts.successful_requests += 1
         snapshot_id = sync._record_response(f"events-{obs.provider_match_id}", response)
@@ -304,7 +470,7 @@ def _sync_match_events(
             snapshot_id,
             eligibility="ELIGIBLE",
         )
-        sync._store_resource(
+        norm_rowcount = sync._store_resource(
             obs.provider_match_id,
             fixture_id,
             "NORMALIZED_EVENTS",
@@ -312,6 +478,9 @@ def _sync_match_events(
             response,
             snapshot_id,
             eligibility="ELIGIBLE",
+        )
+        _record_event_success(
+            telemetry, client, started_req, len(normalized_payload.get("events", [])), norm_rowcount
         )
         sync.connection.commit()
         stored += 1
@@ -348,9 +517,16 @@ def sync_soccervital(
             sync, client, resolved_batch, limit=details_limit, counts=counts
         )
     events_stored = 0
+    event_telemetry = _EventTelemetry()
     if mode in {"all", "events"} and details_limit > 0:
         events_stored = _sync_match_events(
-            sync, client, resolved_batch, raw_by_id, limit=details_limit, counts=counts
+            sync,
+            client,
+            resolved_batch,
+            raw_by_id,
+            limit=details_limit,
+            counts=counts,
+            telemetry=event_telemetry,
         )
     summary = counts.to_dict()
     summary.update(
@@ -360,6 +536,7 @@ def sync_soccervital(
             "skipped_out_of_window": skipped_out_of_window,
             "results_refreshed": results_refreshed,
             "events_stored": events_stored,
+            "event_telemetry": event_telemetry.to_dict(),
         }
     )
     return summary
@@ -439,17 +616,21 @@ def _finish_departed_matches(
     client: SoccervitalClient,
     still_live: set[str],
     counts: SyncCounts,
-) -> int:
+) -> tuple[int, list[tuple[PitchApiFixture, UUID | None]]]:
     """Read the result of matches that were in play and have left the live page."""
     finals = 0
+    finalized: list[tuple[PitchApiFixture, UUID | None]] = []
     for item in _pending(sync, LIVE_LOOKBACK, in_play_only=True):
         if item.row.provider_match_id in still_live:
             continue
         if finals >= MAX_LIVE_FINALS:
             break
         outcome = _retrieve_result(sync, client, item.row, counts)
-        finals += int(outcome is not None and outcome[0].status in TERMINAL)
-    return finals
+        if outcome is not None and outcome[0].status in TERMINAL:
+            finals += 1
+            if outcome[0].status == "FINISHED":
+                finalized.append(outcome)
+    return finals, finalized
 
 
 _LIVE_HEALTH_RESOURCE = "livescores-live"
@@ -663,15 +844,24 @@ def run_soccervital_live(
     )
     sync.connection.commit()
 
-    finals = _finish_departed_matches(
+    finals, departed_finalized = _finish_departed_matches(
         sync, client, {row.provider_match_id for row in parsed_rows}, counts
     )
     events_stored = 0
-    if live_details_limit > 0 and resolved:
+    event_telemetry = _EventTelemetry()
+    if live_details_limit > 0 and (resolved or departed_finalized):
         resolved_map = {obs.provider_match_id: (obs, fid) for obs, fid in resolved}
+        for obs, fid in departed_finalized:
+            resolved_map.setdefault(obs.provider_match_id, (obs, fid))
         raw_map = {row.provider_match_id: row for row in parsed_rows}
         events_stored = _sync_match_events(
-            sync, client, resolved_map, raw_map, limit=live_details_limit, counts=counts
+            sync,
+            client,
+            resolved_map,
+            raw_map,
+            limit=live_details_limit,
+            counts=counts,
+            telemetry=event_telemetry,
         )
     failures, last_success_at, next_attempt_at = _record_live_health(
         sync.connection, succeeded=True, error=None, now=attempt_at
@@ -706,6 +896,7 @@ def run_soccervital_live(
             "finals_recorded": finals,
             "roster_matches": roster,
             "events_stored": events_stored,
+            "event_telemetry": event_telemetry.to_dict(),
         }
     )
     return summary
@@ -906,6 +1097,7 @@ def run_post_match(
     require_provider_permission(sync.connection, PROVIDER)
     counts = SyncCounts()
     progress = _Progress()
+    event_telemetry = _EventTelemetry()
     started = monotonic()
     roster = capture_listing(sync, client, counts)
     work = _pending(sync, CARRY_FORWARD)
@@ -920,7 +1112,7 @@ def run_post_match(
             break
         require_provider_permission(sync.connection, PROVIDER)
         try:
-            _retrieve_match(sync, client, item, counts, progress)
+            _retrieve_match(sync, client, item, counts, progress, telemetry=event_telemetry)
         except SoccervitalRefusedError:
             stopped = "ACCESS_REFUSED"
             break
@@ -948,6 +1140,7 @@ def run_post_match(
         "matches_failed": sum(progress.failed.values()),
         "events_matches": progress.events_matches,
         "events_stored": progress.events,
+        "event_telemetry": event_telemetry.to_dict(),
         # The site publishes no lineups or match statistics.
         "statistics_stored": 0,
         "backlog": len(remaining),
@@ -962,6 +1155,8 @@ def _retrieve_match(
     item: _Pending,
     counts: SyncCounts,
     progress: _Progress,
+    *,
+    telemetry: _EventTelemetry | None = None,
 ) -> None:
     competition = item.row.provider_competition_name or item.row.provider_competition_id
     progress.examined.add(competition)
@@ -980,7 +1175,13 @@ def _retrieve_match(
     if row.status == "FINISHED":
         failed_before = counts.failed
         stored = _sync_match_events(
-            sync, client, {row.provider_match_id: (row, fixture_id)}, {}, limit=1, counts=counts
+            sync,
+            client,
+            {row.provider_match_id: (row, fixture_id)},
+            {},
+            limit=1,
+            counts=counts,
+            telemetry=telemetry,
         )
         if not stored:
             # The match stays pending for its events.

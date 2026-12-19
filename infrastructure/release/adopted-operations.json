@@ -116,6 +116,28 @@
         "depends_on": [],
         "issues": [1128]
       }
+    },
+    {
+      "merge_sha": "06bc9c14f9aff8ce5eca0107476b34ca7d263df6",
+      "pull_request": 1588,
+      "reason": "Child PR #1588 introduced repair-soccervital-events@1, which the serving release agent could not validate before cutover. Adopting it activates automatic bounded historical association and penalty repair plus post-repair verification once Mother PR #1586 serves.",
+      "operation": {
+        "id": "repair-soccervital-events-historical",
+        "handler": "repair-soccervital-events@1",
+        "classification": "AUTOMATIC",
+        "lifecycle": "TEMPORARY",
+        "purpose": "Automatically repair eligible AUTO_ACCEPTED SoccerVital event associations and historical scored-penalty flags, preserve REVIEW_REQUIRED and NO_DECISION records, and verify post-repair integrity.",
+        "completion_condition": "Zero eligible AUTO_ACCEPTED unlinked SoccerVital event matches, zero misclassified historical penalty rows, preserved REVIEW_REQUIRED/NO_DECISION records, valid telemetry, and reconciled Live Sync Admin counts.",
+        "environment": "operating",
+        "database": "football",
+        "resources": {
+          "read": ["fixtures", "fixture_provider_mappings"],
+          "write": ["fixture_observations"]
+        },
+        "migrations": ["202610090300"],
+        "depends_on": [],
+        "issues": [1585]
+      }
     }
   ]
 }

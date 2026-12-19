@@ -63,6 +63,37 @@ describe("LiveSyncAdmin", () => {
     expect(within(card).getByText("3 · 0")).toBeVisible();
   });
 
+  it("distinguishes returned, persisted, linked, shadowed, and empty SoccerVital events", () => {
+    serve();
+    const soccervital = {
+      provider: "soccervital", associations: {}, observations: null, refresh: null, quota: null, recovery: {},
+      runs: { sync_type: "SOCCERVITAL_LIVE", succeeded: 12, failed: 1, cancelled: 2, active: 0, last_finished_at: null, last_succeeded_at: null },
+      events: {
+        last_event_fetch_at: "2026-12-18T20:51:00Z",
+        matches_with_events: 1204,
+        matches_empty: 305,
+        total_events: 13634,
+        linked_matches: 381,
+        unlinked_matches: 1128,
+        awaiting_review_matches: 538,
+        awaiting_repair_matches: 583,
+        served_matches: 332,
+        shadowed_matches: 39,
+        recent_failed_runs: 1,
+        recent_cancelled_runs: 2,
+        live_health_status: "HEALTHY",
+      },
+    };
+    render(<LiveSyncAdmin initial={parseLiveSyncProviders({ ...providers, providers: [soccervital] })} initialDate="2026-12-18" />);
+    const card = within(screen.getByRole("region", { name: "SoccerVital" }));
+    expect(card.getByText("1,204 with events · 305 empty (not an error)")).toBeVisible();
+    expect(card.getByText("13,634")).toBeVisible();
+    expect(card.getByText("381 linked · 1,128 unlinked")).toBeVisible();
+    expect(card.getByText("538 awaiting review · 583 awaiting repair")).toBeVisible();
+    expect(card.getByText("332 served · 39 shadowed by higher-priority provider")).toBeVisible();
+    expect(card.getByText("1 · 2")).toBeVisible();
+  });
+
   it("parses and renders a BTFScores provider card", () => {
     serve();
     const btfscores = {

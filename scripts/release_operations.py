@@ -67,6 +67,7 @@ IDENTITY_STANDINGS_REMEDIATION_HANDLER = "remediate-identity-standings@1"
 IDENTITY_STANDINGS_REMEDIATION_V2_HANDLER = "remediate-identity-standings@2"
 STANDINGS_RECOVERY_HANDLER = "recover-standings@1"
 CANONICAL_CONSOLIDATION_HANDLER = "canonical-identity-consolidation@1"
+REPAIR_SOCCERVITAL_EVENTS_HANDLER = "repair-soccervital-events@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -899,6 +900,36 @@ HANDLERS = {
             "verify_standings_snapshots",
         ),
         completion_condition="All eligible competitions have recovered standings snapshots or zero recoverable items remain.",
+    ),
+    REPAIR_SOCCERVITAL_EVENTS_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("202610090300",),
+        "football",
+        (
+            "python/football/src/football/product/soccervital_event_repair.py",
+            "python/football/src/football/product/operational_store.py",
+            "python/football/src/football/providers/soccervital.py",
+        ),
+        25,
+        "Zero eligible AUTO_ACCEPTED SoccerVital event observations remain unlinked, zero"
+        " historical NORMALIZED_EVENTS penalty goals remain misclassified, REVIEW_REQUIRED and"
+        " NO_DECISION records are preserved, no multi-fixture links exist, post-deployment"
+        " event_telemetry is populated, and Live Sync Admin counts reconcile with the database.",
+        "Committed batches are idempotent and preserved. Transient database errors retry"
+        " automatically; inspect operation-evidence report.json on verification failure.",
+        needs_migrations=True,
+        follows_release=False,
+        execution="BOUNDED_STEP",
+        lifecycle="TEMPORARY",
+        read_resources=frozenset({"fixtures", "fixture_provider_mappings"}),
+        write_resources=frozenset({"fixture_observations"}),
+        progress_stages=(
+            "dry_run_inventory",
+            "repair_associations",
+            "repair_penalties",
+            "verify_post_repair",
+        ),
+        completion_condition="Zero eligible AUTO_ACCEPTED unlinked SoccerVital event matches, zero misclassified historical penalty rows, preserved REVIEW_REQUIRED/NO_DECISION records, valid telemetry, and reconciled Admin counts.",
     ),
 }
 
