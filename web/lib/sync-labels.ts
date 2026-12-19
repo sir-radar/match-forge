@@ -50,7 +50,7 @@ export const PROVIDER_LABELS: Record<string, string> = { fotmob: "FotMob", pitch
 /** Provider acquisition and recovery operations shown on Live Sync. */
 export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERVITAL_LIVE", "BTFSCORES_LIVE", "MVP_SYNC", "RESULT_RECOVERY", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "SOCCERVITAL_SYNC", "BTFSCORES_SYNC"];
 
-/** Coverage audit, gap repair, mapping retry and integrity operations shown on Provider Coverage & Integrity. */
+/** Coverage audit, gap repair, mapping retry and integrity operations shown under Providers. */
 export const COVERAGE_HISTORY_TYPES: SyncType[] = ["PROVIDER_COVERAGE_AUDIT", "COVERAGE_GAP_REPAIR", "RETRY_RECOVERABLE_MAPPINGS", "PROVIDER_INTEGRITY"];
 
 // Recovery outcomes recorded by product_result_recovery_state, in operator words.

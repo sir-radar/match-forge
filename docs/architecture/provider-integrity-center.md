@@ -1229,5 +1229,5 @@ resumes, reuse and extend these contracts rather than rebuilding parallel ones:
 - **Go Admin API** (`admin_provider_coverage.go`, `20261210150000_provider_coverage_sync_types.sql`):
   - `GET /v1/admin/provider-coverage` (`REPEATABLE READ READ ONLY`)
   - `POST /v1/admin/sync/coverage-audit`, `POST /v1/admin/sync/repair-coverage-gaps`, `POST /v1/admin/sync/retry-recoverable-mappings` (lane `PROVIDER_COVERAGE`, permission-checked via `football.provider_permission()`)
-- **Shared Admin UI** (`web/components/provider-coverage/provider-coverage-center.tsx`):
+- **Shared Admin UI** (`web/components/providers/provider-coverage-center.tsx`):
   - `ProviderCoverageCenter` (Views A–D: Overview, Coverage Gaps, Live Activity, Improvements & Diagnostics; dynamic provider selector from `football.providers`; `admin:sync` SSE updates), currently embedded in Live Sync (`web/components/live-sync-admin.tsx`) and ready to be embedded in `/admin/providers`.

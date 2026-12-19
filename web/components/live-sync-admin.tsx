@@ -72,7 +72,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
   return <div className="page sync-admin">
     <header className="page-heading"><div>
       <h1>Live Sync</h1>
-      <p>Provider activity, request budgets and fetch history. Routine operations stay on <Link className="underline" href="/admin/data-sync">Data Sync</Link>; coverage audits and reconciliation live on <Link className="underline" href="/admin/provider-coverage">Provider Coverage &amp; Integrity</Link>.</p>
+      <p>Provider activity, request budgets and fetch history. Routine operations stay on <Link className="underline" href="/admin/data-sync">Data Sync</Link>; coverage audits and reconciliation live on <Link className="underline" href="/admin/providers/coverage">Providers Coverage</Link>.</p>
       <LiveUpdateStatus available={Boolean(initial.checkpoint)} onRefresh={refresh} />
     </div></header>
     <div className="filter-strip items-end" role="group" aria-label="Monitoring controls">

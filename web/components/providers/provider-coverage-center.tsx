@@ -9,22 +9,37 @@ import { countLabel, formatTime, PROVIDER_LABELS, STATUS_LABELS } from "@/lib/sy
 
 export type ProviderCoverageTabId = "overview" | "gaps" | "activity" | "improvements";
 
+export type ProviderCoverageInitialFilters = {
+  gapType?: string;
+  status?: string;
+  competition?: string;
+  country?: string;
+  sort?: string;
+  page?: number;
+};
+
 type Props = {
   initialDate: string;
   initialData?: ProviderCoverageResponse;
   initialTab?: ProviderCoverageTabId;
+  initialFilters?: ProviderCoverageInitialFilters;
 };
 
-export function ProviderCoverageCenter({ initialDate, initialData, initialTab = "overview" }: Props) {
+export function ProviderCoverageCenter({
+  initialDate,
+  initialData,
+  initialTab = "overview",
+  initialFilters,
+}: Props) {
   const [provider, setProvider] = useState(initialData?.scope.provider ?? "all");
   const [fromDate, setFromDate] = useState(initialData?.scope.from_date ?? defaultProviderCoverageFromDate(initialDate));
   const [toDate, setToDate] = useState(initialData?.scope.to_date ?? initialDate);
-  const [gapType, setGapType] = useState("");
-  const [status, setStatus] = useState("");
-  const [competition, setCompetition] = useState("");
-  const [country, setCountry] = useState("");
-  const [sort, setSort] = useState("last_seen_desc");
-  const [page, setPage] = useState(1);
+  const [gapType, setGapType] = useState(initialFilters?.gapType ?? "");
+  const [status, setStatus] = useState(initialFilters?.status ?? "");
+  const [competition, setCompetition] = useState(initialFilters?.competition ?? "");
+  const [country, setCountry] = useState(initialFilters?.country ?? "");
+  const [sort, setSort] = useState(initialFilters?.sort ?? "last_seen_desc");
+  const [page, setPage] = useState(initialFilters?.page ?? 1);
   const [tab, setTab] = useState<ProviderCoverageTabId>(initialTab);
   const [data, setData] = useState<ProviderCoverageResponse | null>(initialData ?? null);
   const [loading, setLoading] = useState(false);
@@ -148,18 +163,20 @@ export function ProviderCoverageCenter({ initialDate, initialData, initialTab = 
         gapType={gapType}
         status={status}
         competition={competition}
+        country={country}
         onProviderChange={(v) => { setProvider(v); setPage(1); }}
         onFromDateChange={(v) => { setFromDate(v); setPage(1); }}
         onToDateChange={(v) => { setToDate(v); setPage(1); }}
         onGapTypeChange={(v) => { setGapType(v); setPage(1); }}
         onStatusChange={(v) => { setStatus(v); setPage(1); }}
         onCompetitionChange={(v) => { setCompetition(v); setPage(1); }}
+        onCountryChange={(v) => { setCountry(v); setPage(1); }}
         onReset={resetFilters}
       />
 
-      {(repairDisabledReason || retryDisabledReason) && selectedProvider && (
+      {(repairDisabledReason || retryDisabledReason || auditDisabledReason) && selectedProvider && (
         <p className="px-3 pb-2 text-xs text-muted-foreground">
-          {repairDisabledReason ?? retryDisabledReason}
+          {auditDisabledReason ?? repairDisabledReason ?? retryDisabledReason}
         </p>
       )}
       {actionNotice && <p role="status" className="px-3 pb-2 text-xs font-medium">{actionNotice}</p>}
@@ -260,7 +277,7 @@ function CoverageHeader({
   return (
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 id="provider-coverage-center-heading">Provider Coverage Integrity Center</h2>
+        <h2 id="provider-coverage-center-heading">Coverage Integrity Center</h2>
         <p className="text-xs text-muted-foreground">
           {data ? `Snapshot ${formatTime(data.scope.snapshot_at)} (${data.scope.timezone})` : "Loading coverage state…"}
         </p>
@@ -294,12 +311,14 @@ function CoverageFilterStrip({
   gapType,
   status,
   competition,
+  country,
   onProviderChange,
   onFromDateChange,
   onToDateChange,
   onGapTypeChange,
   onStatusChange,
   onCompetitionChange,
+  onCountryChange,
   onReset,
 }: {
   providers: ProviderInfo[];
@@ -309,12 +328,14 @@ function CoverageFilterStrip({
   gapType: string;
   status: string;
   competition: string;
+  country: string;
   onProviderChange: (value: string) => void;
   onFromDateChange: (value: string) => void;
   onToDateChange: (value: string) => void;
   onGapTypeChange: (value: string) => void;
   onStatusChange: (value: string) => void;
   onCompetitionChange: (value: string) => void;
+  onCountryChange: (value: string) => void;
   onReset: () => void;
 }) {
   return (
@@ -374,6 +395,16 @@ function CoverageFilterStrip({
           onChange={(e) => onCompetitionChange(e.target.value)}
         />
       </label>
+      <label>
+        Country
+        <input
+          aria-label="Country"
+          type="text"
+          placeholder="Filter country…"
+          value={country}
+          onChange={(e) => onCountryChange(e.target.value)}
+        />
+      </label>
       <button type="button" className="min-h-8 border px-3 text-xs" onClick={onReset}>
         Reset filters
       </button>
@@ -393,42 +424,46 @@ function CoverageOverviewTab({ overview }: { overview: ProviderCoverageResponse[
         <div><dt>Registered providers</dt><dd>{countLabel(overview.all_providers.providers_count)}</dd></div>
       </dl>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-left">
-          <thead>
-            <tr className="border-b">
-              <th className="py-1.5 pr-3">Provider</th>
-              <th className="py-1.5 pr-3">Permission</th>
-              <th className="py-1.5 pr-3">Source</th>
-              <th className="py-1.5 pr-3">Acquired</th>
-              <th className="py-1.5 pr-3">Mapped (of acquired)</th>
-              <th className="py-1.5 pr-3">Canonical coverage</th>
-              <th className="py-1.5 pr-3">Competitions</th>
-              <th className="py-1.5 pr-3">Recoverable</th>
-              <th className="py-1.5 pr-3">Blocked / Unknown</th>
-              <th className="py-1.5 pr-3">Incorrect</th>
-              <th className="py-1.5">Last audit</th>
-            </tr>
-          </thead>
-          <tbody>
-            {overview.providers.map((row) => (
-              <tr key={row.provider} className="border-b last:border-b-0">
-                <td className="py-1.5 pr-3 font-medium">{PROVIDER_LABELS[row.provider] ?? row.name}</td>
-                <td className="py-1.5 pr-3">{row.permitted ? "Permitted" : `${row.fetch_permission}/${row.canonical_permission}`}</td>
-                <td className="py-1.5 pr-3">{row.source_count === null ? "Unknown" : countLabel(row.source_count)}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.acquired_count)}{row.acquisition_pct != null ? ` (${row.acquisition_pct.toFixed(1)}%)` : ""}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.mapped_count)}{row.mapping_pct != null ? ` (${row.mapping_pct.toFixed(1)}% of ${countLabel(row.acquired_count)})` : " (N/A)"}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.canonical_mapped_count)} / {countLabel(row.reference_canonical_count)}{row.reference_coverage_pct != null ? ` (${row.reference_coverage_pct.toFixed(1)}%)` : ""}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.competition_mapped)} / {countLabel(row.competition_total)}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.recoverable_gaps)}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.blocked_count)} / {countLabel(row.unknown_count)}</td>
-                <td className="py-1.5 pr-3">{countLabel(row.incorrect_mapping_count)}</td>
-                <td className="py-1.5">{row.last_audit_at ? `${formatTime(row.last_audit_at)} (${row.last_duration_seconds?.toFixed(1) ?? "?"}s)` : "Never"}</td>
+      {overview.providers.length === 0 ? (
+        <p className="text-muted-foreground">No coverage records are available for the selected scope.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left">
+            <thead>
+              <tr className="border-b">
+                <th className="py-1.5 pr-3">Provider</th>
+                <th className="py-1.5 pr-3">Permission</th>
+                <th className="py-1.5 pr-3">Source</th>
+                <th className="py-1.5 pr-3">Acquired</th>
+                <th className="py-1.5 pr-3">Mapped (of acquired)</th>
+                <th className="py-1.5 pr-3">Canonical coverage</th>
+                <th className="py-1.5 pr-3">Competitions</th>
+                <th className="py-1.5 pr-3">Recoverable</th>
+                <th className="py-1.5 pr-3">Blocked / Unknown</th>
+                <th className="py-1.5 pr-3">Incorrect</th>
+                <th className="py-1.5">Last audit</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {overview.providers.map((row) => (
+                <tr key={row.provider} className="border-b last:border-b-0">
+                  <td className="py-1.5 pr-3 font-medium">{PROVIDER_LABELS[row.provider] ?? row.name}</td>
+                  <td className="py-1.5 pr-3">{row.permitted ? "Permitted" : `${row.fetch_permission}/${row.canonical_permission}`}</td>
+                  <td className="py-1.5 pr-3">{row.source_count === null ? "Unknown" : countLabel(row.source_count)}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.acquired_count)}{row.acquisition_pct != null ? ` (${row.acquisition_pct.toFixed(1)}%)` : ""}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.mapped_count)}{row.mapping_pct != null ? ` (${row.mapping_pct.toFixed(1)}% of ${countLabel(row.acquired_count)})` : " (N/A)"}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.canonical_mapped_count)} / {countLabel(row.reference_canonical_count)}{row.reference_coverage_pct != null ? ` (${row.reference_coverage_pct.toFixed(1)}%)` : ""}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.competition_mapped)} / {countLabel(row.competition_total)}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.recoverable_gaps)}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.blocked_count)} / {countLabel(row.unknown_count)}</td>
+                  <td className="py-1.5 pr-3">{countLabel(row.incorrect_mapping_count)}</td>
+                  <td className="py-1.5">{row.last_audit_at ? `${formatTime(row.last_audit_at)} (${row.last_duration_seconds?.toFixed(1) ?? "?"}s)` : "Never"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

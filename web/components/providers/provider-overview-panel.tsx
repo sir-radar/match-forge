@@ -3,9 +3,9 @@
 import Link from "next/link";
 import type { ProviderCoverageResponse } from "@/lib/contracts";
 import type { ProviderIncidentItem, ProviderOverviewItem } from "@/lib/provider-integrity";
-import { ProviderCoverageCenter } from "@/components/provider-coverage/provider-coverage-center";
 import { EmptyMessage } from "@/components/resolution/section-state";
 import { ProviderSubnav } from "@/components/providers/provider-subnav";
+import { countLabel } from "@/lib/sync-labels";
 
 const SEVERITY_RANK: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
 
@@ -19,16 +19,15 @@ function highestSeverity(alerts: ProviderIncidentItem[]): string {
 export function ProviderOverviewPanel({
   providers,
   alerts,
-  initialDate,
   initialCoverage,
 }: {
   providers: ProviderOverviewItem[];
   alerts?: ProviderIncidentItem[];
-  initialDate?: string;
   initialCoverage?: ProviderCoverageResponse;
 }) {
   const alertList = alerts ?? [];
   const criticalCount = alertList.filter((a) => a.severity === "CRITICAL").length;
+  const summary = initialCoverage?.overview.all_providers;
 
   return (
     <div className="page sync-admin">
@@ -57,6 +56,47 @@ export function ProviderOverviewPanel({
           <div className="text-lg font-semibold font-mono">{highestSeverity(alertList)}</div>
         </div>
       </section>
+
+      {summary ? (
+        <section aria-labelledby="providers-coverage-summary-heading" className="my-4 rounded-sm border p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="providers-coverage-summary-heading" className="text-base font-semibold">Coverage Summary</h2>
+              <p className="mf-muted text-xs">
+                {initialCoverage.scope.from_date} to {initialCoverage.scope.to_date} ({initialCoverage.scope.timezone})
+              </p>
+            </div>
+            <Link className="rounded-sm border px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--high)]" href="/admin/providers/coverage">
+              View detailed coverage &amp; operations
+            </Link>
+          </div>
+          <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+            <div>
+              <dt className="mf-muted">Reference Canonical</dt>
+              <dd className="mt-0.5 text-base font-semibold">{countLabel(summary.reference_canonical_count)}</dd>
+            </div>
+            <div>
+              <dt className="mf-muted">Any Provider Mapped</dt>
+              <dd className="mt-0.5 text-base font-semibold">
+                {countLabel(summary.any_provider_mapped_count)}
+                {summary.reference_coverage_pct != null ? ` (${summary.reference_coverage_pct.toFixed(1)}%)` : ""}
+              </dd>
+            </div>
+            <div>
+              <dt className="mf-muted">Unmapped Canonical</dt>
+              <dd className="mt-0.5 text-base font-semibold">{countLabel(summary.unmapped_canonical_count)}</dd>
+            </div>
+            <div>
+              <dt className="mf-muted">Open Gaps</dt>
+              <dd className="mt-0.5 text-base font-semibold">{countLabel(summary.open_gaps_count)}</dd>
+            </div>
+            <div>
+              <dt className="mf-muted">Verified Recovered</dt>
+              <dd className="mt-0.5 text-base font-semibold">{countLabel(summary.recovered_count)}</dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
 
       <section aria-labelledby="providers-inventory-heading" className="my-4">
         <h2 id="providers-inventory-heading" className="mb-2 text-base font-semibold">Registered Providers</h2>
@@ -102,10 +142,6 @@ export function ProviderOverviewPanel({
           </div>
         )}
       </section>
-
-      {initialDate && initialCoverage ? (
-        <ProviderCoverageCenter initialDate={initialDate} initialData={initialCoverage} />
-      ) : null}
     </div>
   );
 }
