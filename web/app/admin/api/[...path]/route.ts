@@ -82,13 +82,82 @@ async function forward(response: Response) {
   return new NextResponse(body, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json", "Cache-Control": "private, no-store" } });
 }
 
-function unreachable(error: unknown, path?: string) {
+type AdminMethod = "GET" | "POST";
+
+function operationLabel(path: string, method: AdminMethod): string {
+  const labels: Record<string, string> = {
+    "backup": "queue the backup",
+    "backup/preview": "check backup readiness",
+    "backup/destination/check": "test the backup destination",
+    "backup/schedule": "save the backup schedule",
+    "backup/retention": "save the backup retention policy",
+    "backup/retention/preview": "preview the backup retention changes",
+    "backup/jobs": "load backup history",
+    "external-sources/predictz/import-html": "import the PredictZ HTML upload",
+    "external-settlement/preview": "preview external prediction settlement",
+    "resolution/preview": "preview duplicate resolution",
+    "resolution/batch-preview": "preview the duplicate-resolution batch",
+    "resolution/apply": "apply duplicate resolution",
+    "resolution/batch-apply": "apply the duplicate-resolution batch",
+  };
+  const exact = labels[path];
+  if (exact) return exact;
+
+  const jobAction = path.match(new RegExp(`^backup/jobs/${UUID}/(pause|resume|cancel|retry|protection)$`));
+  if (jobAction) {
+    return jobAction[1] === "protection"
+      ? "update backup protection"
+      : `${jobAction[1]} this backup`;
+  }
+  if (path.match(new RegExp(`^backup/jobs/${UUID}/log$`))) return "load the backup log";
+  if (path.match(new RegExp(`^backup/jobs/${UUID}$`))) return "load backup details";
+
+  const subject = path.split("/")
+    .filter((segment) => segment !== "" && !new RegExp(`^${UUID}$`).test(segment))
+    .map((segment) => segment.replaceAll("-", " ").replaceAll("_", " "))
+    .join(" ");
+  return method === "GET" ? `load ${subject}` : `complete the ${subject} request`;
+}
+
+function backupFailureMessage(path: string, method: AdminMethod, timeout: boolean): string | null {
+  if (method === "POST" && path === "backup/preview") {
+    return timeout
+      ? "Backup preflight did not finish checking the destination, recovery files and available space. Keep this dialog open and check again; no backup has been queued."
+      : "The Backup API could not be reached to check the destination, recovery files and available space. Check that the API is running, then retry.";
+  }
+  if (method === "POST" && path === "backup/destination/check") {
+    return timeout
+      ? "The external-drive connection test did not finish. Check that the drive is connected and mounted, then test the destination again."
+      : "The Backup API could not be reached to test the destination. Check that the API is running and the drive is connected.";
+  }
+  if (method === "POST" && path === "backup") {
+    return timeout
+      ? "The response confirming the backup request was not received. Refresh Backup & Recovery before submitting again; the request may already have been queued."
+      : "The Backup API could not be reached to confirm the backup request. Refresh Backup & Recovery before submitting again; the request may already have been queued.";
+  }
+  const jobAction = path.match(new RegExp(`^backup/jobs/${UUID}/(pause|resume|cancel|retry|protection)$`));
+  if (jobAction) {
+    const verb = jobAction[1] === "protection" ? "update protection for" : jobAction[1];
+    return timeout
+      ? `The request to ${verb} this backup did not finish. Refresh its current status before trying again.`
+      : `The Backup API could not be reached to ${verb} this backup. Refresh its current status before trying again.`;
+  }
+  return null;
+}
+
+function unreachable(error: unknown, path: string, method: AdminMethod) {
   const timeout = error instanceof DOMException && error.name === "TimeoutError";
   if (timeout && path === "external-sources/predictz/import-html") {
-    return denied(504, "timeout", "PredictZ HTML import timed out before completing. Retry the upload or check server load.");
+    return denied(504, "timeout", "PredictZ HTML import timed out before completing. Check the import status before retrying the upload.");
   }
-  return timeout ? denied(504, "timeout", "The API did not answer in time. Retry or narrow the filters.")
-    : denied(502, "network", "The local API could not be reached. Check that it is running.");
+  const backupMessage = backupFailureMessage(path, method, timeout);
+  if (backupMessage) {
+    return denied(timeout ? 504 : 502, timeout ? "timeout" : "network", backupMessage);
+  }
+  const operation = operationLabel(path, method);
+  return timeout
+    ? denied(504, "timeout", `The Admin API did not respond while trying to ${operation}. Check this operation's status before retrying.`)
+    : denied(502, "network", `The Admin API could not be reached while trying to ${operation}. Check that the local API is running, then retry.`);
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
@@ -96,9 +165,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!sameOrigin(request, false)) return denied(403, "forbidden", "Same-origin Admin requests only");
   if (!GETS.some((pattern) => pattern.test(path))) return denied(404, "not_found", "Unsupported Admin request");
   try {
-    return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, { signal: request.signal }));
+    return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, {
+      signal: request.signal,
+      ...(path === "backup" || path.startsWith("backup/") ? { timeoutMs: null } : {}),
+    }));
   } catch (error) {
-    return unreachable(error);
+    return unreachable(error, path, "GET");
   }
 }
 
@@ -140,8 +212,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const authorization = route.forwardAuthorization ? request.headers.get("authorization") ?? undefined : undefined;
   const ownerSession = route.forwardOwnerSession ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
-    return await forward(await adminRequest(route.target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
+    return await forward(await adminRequest(route.target, {
+      method: "POST", body, authorization, ownerSession, signal: request.signal,
+      ...(path === "backup" || path.startsWith("backup/") ? { timeoutMs: null } : {}),
+    }));
   } catch (error) {
-    return unreachable(error, path);
+    return unreachable(error, path, "POST");
   }
 }
