@@ -127,7 +127,7 @@ function repairWorkflowAction(
     case "OBSERVATION_LINKAGE":
       return {
         actionLabel: "Open provider-mapping reconciliation",
-        actionHref: "/admin/provider-coverage",
+        actionHref: "/admin/providers/coverage",
       };
     case "RESULT_CONFLICT":
       return {

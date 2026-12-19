@@ -14,7 +14,7 @@ export default async function Page() {
   const [providers, alerts, coverage] = await Promise.all([
     adminGet("/v1/admin/providers", (v) => v as ProvidersOverviewResponse),
     adminGet("/v1/admin/provider-integrity/alerts", (v) => v as ProviderAlertsResponse),
-    adminGet(`/v1/admin/provider-coverage?provider=all&from_date=${fromDate}&to_date=${initialDate}&sort=last_seen_desc&page=1&page_size=25`, parseProviderCoverage),
+    adminGet(`/v1/admin/provider-coverage?provider=all&from_date=${fromDate}&to_date=${initialDate}&sort=last_seen_desc&page=1&page_size=1`, parseProviderCoverage),
   ]);
 
   if (!providers.ok) {
@@ -29,7 +29,6 @@ export default async function Page() {
     <ProviderOverviewPanel
       providers={providers.data.providers ?? []}
       alerts={alerts.ok ? (alerts.data.alerts ?? []) : undefined}
-      initialDate={initialDate}
       initialCoverage={coverage.ok ? coverage.data : undefined}
     />
   );

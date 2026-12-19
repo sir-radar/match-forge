@@ -252,7 +252,7 @@ describe("LiveSyncAdmin", () => {
     expect(screen.queryByRole("heading", { name: "Provider Coverage Integrity Center" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Provider matchday coverage" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Soccerway integrity" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Provider Coverage & Integrity" })).toHaveAttribute("href", "/admin/provider-coverage");
+    expect(screen.getByRole("link", { name: "Providers Coverage" })).toHaveAttribute("href", "/admin/providers/coverage");
   });
 });
 

@@ -102,7 +102,7 @@ describe("centralized operational notifications", () => {
     expect(alerts[0]).toHaveTextContent("Celtic vs Hibernian (Premiership) — Missing provider mapping");
     expect(alerts[0]).toHaveTextContent("Roma vs Lazio (Serie A) — Duplicate fixture");
     expect(screen.queryByText(/View all/)).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open provider-mapping reconciliation" })).toHaveAttribute("href", "/admin/provider-coverage");
+    expect(screen.getByRole("link", { name: "Open provider-mapping reconciliation" })).toHaveAttribute("href", "/admin/providers/coverage");
     expect(screen.getByRole("link", { name: "Open duplicate resolution" })).toHaveAttribute("href", "/admin/resolution?tab=duplicates&fixture_id=f2");
   });
 
