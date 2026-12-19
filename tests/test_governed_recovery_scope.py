@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from scripts import backup_recovery, manual_backup
-from scripts.backup_destination import BackupError
+from scripts.backup_destination import BackupConfig, BackupError, ObjectStore
 from scripts.recovery_scope import (
     EMPTY_SHA256,
     GOVERNED_SCOPE,
@@ -235,3 +235,38 @@ def test_admin_policy_keeps_full_recovery_strict_and_governed_bound(
     monkeypatch.setenv("MATCHFORGE_BACKUP_SCOPE", GOVERNED_SCOPE)
     with pytest.raises(BackupError, match="inventory is invalid"):
         manual_backup.admin_policy()
+
+
+@pytest.mark.parametrize(
+    ("found", "ready"),
+    [
+        ({}, True),
+        ({"preflight_unavailable_sha256": "c" * 64}, False),
+        ({"preflight_excluded_sha256": "c" * 64}, False),
+    ],
+)
+def test_preflight_accepts_declared_gaps_and_refuses_changed_ones(
+    monkeypatch: pytest.MonkeyPatch, found: dict[str, str], ready: bool
+) -> None:
+    """A RECOVERABLE_ONLY plan lists its gaps; only a difference from that list blocks."""
+    plan = {"unavailable_sha256": "b" * 64}
+    estimate = {
+        "referenced_files": 1,
+        "referenced_bytes": 10,
+        "preflight_unavailable": 1,
+        "preflight_unavailable_sha256": plan["unavailable_sha256"],
+        "preflight_excluded_sha256": EMPTY_SHA256,
+        **found,
+    }
+    store = ObjectStore("https://s3.example.test", "bucket", "", "region", "credentials")
+    config = BackupConfig(Path("/unused"), "", "", "", "", store)
+    monkeypatch.setattr(manual_backup, "destination", lambda _: (None, {}))
+    monkeypatch.setattr(manual_backup, "recovery_estimate", lambda *_, **__: dict(estimate))
+    monkeypatch.setattr(
+        manual_backup, "database_estimate", lambda _: {"dump_bytes": 1, "database_bytes": 1}
+    )
+    if ready:
+        assert manual_backup.preview(config, plan, use_reviewed_estimate=True)["state"] == "READY"
+        return
+    with pytest.raises(BackupError, match="changed since the reviewed"):
+        manual_backup.preview(config, plan, use_reviewed_estimate=True)

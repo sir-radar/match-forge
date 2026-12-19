@@ -242,6 +242,21 @@ def test_one_worktree_never_stops_or_recreates_the_shared_servers(
     assert argv[argv.index("--file") + 1] == str(state / "compose.yaml")
 
 
+def test_a_restored_application_reaches_the_shared_servers_its_caller_names(tmp_path: Path) -> None:
+    restored, state = tmp_path / "restored", tmp_path / "state"
+    shutil.copytree(ROOT / "scripts", restored / "scripts", ignore=shutil.ignore_patterns("*.py"))
+    env = fake_docker(tmp_path) | {
+        "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        "MATCHFORGE_COMPOSE_PROJECT": "mf-dev",
+    }
+    refused = run_compose(restored, env, "exec", "-T", "postgres", "true")
+    assert refused.returncode != 0 and "state folder" in refused.stderr
+    env["MATCHFORGE_DEV_SERVICES_STATE"] = str(state)
+    assert run_compose(restored, env, "exec", "-T", "postgres", "true").returncode == 0
+    argv = Path(env["DOCKER_LOG"]).read_text().splitlines()
+    assert argv[argv.index("--file") + 1] == str(state / "compose.yaml")
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI unavailable")
 def test_the_pitr_archive_applies_only_when_the_operating_checkout_turns_it_on(checkouts) -> None:
     primary, first, _ = checkouts

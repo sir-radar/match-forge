@@ -225,6 +225,19 @@ func TestBackupReceiptCannotCrossScopesOrOmitGlobals(t *testing.T) {
 	}
 }
 
+// The network values are the ones scripts/backup_recovery.py reports for Linux and macOS.
+func TestBackupRestoreMustStayOffTheNetwork(t *testing.T) {
+	for network, want := range map[string]bool{"none": true, "127.0.0.1": true, "0.0.0.0": false, "bridge": false, "": false} {
+		summary := verifiedBackupSummary(backupFullRecovery, time.Now())
+		drill := summary["full_operating_restore_drill"].(map[string]any)
+		drill["global_role_restore"].(map[string]any)["network"] = network
+		payload, _ := json.Marshal(summary)
+		if got := validBackupSummary(payload, backupFullRecovery, "", ""); got != want {
+			t.Errorf("restore network %q accepted = %v, want %v", network, got, want)
+		}
+	}
+}
+
 func TestBackupSharedFixtureMatchesGoTransport(t *testing.T) {
 	payload, err := os.ReadFile("../../../../web/test-fixtures/backup-status.json")
 	if err != nil {
