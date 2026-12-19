@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -60,6 +61,26 @@ func TestLongRunningBackupPreflightOutlivesRequestDeadlines(t *testing.T) {
 	completed := <-done
 	if completed.err != nil || completed.body != "preflight ready" {
 		t.Fatalf("backup preflight response = %+v", completed)
+	}
+}
+
+func TestRequestTimeoutBodyNamesTheOperation(t *testing.T) {
+	for _, test := range []struct {
+		method string
+		path   string
+		want   string
+	}{
+		{http.MethodGet, "/v1/admin/backup/jobs", "load backup jobs"},
+		{http.MethodPost, "/v1/admin/external-predictions/settlement", "complete the external predictions settlement request"},
+	} {
+		request := httptest.NewRequest(test.method, test.path, nil)
+		var body map[string]string
+		if err := json.Unmarshal([]byte(requestTimeoutBody(request)), &body); err != nil {
+			t.Fatalf("invalid timeout body: %v", err)
+		}
+		if !strings.Contains(body["error"], test.want) || body["code"] != "timeout" {
+			t.Fatalf("timeout body for %s %s = %v", test.method, test.path, body)
+		}
 	}
 }
 
