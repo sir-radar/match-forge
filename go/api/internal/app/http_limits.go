@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -38,9 +40,91 @@ func (config Config) servingDefaults() Config {
 	return config
 }
 
+func longRunningBackupRequest(request *http.Request) bool {
+	if request.Method != http.MethodPost {
+		return false
+	}
+	switch request.URL.Path {
+	case "/v1/admin/backup/preview", "/v1/admin/backup/destination/check", "/v1/admin/backup":
+		return true
+	default:
+		return false
+	}
+}
+
+type writeDeadlineRestorer struct {
+	http.ResponseWriter
+	timeout   time.Duration
+	restored  bool
+}
+
+func (writer *writeDeadlineRestorer) restoreDeadline() {
+	if writer.restored {
+		return
+	}
+	writer.restored = true
+	deadline := time.Time{}
+	if writer.timeout > 0 {
+		deadline = time.Now().Add(writer.timeout)
+	}
+	_ = http.NewResponseController(writer.ResponseWriter).SetWriteDeadline(deadline)
+}
+
+func (writer *writeDeadlineRestorer) WriteHeader(status int) {
+	writer.restoreDeadline()
+	writer.ResponseWriter.WriteHeader(status)
+}
+
+func (writer *writeDeadlineRestorer) Write(value []byte) (int, error) {
+	writer.restoreDeadline()
+	return writer.ResponseWriter.Write(value)
+}
+
+func (writer *writeDeadlineRestorer) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
+
+func requestTimeoutBody(request *http.Request) string {
+	path := strings.TrimPrefix(request.URL.Path, "/v1/admin/")
+	if path == request.URL.Path {
+		path = strings.TrimPrefix(request.URL.Path, "/v1/")
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	readable := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		if len(part) == 36 && strings.Count(part, "-") == 4 {
+			continue
+		}
+		readable = append(readable, strings.NewReplacer("-", " ", "_", " ").Replace(part))
+	}
+	operation := strings.Join(readable, " ")
+	if operation == "" {
+		operation = "the API request"
+	}
+	action := "complete the " + operation + " request"
+	if request.Method == http.MethodGet {
+		action = "load " + operation
+	}
+	message := "The API did not respond while trying to " + action + ". "
+	if request.Method == http.MethodGet {
+		message += "Retry the request when the API is available."
+	} else {
+		message += "Check the operation's status before retrying; it may already have been accepted."
+	}
+	body, _ := json.Marshal(map[string]string{"error": message, "code": "timeout"})
+	return string(body)
+}
+
 func (application *App) requestDeadline(handler http.Handler) http.Handler {
-	timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, `{"error":"request timed out"}`)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		// Destination discovery and repository verification are variable-duration
+		// local-storage operations. Keep the request alive until they finish.
+		if longRunningBackupRequest(request) {
+			_ = http.NewResponseController(response).SetWriteDeadline(time.Time{})
+			handler.ServeHTTP(&writeDeadlineRestorer{ResponseWriter: response, timeout: application.config.WriteTimeout}, request)
+			return
+		}
 		// Streaming has its own shorter deadline and must write before it ends.
 		if request.Method == http.MethodGet && (externalSourceStreamPath.MatchString(request.URL.Path) ||
 			eventStreamPath(request.URL.Path) || request.URL.Path == storageMeasurementStreamPath ||
@@ -48,6 +132,7 @@ func (application *App) requestDeadline(handler http.Handler) http.Handler {
 			handler.ServeHTTP(response, request)
 			return
 		}
+		timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, requestTimeoutBody(request))
 		ctx, cancel := context.WithTimeout(request.Context(), application.config.HandlerTimeout)
 		defer cancel()
 		writer := &timeoutResponseWriter{ResponseWriter: response, ctx: ctx}

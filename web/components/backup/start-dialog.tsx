@@ -11,8 +11,8 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   const { run, pending, error } = useRequest();
   // One ID per opened dialog: pressing Start twice cannot create two backups.
   const requestId = useRef<string>(undefined);
-  const check = () => run("check", backupApi.preview).then((result) => setPreflight(result ?? null));
-  useEffect(() => { void run("check", backupApi.preview).then((result) => setPreflight(result ?? null)); }, [run]);
+  const check = () => run("preflight", backupApi.preview).then((result) => setPreflight(result ?? null));
+  useEffect(() => { void run("preflight", backupApi.preview).then((result) => setPreflight(result ?? null)); }, [run]);
   const ready = preflight?.state === "READY";
   const start = async (reviewed: BackupPreflight) => {
     requestId.current ??= crypto.randomUUID();
@@ -20,9 +20,9 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
     if (await run("start", () => backupApi.start(id, reviewed))) onClose();
   };
   return <Modal title="Back up now" onClose={onClose}>
-    {pending === "check" && <p role="status" className="text-sm">Checking the destination, files and free space…</p>}
-    {preflight && pending !== "check" && <p role={ready ? undefined : "alert"} className={`text-sm ${ready ? "" : "text-mf-error"}`}>{preflight.message}</p>}
-    {!ready && preflight && pending !== "check" && <DetectedDrives preflight={preflight} />}
+    {pending === "preflight" && <p role="status" className="text-sm">Checking the destination, files and free space…</p>}
+    {preflight && pending !== "preflight" && <p role={ready ? undefined : "alert"} className={`text-sm ${ready ? "" : "text-mf-error"}`}>{preflight.message}</p>}
+    {!ready && preflight && pending !== "preflight" && <DetectedDrives preflight={preflight} />}
     {ready && <dl className="grid grid-cols-2 gap-4">
       <Fact label="Destination">{destinationLabel(preflight.destination)}
         {destinationPath(preflight.destination) && <code className="mf-muted mt-0.5 block text-xs break-all">{destinationPath(preflight.destination)}</code>}

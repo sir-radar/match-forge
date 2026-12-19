@@ -9,6 +9,17 @@ type AdminJsonRequestOptions<T, E extends Error> = {
   networkError?: string;
 };
 
+function describeAdminRequest(path: string, method: string): string {
+  const subject = path.split("?")[0]!
+    .split("/")
+    .filter(Boolean)
+    .map((part) => part.replaceAll("-", " ").replaceAll("_", " "))
+    .join(" ");
+  return method.toUpperCase() === "GET"
+    ? `load ${subject}`
+    : `complete the ${subject} request`;
+}
+
 export async function adminJsonRequest<T, E extends Error>(
   path: string,
   options: AdminJsonRequestOptions<T, E>,
@@ -24,8 +35,9 @@ export async function adminJsonRequest<T, E extends Error>(
       headers: { "Content-Type": "application/json", ...options.init?.headers },
     });
   } catch {
+    const operation = describeAdminRequest(path, options.init?.method ?? "GET");
     throw options.createError(
-      options.networkError ?? "The local API could not be reached. Check that it is running.",
+      options.networkError ?? `The Admin API connection was interrupted while trying to ${operation}. Check that the Admin service is running, then retry.`,
       "network",
     );
   }

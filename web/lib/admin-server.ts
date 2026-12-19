@@ -11,15 +11,18 @@ import { failureFromException, failureFromResponse, type AdminResult } from "@/l
 export const API_BASE = process.env.MATCHFORGE_API_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 export const ADMIN_ORIGIN = process.env.WEB_ORIGIN ?? "http://127.0.0.1:3000";
 
-export async function adminRequest(path: string, init: { method?: "GET" | "POST"; body?: string; authorization?: string; ownerSession?: string; signal?: AbortSignal; timeoutMs?: number } = {}) {
+export async function adminRequest(path: string, init: { method?: "GET" | "POST"; body?: string; authorization?: string; ownerSession?: string; signal?: AbortSignal; timeoutMs?: number | null } = {}) {
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error("Admin API path must be a single-slash relative path");
   }
-  const deadline = AbortSignal.timeout(init.timeoutMs ?? 28_000);
+  const deadline = init.timeoutMs === null ? undefined : AbortSignal.timeout(init.timeoutMs ?? 28_000);
+  const signal = init.signal && deadline
+    ? AbortSignal.any([init.signal, deadline])
+    : init.signal ?? deadline;
   return fetch(`${API_BASE}${path}`, {
     method: init.method ?? "GET",
     cache: "no-store",
-    signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+    ...(signal ? { signal } : {}),
     headers: {
       Accept: "application/json",
       Origin: ADMIN_ORIGIN,
@@ -31,7 +34,8 @@ export async function adminRequest(path: string, init: { method?: "GET" | "POST"
   });
 }
 
-// timeoutMs shortens the wait for a section whose island can load it itself.
+// timeoutMs shortens a normal request; null disables that deadline but still
+// observes the caller's signal (for variable-duration work such as backup checks).
 export async function adminGet<T>(path: string, parse: (value: unknown) => T, timeoutMs?: number): Promise<AdminResult<T>> {
   try {
     const response = await adminRequest(path, { timeoutMs });

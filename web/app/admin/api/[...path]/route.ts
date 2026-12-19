@@ -82,13 +82,130 @@ async function forward(response: Response) {
   return new NextResponse(body, { status: response.status, headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/json", "Cache-Control": "private, no-store" } });
 }
 
-function unreachable(error: unknown, path?: string) {
-  const timeout = error instanceof DOMException && error.name === "TimeoutError";
-  if (timeout && path === "external-sources/predictz/import-html") {
-    return denied(504, "timeout", "PredictZ HTML import timed out before completing. Retry the upload or check server load.");
+type AdminMethod = "GET" | "POST";
+
+function operationLabel(path: string, method: AdminMethod): string {
+  const labels: Record<string, string> = {
+    "backup": "queue the backup",
+    "backup/preview": "check backup readiness",
+    "backup/destination/check": "test the backup destination",
+    "backup/schedule": "save the backup schedule",
+    "backup/retention": "save the backup retention policy",
+    "backup/retention/preview": "preview the backup retention changes",
+    "backup/jobs": "load backup history",
+    "external-sources/predictz/import-html": "import the PredictZ HTML upload",
+    "external-settlement/preview": "preview external prediction settlement",
+    "resolution/preview": "preview duplicate resolution",
+    "resolution/batch-preview": "preview the duplicate-resolution batch",
+    "resolution/apply": "apply duplicate resolution",
+    "resolution/batch-apply": "apply the duplicate-resolution batch",
+  };
+  const exact = labels[path];
+  if (exact) return exact;
+
+  const jobAction = path.match(new RegExp(`^backup/jobs/${UUID}/(pause|resume|cancel|retry|protection)$`));
+  if (jobAction) {
+    return jobAction[1] === "protection"
+      ? "update backup protection"
+      : `${jobAction[1]} this backup`;
   }
-  return timeout ? denied(504, "timeout", "The API did not answer in time. Retry or narrow the filters.")
-    : denied(502, "network", "The local API could not be reached. Check that it is running.");
+  if (path.match(new RegExp(`^backup/jobs/${UUID}/log$`))) return "load the backup log";
+  if (path.match(new RegExp(`^backup/jobs/${UUID}$`))) return "load backup details";
+
+  const subject = path.split("/")
+    .filter((segment) => segment !== "" && !new RegExp(`^${UUID}$`).test(segment))
+    .map((segment) => segment.replaceAll("-", " ").replaceAll("_", " "))
+    .join(" ");
+  return method === "GET" ? `load ${subject}` : `complete the ${subject} request`;
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : "UnknownError";
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === "string") return direct;
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && typeof cause === "object") {
+    const nested = (cause as { code?: unknown }).code;
+    if (typeof nested === "string") return nested;
+  }
+  return undefined;
+}
+
+function backupTransportMessage(path: string, aborted: boolean, timeout: boolean, code?: string): string {
+  if (aborted) {
+    return path === "backup"
+      ? "The connection was cancelled before the API confirmed the backup request. Refresh Backup & Recovery before submitting again; the request may already have been queued."
+      : "The backup check was cancelled before the API returned a result. This does not establish whether the external drive is connected; keep Backup & Recovery open and retry.";
+  }
+  if (timeout || code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    return path === "backup/destination/check"
+      ? "The connection to the Backup API timed out before the external-drive test returned a result. Check the API service logs, then test the destination again."
+      : path === "backup"
+        ? "The API connection timed out before confirming the backup request. Refresh Backup & Recovery before submitting again; the request may already have been queued."
+        : "The connection to the Backup API timed out while checking the destination, recovery files and available space. The drive state is unknown; check the API service logs before retrying.";
+  }
+  if (code === "ECONNREFUSED") {
+    return "The web server could not open a connection to the Backup API (connection refused). Check that the Go API process is running and reachable from the web server. The external-drive state has not been checked.";
+  }
+  if (code === "ECONNRESET" || code === "UND_ERR_SOCKET") {
+    return "The Backup API connection closed before it returned a result. Check the Go API logs for a restart, panic or closed connection. The external-drive state has not been determined.";
+  }
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return "The web server could not resolve the configured Backup API host. Check the API address in the web server environment; the external-drive state has not been checked.";
+  }
+  return "The web server could not complete its connection to the Backup API. This is not a drive-detection result: the destination, recovery files and available space have not been checked. Inspect the Go API and web server logs, then retry.";
+}
+
+function backupFailureMessage(path: string, method: AdminMethod, error: unknown): string | null {
+  const timeout = errorName(error) === "TimeoutError";
+  const aborted = errorName(error) === "AbortError" || errorCode(error) === "ABORT_ERR";
+  const code = errorCode(error);
+  if (method === "POST" && path === "backup/preview") {
+    return backupTransportMessage(path, aborted, timeout, code);
+  }
+  if (method === "POST" && path === "backup/destination/check") {
+    return backupTransportMessage(path, aborted, timeout, code);
+  }
+  if (method === "POST" && path === "backup") {
+    return backupTransportMessage(path, aborted, timeout, code);
+  }
+  const jobAction = path.match(new RegExp(`^backup/jobs/${UUID}/(pause|resume|cancel|retry|protection)$`));
+  if (jobAction) {
+    const verb = jobAction[1] === "protection" ? "update protection for" : jobAction[1];
+    return timeout
+      ? `The request to ${verb} this backup did not finish. Refresh its current status before trying again.`
+      : `The Backup API could not be reached to ${verb} this backup. Refresh its current status before trying again.`;
+  }
+  return null;
+}
+
+function unreachable(error: unknown, path: string, method: AdminMethod) {
+  const transportCode = errorCode(error);
+  const timeout = errorName(error) === "TimeoutError" ||
+    transportCode === "ETIMEDOUT" || transportCode === "UND_ERR_CONNECT_TIMEOUT";
+  if (timeout && path === "external-sources/predictz/import-html") {
+    return denied(504, "timeout", "PredictZ HTML import timed out before completing. Check the import status before retrying the upload.");
+  }
+  const backupMessage = backupFailureMessage(path, method, error);
+  if (backupMessage) {
+    const code = errorCode(error);
+    console.error("[admin-api-bridge] Backup API request failed", {
+      method,
+      path,
+      errorName: errorName(error),
+      errorCode: code ?? null,
+    });
+    const aborted = errorName(error) === "AbortError" || code === "ABORT_ERR";
+    return denied(timeout ? 504 : aborted ? 499 : 502, timeout ? "timeout" : aborted ? "cancelled" : "network", backupMessage);
+  }
+  const operation = operationLabel(path, method);
+  return timeout
+    ? denied(504, "timeout", `The Admin API did not respond while trying to ${operation}. Check this operation's status before retrying.`)
+    : denied(502, "network", `The Admin API could not be reached while trying to ${operation}. Check that the local API is running, then retry.`);
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
@@ -96,12 +213,19 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!sameOrigin(request, false)) return denied(403, "forbidden", "Same-origin Admin requests only");
   if (!GETS.some((pattern) => pattern.test(path))) return denied(404, "not_found", "Unsupported Admin request");
   try {
-    return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, { signal: request.signal }));
+    return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, {
+      signal: request.signal,
+    }));
   } catch (error) {
-    return unreachable(error);
+    return unreachable(error, path, "GET");
   }
 }
 
+const UNBOUNDED_BACKUP_REQUESTS = new Set([
+  "backup",
+  "backup/preview",
+  "backup/destination/check",
+]);
 const OWNER_SESSION_PATHS = new Set([
   ...DUPLICATE_WRITES,
   "releases/operations/resume-review",
@@ -140,8 +264,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const authorization = route.forwardAuthorization ? request.headers.get("authorization") ?? undefined : undefined;
   const ownerSession = route.forwardOwnerSession ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
-    return await forward(await adminRequest(route.target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
+    const unboundedBackupRequest = UNBOUNDED_BACKUP_REQUESTS.has(path);
+    return await forward(await adminRequest(route.target, {
+      method: "POST", body, authorization, ownerSession,
+      ...(unboundedBackupRequest ? { timeoutMs: null } : { signal: request.signal }),
+    }));
   } catch (error) {
-    return unreachable(error, path);
+    return unreachable(error, path, "POST");
   }
 }
