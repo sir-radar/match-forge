@@ -690,29 +690,56 @@ function FilterPill({ label, value, onRemove }: { label: string; value: string; 
 }
 
 function Consensus({ rows }: { rows: ExternalConsensus[] }) {
+  const [expanded, setExpanded] = useState(true);
   return (
-    <section className="w-full border-b border-mf-high bg-mf-surface px-4 py-3" aria-labelledby="consensus-title">
+    <section
+      className={`w-full border-b border-mf-high bg-mf-surface px-4 ${expanded ? "py-3" : "py-2"}`}
+      aria-labelledby="consensus-title"
+    >
       <div className="mx-auto max-w-[1720px]">
-        <header className="mb-1.5 flex flex-col justify-between gap-2 border-b border-mf-high pb-1 sm:flex-row sm:items-center">
-          <div className="flex items-center gap-2"><h2 id="consensus-title" className="text-mf-15 font-semibold">Multi-Source External Consensus</h2><span className={`rounded-sm border border-mf-bright bg-mf-high px-1.5 py-0.5 text-mf-9 uppercase text-mf-secondary ${mono}`}>Cluster Evaluation</span></div>
-          <span className={`text-mf-9 text-mf-outline ${mono}`}>Threshold: 2+ eligible sources · strict majority</span>
+        <header
+          className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 ${expanded ? "mb-1.5 border-b border-mf-high pb-1" : ""}`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 id="consensus-title" className="text-mf-15 font-semibold">Multi-Source External Consensus</h2>
+            <span className={`rounded-sm border border-mf-bright bg-mf-high px-1.5 py-0.5 text-mf-9 uppercase text-mf-secondary ${mono}`}>Cluster Evaluation</span>
+          </div>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <span className={`text-mf-9 text-mf-outline ${mono}`}>Threshold: 2+ eligible sources · strict majority</span>
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={expanded ? "consensus-content" : undefined}
+              aria-label={expanded ? "Collapse Multi-Source External Consensus" : "Expand Multi-Source External Consensus"}
+              onClick={() => setExpanded((current) => !current)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-sm border border-mf-bright bg-mf-container px-2 py-0.5 text-mf-9 text-mf-muted transition-colors hover:border-mf-secondary hover:text-mf-ink focus-visible:outline-2 focus-visible:outline-mf-secondary ${mono}`}
+            >
+              <span>{expanded ? "Collapse" : "Expand"}</span>
+              <Icon
+                name="chevron-down"
+                className={`h-3.5 w-3.5 transition-transform duration-200 motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`}
+              />
+            </button>
+          </div>
         </header>
 
-        <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-3">
-          {rows.map((row) => {
-            const ratio = Math.round((row.count / row.total) * 100);
-            return (
-              <article key={row.id} className="rounded-sm border border-mf-high bg-mf-low p-1.5 hover:border-mf-outline/40">
-                <div className="mb-2 flex items-center justify-between gap-2 border-b border-mf-high/60 pb-1"><h3 className="text-mf-15 font-semibold">{row.fixture}</h3><span className={`text-mf-9 text-mf-outline ${mono}`}>{kickoff(row.kickoff)} {DISPLAY_TIME_ZONE}</span></div>
-                <dl className="space-y-1.5 text-mf-11">
-                  <div className="flex items-center justify-between gap-2"><dt className="text-mf-muted">{market(row.market)} pick:</dt><dd className={`rounded-sm bg-mf-container px-1.5 py-0.5 font-semibold text-mf-secondary ${mono}`}>{row.selection}</dd></div>
-                  <div className="flex items-center justify-between gap-2"><dt className="text-mf-muted">Consensus Ratio:</dt><dd className={`flex items-center gap-1.5 ${mono}`}><span className="h-1.5 w-16 overflow-hidden rounded-full bg-mf-container"><span className={`block h-full ${row.agreement === "AGREES" ? "bg-mf-primary" : "bg-amber-400"}`} style={{ width: `${ratio}%` }} /></span>{row.count} of {row.total} sources ({ratio}%){row.conflicting_sources > 0 && ` · ${row.conflicting_sources} excluded for contradictory picks`}</dd></div>
-                  <div className="flex items-center justify-between gap-2 border-t border-mf-high/40 pt-1"><dt className="text-mf-muted">MatchForge Audit:</dt><dd><Badge value={row.agreement} /></dd></div>
-                </dl>
-              </article>
-            );
-          })}
-        </div>
+        {expanded && (
+          <div id="consensus-content" className="grid grid-cols-1 gap-1.5 lg:grid-cols-3">
+            {rows.map((row) => {
+              const ratio = Math.round((row.count / row.total) * 100);
+              return (
+                <article key={row.id} className="rounded-sm border border-mf-high bg-mf-low p-1.5 hover:border-mf-outline/40">
+                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-mf-high/60 pb-1"><h3 className="text-mf-15 font-semibold">{row.fixture}</h3><span className={`text-mf-9 text-mf-outline ${mono}`}>{kickoff(row.kickoff)} {DISPLAY_TIME_ZONE}</span></div>
+                  <dl className="space-y-1.5 text-mf-11">
+                    <div className="flex items-center justify-between gap-2"><dt className="text-mf-muted">{market(row.market)} pick:</dt><dd className={`rounded-sm bg-mf-container px-1.5 py-0.5 font-semibold text-mf-secondary ${mono}`}>{row.selection}</dd></div>
+                    <div className="flex items-center justify-between gap-2"><dt className="text-mf-muted">Consensus Ratio:</dt><dd className={`flex items-center gap-1.5 ${mono}`}><span className="h-1.5 w-16 overflow-hidden rounded-full bg-mf-container"><span className={`block h-full ${row.agreement === "AGREES" ? "bg-mf-primary" : "bg-amber-400"}`} style={{ width: `${ratio}%` }} /></span>{row.count} of {row.total} sources ({ratio}%){row.conflicting_sources > 0 && ` · ${row.conflicting_sources} excluded for contradictory picks`}</dd></div>
+                    <div className="flex items-center justify-between gap-2 border-t border-mf-high/40 pt-1"><dt className="text-mf-muted">MatchForge Audit:</dt><dd><Badge value={row.agreement} /></dd></div>
+                  </dl>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
     </section>
   );
