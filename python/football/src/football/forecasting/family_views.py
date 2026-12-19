@@ -237,6 +237,7 @@ WHERE ((source_kickoff_precision = 'EXACT' AND kickoff_at < %(football)s)
        OR (source_kickoff_precision = 'DATE_ONLY' AND kickoff_at::date < %(football)s::date))
   AND (home_team_id IN (%(home)s, %(away)s) OR away_team_id IN (%(home)s, %(away)s))
   AND known_at <= %(knowledge)s
+  AND football.history_regulation_score(fixture_id, competition_id, %(knowledge)s)
 ORDER BY kickoff_at, fixture_id
 """
 
@@ -307,6 +308,7 @@ WITH requests AS (
     SELECT * FROM football.product_eligible_history_at(%(knowledge)s)
     WHERE known_at <= %(knowledge)s
       AND (home_team_id = ANY(%(teams)s::uuid[]) OR away_team_id = ANY(%(teams)s::uuid[]))
+      AND football.history_regulation_score(fixture_id, competition_id, %(knowledge)s)
 )
 SELECT r.index, h.fixture_id, h.kickoff_at, h.known_at, h.home_team_id, h.away_team_id,
        h.home_goals, h.away_goals, h.competition_id

@@ -74,6 +74,27 @@ home-team, away-team, and kickoff candidates into `RealFixtureIdentityV1` record
 Provider-ID contradictions, unsupported competition disagreements, and remaining
 team/kickoff conflicts are quarantined. Source rows and provider lineage remain intact.
 
+### Regulation-time scores
+
+Goal models read 90-minute results. `football.history_regulation_score(fixture,
+competition, knowledge)` decides, using only evidence known by the knowledge cutoff,
+whether an eligible history row is a regulation-time score. The champion history
+readers, the V3 family views and the three `science_*` history routines all apply it.
+
+- A provider observation that states extra time or a penalty shootout excludes the row.
+- A fixture's score basis is read as it stood at the knowledge cutoff: the
+  `product_fixture_effects` journal (from 28 November 2026) gives the value
+  before any later change.
+- `REGULATION_90` admits the row. `UNKNOWN` admits it only with a regulation-time
+  provider observation or official result decision, or when the competition is a
+  `LEAGUE`. League matches are not played to extra time. Promotion play-offs
+  registered as leagues are the known exception and remain an open policy question
+  (#1607).
+
+This filter is interim protection, not a fix. Rows it excludes stay in the
+database with all their evidence, and they return to eligibility as soon as a
+provider's regulation-time evidence for them is recorded.
+
 The V1.3 evaluator reads admitted `ResolvedHistoricalMatchV1` records from
 `football.fixture_identity_resolutions`. Qualification counts, snapshots, Elo,
 champion forecasts, and competition priors use those same real fixtures. Selected
