@@ -14,6 +14,7 @@ from football.temporal.timestamps import format_utc_z
 SHA1_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 PROVIDER_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_FORBIDDEN_PATH_CHARACTER = re.compile(r"[\\\x00-\x1f]")
 
 ResourceStatus = Literal["acquired", "verified_existing"]
 
@@ -31,7 +32,7 @@ class SourceIntegrityError(RuntimeError):
 
 
 def validate_relative_posix_path(value: str) -> str:
-    if not value or "\\" in value or any(ord(character) < 32 for character in value):
+    if not value or _FORBIDDEN_PATH_CHARACTER.search(value):
         raise SourceContractError("source path must be a normalized relative POSIX path")
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts or str(path) != value or value == ".":

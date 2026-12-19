@@ -27,6 +27,31 @@ def test_exact_retained_copy_and_missing_registration_are_distinct(tmp_path: Pat
     assert missing["unavailable"][0]["registrations"] == (owner,)
 
 
+def test_preflight_sizes_every_batch_and_reports_gaps_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recovery_scope, "STAT_BATCH", 2)
+    data = tmp_path / "data"
+    data.mkdir()
+    (tmp_path / "retained").write_bytes(b"retained")
+    for index in range(5):
+        (data / f"file-{index}").write_bytes(b"x" * index)
+    owner = {"table": "source_resources", "keys": {"id": "registered-id"}}
+    refs = [FileReference("data", f"file-{index}", None, index) for index in range(5)]
+    refs.insert(1, FileReference("data", "gone-first", None, None, (owner,)))
+    refs.insert(4, FileReference("data", "file-3", None, 99))
+    refs.append(FileReference("data", "moved", "a" * 64, len(b"retained")))
+    available, size, missing = recovery_scope._stat_references(
+        refs, {"data": data, "repository": tmp_path}, {"a" * 64: "retained"}
+    )
+    assert (available, size) == (6, sum(range(5)) + len(b"retained"))
+    assert [(gap["path"], gap["error"]) for gap in missing] == [
+        ("gone-first", "FileNotFoundError"),
+        ("file-3", "ValueError"),
+    ]
+    assert missing[0]["registrations"] == (owner,)
+
+
 def test_gap_binding_ignores_environment_errors_but_preserves_exact_ids() -> None:
     item = {"path": "missing", "sha256": "a" * 64, "registration": {"id": "one"}}
     assert unavailable_hash([item]) == unavailable_hash([{**item, "reason": "new machine"}])
