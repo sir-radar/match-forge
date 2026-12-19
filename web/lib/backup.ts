@@ -290,6 +290,9 @@ async function call<T>(path: string, parse: (value: unknown) => T, body?: object
     init: {
       method: body ? "POST" : "GET",
       ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(["backup", "backup/preview", "backup/destination/check"].includes(endpoint)
+        ? {}
+        : { signal: AbortSignal.timeout(32_000) }),
     },
     parse,
     fallbackError: (status) => queued
