@@ -2,7 +2,9 @@ package odds
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"time"
 )
 
@@ -23,6 +25,13 @@ const (
 	StatusExpired      = "EXPIRED"
 	StatusRateLimited  = "RATE_LIMITED"
 	StatusUnavailable  = "UNAVAILABLE"
+)
+
+// Failure codes for errors that carry no HTTP or provider response.
+const (
+	CodeCanceled = "request_canceled"
+	CodeTimeout  = "timeout"
+	CodeNetwork  = "network_error"
 )
 
 // Provider is the provider-neutral server-side boundary for retrieving soccer odds snapshots.
@@ -103,11 +112,38 @@ type EventOdds struct {
 
 // DayOddsSnapshot is the normalized, cacheable odds payload for a match-day window.
 type DayOddsSnapshot struct {
-	Provider    string      `json:"provider"`
-	Bookmaker   string      `json:"bookmaker"`
-	Region      string      `json:"region"`
-	FetchedAt   time.Time   `json:"fetched_at"`
-	ProcessedAt time.Time   `json:"processed_at"`
-	Cached      bool        `json:"cached"`
-	Events      []EventOdds `json:"events"`
+	Provider    string    `json:"provider"`
+	Bookmaker   string    `json:"bookmaker"`
+	Region      string    `json:"region"`
+	FetchedAt   time.Time `json:"fetched_at"`
+	ProcessedAt time.Time `json:"processed_at"`
+	Cached      bool      `json:"cached"`
+	// Partial means some upstream pages failed, so a missing event is unknown rather than unpriced.
+	Partial bool `json:"partial,omitempty"`
+	// RefreshError is set when the latest refresh failed and this earlier snapshot is still fresh enough to use.
+	RefreshError *ProviderError `json:"-"`
+	Events       []EventOdds    `json:"events"`
+}
+
+// AsProviderError classifies any retrieval failure, so a timeout, a network failure and an
+// abandoned request are reported as what they are instead of as a bookmaker outage.
+func AsProviderError(provider string, err error) *ProviderError {
+	if err == nil {
+		return nil
+	}
+	var known *ProviderError
+	if errors.As(err, &known) {
+		return known
+	}
+	classified := &ProviderError{Provider: provider, Status: StatusUnavailable, Err: err}
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		classified.Code, classified.Message = CodeCanceled, "the odds request was cancelled before it finished"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		classified.Code, classified.Message = CodeTimeout, "the bookmaker did not answer in time"
+	default:
+		classified.Code, classified.Message = CodeNetwork, "the bookmaker could not be reached"
+	}
+	return classified
 }

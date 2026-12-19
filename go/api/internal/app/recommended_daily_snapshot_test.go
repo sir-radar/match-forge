@@ -538,16 +538,42 @@ func TestDailyRecommendationSnapshotImmutabilityAndDynamicOddsLifecycle(t *testi
 		t.Fatalf("older quote should be rejected, got %.2f", respOld.Fixtures[0].Selections[0].DecimalOdds)
 	}
 
-	// 4. Temporary market suspension retains last valid price (1.74) and transitions to TEMPORARILY_UNAVAILABLE.
+	// 4. A provider outage does not withdraw a price confirmed minutes ago (1.74).
 	provider.setSnapshot(odds.DayOddsSnapshot{}, &odds.ProviderError{Status: odds.StatusUnavailable, Code: "outage", Message: "temp outage"})
 	clock = now.Add(40 * time.Minute)
 	respSusp := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
-	if respSusp.Fixtures[0].Selections[0].OddsLifecycleState != OddsStateTemporarilyUnavailable {
-		t.Fatalf("expected TEMPORARILY_UNAVAILABLE, got %q", respSusp.Fixtures[0].Selections[0].OddsLifecycleState)
+	if len(respSusp.Fixtures) != 1 || respSusp.Fixtures[0].Selections[0].OddsLifecycleState != OddsStateDynamic {
+		t.Fatalf("expected the pick to stay DYNAMIC through an outage, got %+v", respSusp.Fixtures)
+	}
+	if respSusp.OddsProvider.Status != odds.StatusOK || respSusp.OddsProvider.Code != "outage" {
+		t.Fatalf("expected a covered outage to stay visible, got %+v", respSusp.OddsProvider)
 	}
 	if respSusp.Fixtures[0].Selections[0].DecimalOdds != 1.74 {
-		t.Fatalf("expected retained last valid odds 1.74 during suspension, got %.2f", respSusp.Fixtures[0].Selections[0].DecimalOdds)
+		t.Fatalf("expected retained last valid odds 1.74 during outage, got %.2f", respSusp.Fixtures[0].Selections[0].DecimalOdds)
 	}
+
+	// The bookmaker answers but suspends the BTTS market: that pick leaves the page, the other stays.
+	suspended := snap
+	suspended.Events = append([]odds.EventOdds(nil), snap.Events...)
+	suspended.Events[0].Markets = []odds.MarketOdds{
+		{Key: "h2h", LastUpdate: clock, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 2.05}}},
+	}
+	provider.setSnapshot(suspended, nil)
+	respOff := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+	if respOff.Summary.TotalRecommendations != 1 || respOff.Fixtures[0].Selections[0].MarketID == "BTTS" {
+		t.Fatalf("expected only the still-priced pick, got %+v", respOff.Fixtures)
+	}
+
+	// With no answer until every price is too old, nothing qualifies and the outage is reported.
+	provider.setSnapshot(odds.DayOddsSnapshot{}, &odds.ProviderError{Status: odds.StatusUnavailable, Code: "outage", Message: "temp outage"})
+	application.config.SportyBetDirectMaxStaleness = time.Hour
+	clock = now.Add(2 * time.Hour)
+	respExpired := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
+	if len(respExpired.Fixtures) != 0 || respExpired.OddsProvider.Status != odds.StatusUnavailable {
+		t.Fatalf("expected no picks and UNAVAILABLE, got %+v %+v", respExpired.Fixtures, respExpired.OddsProvider)
+	}
+
+	application.config.SportyBetDirectMaxStaleness = 6 * time.Hour
 
 	// 5. Market reopens before kickoff -> resumes DYNAMIC updates (1.91).
 	clock = now.Add(45 * time.Minute)
@@ -792,7 +818,7 @@ func callEvaluateEndpoint(t *testing.T, application *App, date, timezone string)
 	return out
 }
 
-func TestGetRecommendedIsStrictlyReadOnlyAndMissingOddsStateVisible(t *testing.T) {
+func TestGetRecommendedIsStrictlyReadOnlyAndHidesMissingOddsState(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	store := newMemoryDailySnapshotStore()
@@ -832,11 +858,7 @@ func TestGetRecommendedIsStrictlyReadOnlyAndMissingOddsStateVisible(t *testing.T
 	store.mu.Unlock()
 
 	afterMissingOdds := callRecommendedEndpoint(t, application, "/v1/recommended?date=2026-12-17&timezone=Africa/Lagos")
-	if len(afterMissingOdds.Fixtures) != 1 || len(afterMissingOdds.Fixtures[0].Selections) != 2 {
-		t.Fatalf("missing odds-state row must not hide recommendation items, got %+v", afterMissingOdds.Fixtures)
-	}
-	sel := afterMissingOdds.Fixtures[0].Selections[0]
-	if sel.OddsLifecycleState != OddsStateUnavailable || sel.DecimalOdds != 0 {
-		t.Fatalf("expected UNAVAILABLE with 0 decimal_odds (no fabricated quote), got %+v", sel)
+	if len(afterMissingOdds.Fixtures) != 0 || len(afterMissingOdds.FeaturePicks) != 0 || afterMissingOdds.Summary.TotalRecommendations != 0 {
+		t.Fatalf("picks without an odds record must not be shown, got %+v", afterMissingOdds.Fixtures)
 	}
 }

@@ -3232,6 +3232,8 @@ export type RecommendedOddsProviderStatus = {
   bookmaker: string;
   bookmaker_name: string;
   status: string;
+  /** Why the last refresh failed; with status OK the earlier prices are still valid. */
+  code?: string;
   message?: string;
   cached: boolean;
   fetched_at?: string;
@@ -3452,6 +3454,7 @@ export function parseRecommendedDay(value: unknown): RecommendedDayResponse {
       bookmaker: text(prov.bookmaker, "bookmaker"),
       bookmaker_name: text(prov.bookmaker_name, "bookmaker_name"),
       status: text(prov.status, "status"),
+      code: prov.code === undefined || prov.code === null ? undefined : String(prov.code),
       message: prov.message === undefined || prov.message === null ? undefined : String(prov.message),
       cached: boolean(prov.cached, "cached"),
       fetched_at: prov.fetched_at === undefined || prov.fetched_at === null ? undefined : timestamp(prov.fetched_at, "fetched_at"),

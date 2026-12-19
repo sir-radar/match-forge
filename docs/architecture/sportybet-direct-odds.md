@@ -17,7 +17,9 @@ football.recommendation_odds_quotes   # Existing append-only PostgreSQL table (p
 - `LiveProvider`: extends `Provider` with `FetchLiveSoccerOdds(ctx) (DayOddsSnapshot, error)` and `Health() ProviderHealth`
 - `FixtureOddsReader`: `FetchEventOdds(ctx, providerEventID, live) (EventOdds, error)`
 - `NormalizeMarketSelection(marketKey, outcome)` — single canonical taxonomy including `EXCLUDED_TOTAL_GOALS`, `EXCLUDED_HOME_GOALS`, `EXCLUDED_AWAY_GOALS`, `ASIAN_GOAL_HANDICAP`, `TEAM_GOALS`, `TOTAL_GOALS_1_5..5_5`, `BTTS`, `RESULT_1X2`, `DOUBLE_CHANCE`, `DRAW_NO_BET`.
-- `CachedProvider` — singleflight + in-memory TTL + Redis sharing (`matchforge:odds:v2:`) with `Health()` passthrough.
+- `CachedProvider` — singleflight, process-local and Redis copies (`matchforge:odds:v2:`), with `Health()` passthrough. The last good snapshot is kept for `SPORTYBET_DIRECT_MAX_STALENESS`; past its TTL it is served while one background refresh runs. A failed refresh returns that snapshot with the cause in `RefreshError` and is not repeated for 30 seconds. A refresh that loses some pages keeps the earlier events it could not re-read, each with its own read time.
+- Failure codes separate `timeout`, `network_error`, `request_canceled` and the provider's own errors. A price is stale when SportyBet NG has not confirmed it within the maximum staleness, not when it last moved.
+- `GET /v1/recommended` lists only picks with qualified odds: a price at or above the floor that is locked at kickoff or was confirmed within the maximum staleness. Published picks and stored odds are never deleted; a pick returns when its odds do.
 
 ### SportyBet Direct Module (`go/api/internal/sportybetdirect`)
 - Independent of OddsRelay and OddFeeds (imports only `go/api/internal/odds`).

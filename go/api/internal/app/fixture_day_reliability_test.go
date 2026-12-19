@@ -16,12 +16,12 @@ import (
 type fixtureSnapshotRevisionStub struct {
 	unavailableProductStore
 	mu       sync.Mutex
-	revision string
+	revision fixtureDayRevision
 	calls    atomic.Int32
 	gate     chan struct{}
 }
 
-func (s *fixtureSnapshotRevisionStub) FixtureDayRevision(_ context.Context, _ []string) (string, error) {
+func (s *fixtureSnapshotRevisionStub) FixtureDayRevision(_ context.Context, _ []string) (fixtureDayRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.revision, nil
@@ -56,8 +56,8 @@ func (s *fixtureSnapshotRevisionStub) FixtureSnapshot(
 	}, "v1;fixtures:2026-12-12=1", nil
 }
 
-func TestFixtureDayStrictRevisionCache(t *testing.T) {
-	store := &fixtureSnapshotRevisionStub{revision: "v1;fixtures:2026-12-12=1|LEGACY|1"}
+func TestFixtureDayCacheServesChangedDataWhileRefreshing(t *testing.T) {
+	store := &fixtureSnapshotRevisionStub{revision: fixtureDayRevision{Rules: "LEGACY|1", Data: "v1;fixtures:2026-12-12=1"}}
 	application := New(
 		Config{},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -96,18 +96,45 @@ func TestFixtureDayStrictRevisionCache(t *testing.T) {
 		t.Fatalf("r3 = %d cache=%q calls=%d", r3.Code, r3.Header().Get("X-Cache"), store.calls.Load())
 	}
 
-	// 4. StrictRevision invalidates immediately when checkpoint/policy/route changes.
-	store.mu.Lock()
-	store.revision = "v1;fixtures:2026-12-12=2|LEGACY|1"
-	store.mu.Unlock()
-	r4 := get("/v1/fixtures?date=2026-12-12&timezone=Africa/Lagos")
-	if r4.Code != http.StatusOK || r4.Header().Get("X-Cache") != "MISS" || store.calls.Load() != 3 {
-		t.Fatalf("r4 = %d cache=%q calls=%d", r4.Code, r4.Header().Get("X-Cache"), store.calls.Load())
+	setRevision := func(rules, data string) {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		store.revision = fixtureDayRevision{Rules: rules, Data: data}
 	}
+
+	// 4. New data: the earlier body, which names its own checkpoint, is served while one refresh runs.
+	setRevision("LEGACY|1", "v1;fixtures:2026-12-12=2")
+	r4 := get("/v1/fixtures?date=2026-12-12&timezone=Africa/Lagos")
+	if r4.Code != http.StatusOK || r4.Header().Get("X-Cache") != "STALE" || r4.Body.String() != r1.Body.String() {
+		t.Fatalf("r4 = %d cache=%q", r4.Code, r4.Header().Get("X-Cache"))
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if get("/v1/fixtures?date=2026-12-12&timezone=Africa/Lagos").Header().Get("X-Cache") == "HIT" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background refresh never replaced the stale day")
+		}
+	}
+
+	// A page whose event stream was reset asks for the latest data and waits for it.
+	setRevision("LEGACY|1", "v1;fixtures:2026-12-12=3")
+	before := store.calls.Load()
+	if fresh := get("/v1/fixtures?date=2026-12-12&timezone=Africa/Lagos&fresh=true"); fresh.Header().Get("X-Cache") != "MISS" || store.calls.Load() != before+1 {
+		t.Fatalf("fresh cache=%q calls=%d", fresh.Header().Get("X-Cache"), store.calls.Load()-before)
+	}
+
+	// A day built under an old route or threshold policy is never served.
+	setRevision("CANONICAL|2", "v1;fixtures:2026-12-12=3")
+	before = store.calls.Load()
+	if changed := get("/v1/fixtures?date=2026-12-12&timezone=Africa/Lagos"); changed.Header().Get("X-Cache") != "MISS" || store.calls.Load() != before+1 {
+		t.Fatalf("policy change cache=%q calls=%d", changed.Header().Get("X-Cache"), store.calls.Load()-before)
+	}
+	before = store.calls.Load()
 
 	// 5. Targeted fixture-ID refetch bypasses the day cache.
 	r5 := get("/v1/fixtures?date=2026-12-12&timezone=Africa/Lagos&fixtures=22222222-2222-4222-8222-222222222222")
-	if r5.Code != http.StatusOK || r5.Header().Get("X-Cache") != "" || store.calls.Load() != 4 {
+	if r5.Code != http.StatusOK || r5.Header().Get("X-Cache") != "" || store.calls.Load() != before+1 {
 		t.Fatalf("r5 = %d cache=%q calls=%d", r5.Code, r5.Header().Get("X-Cache"), store.calls.Load())
 	}
 }
@@ -115,7 +142,7 @@ func TestFixtureDayStrictRevisionCache(t *testing.T) {
 func TestFixtureDaySingleflightCoalescing(t *testing.T) {
 	gate := make(chan struct{})
 	store := &fixtureSnapshotRevisionStub{
-		revision: "v1;fixtures:2026-12-11=1|LEGACY|1",
+		revision: fixtureDayRevision{Rules: "LEGACY|1", Data: "v1;fixtures:2026-12-11=1"},
 		gate:     gate,
 	}
 	application := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, store)
@@ -263,5 +290,23 @@ func TestReadCacheStrictRevisionDoesNotCoalesceOrOverwriteNewerRevision(t *testi
 	}
 	if !res2Again.Cached || string(res2Again.Value) != `{"rev":"r2"}` {
 		t.Fatalf("r2 second Read = cached:%v val:%s, want cached r2", res2Again.Cached, res2Again.Value)
+	}
+}
+
+func TestWarmFixtureDaysPreparesTodayAndNeighbours(t *testing.T) {
+	store := &fixtureSnapshotRevisionStub{revision: fixtureDayRevision{Rules: "LEGACY|1", Data: "1"}}
+	application := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, store)
+	// 23:30 UTC on the 11th is already the 12th in Lagos.
+	application.now = func() time.Time { return time.Date(2026, 12, 11, 23, 30, 0, 0, time.UTC) }
+	application.warmFixtureDays(context.Background())
+	if store.calls.Load() != 3 {
+		t.Fatalf("expected three days to be built, got %d", store.calls.Load())
+	}
+	for _, date := range []string{"2026-12-11", "2026-12-12", "2026-12-13"} {
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/fixtures?date="+date+"&timezone=Africa/Lagos", nil))
+		if rec.Header().Get("X-Cache") != "HIT" {
+			t.Errorf("%s was not warm: %q", date, rec.Header().Get("X-Cache"))
+		}
 	}
 }
