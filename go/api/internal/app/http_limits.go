@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -80,8 +82,41 @@ func (writer *writeDeadlineRestorer) Write(value []byte) (int, error) {
 
 func (writer *writeDeadlineRestorer) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
 
+func requestTimeoutBody(request *http.Request) string {
+	path := strings.TrimPrefix(request.URL.Path, "/v1/admin/")
+	if path == request.URL.Path {
+		path = strings.TrimPrefix(request.URL.Path, "/v1/")
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	readable := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		if len(part) == 36 && strings.Count(part, "-") == 4 {
+			continue
+		}
+		readable = append(readable, strings.NewReplacer("-", " ", "_", " ").Replace(part))
+	}
+	operation := strings.Join(readable, " ")
+	if operation == "" {
+		operation = "the API request"
+	}
+	action := "complete the " + operation + " request"
+	if request.Method == http.MethodGet {
+		action = "load " + operation
+	}
+	message := "The API did not respond while trying to " + action + ". "
+	if request.Method == http.MethodGet {
+		message += "Retry the request when the API is available."
+	} else {
+		message += "Check the operation's status before retrying; it may already have been accepted."
+	}
+	body, _ := json.Marshal(map[string]string{"error": message, "code": "timeout"})
+	return string(body)
+}
+
 func (application *App) requestDeadline(handler http.Handler) http.Handler {
-	timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, `{"error":"request timed out"}`)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		// Destination discovery and repository verification are variable-duration
 		// local-storage operations. Keep the request alive until they finish.
@@ -97,6 +132,7 @@ func (application *App) requestDeadline(handler http.Handler) http.Handler {
 			handler.ServeHTTP(response, request)
 			return
 		}
+		timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, requestTimeoutBody(request))
 		ctx, cancel := context.WithTimeout(request.Context(), application.config.HandlerTimeout)
 		defer cancel()
 		writer := &timeoutResponseWriter{ResponseWriter: response, ctx: ctx}
