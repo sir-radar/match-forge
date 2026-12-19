@@ -497,3 +497,106 @@ def test_settle_native_collisions_settles_reissues_and_numeric_duplicates(
     assert len(closed_ids) == 2
     assert {r[1] for r in recorded} == {"1648995", "1285377"}
     assert all(r[2]["rule"] == schedule_corroboration.REISSUE_RULE for r in recorded)
+
+
+def test_repair_all_providers_fans_out_and_isolates_failures(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from football.product import provider_coverage_recovery as mod
+
+    called: list[tuple[str, bool]] = []
+
+    def fake_single(
+        _conn: Any,
+        _root: Path,
+        *,
+        provider: str = "soccerway",
+        retry_only: bool = False,
+        **_kw: Any,
+    ) -> dict[str, Any]:
+        called.append((provider, retry_only))
+        if provider == "soccerway":
+            raise RuntimeError("transient soccerway timeout")
+        return {
+            "status": "SUCCEEDED",
+            "provider": provider,
+            "verified_recovered": 1 if provider == "btfscores" else 2,
+        }
+
+    conn = SimpleNamespace(
+        execute=lambda _sql: SimpleNamespace(
+            fetchall=lambda: [("soccerway",), ("btfscores",), ("fotmob",)]
+        ),
+        commit=lambda: None,
+        rollback=lambda: None,
+        info=SimpleNamespace(transaction_status=0),
+    )
+    orig = mod.repair_provider_coverage_gaps
+
+    def dispatch(
+        c: Any,
+        root: Path,
+        *,
+        provider: str = "soccerway",
+        retry_only: bool = False,
+        **kw: Any,
+    ) -> dict[str, Any]:
+        if provider == "all":
+            return orig(c, root, provider="all", retry_only=retry_only, **kw)
+        return fake_single(c, root, provider=provider, retry_only=retry_only, **kw)
+
+    monkeypatch.setattr(mod, "repair_provider_coverage_gaps", dispatch)
+    res = orig(
+        cast(Connection[Any], conn),
+        tmp_path,
+        provider="all",
+        from_date=date(2026, 12, 18),
+        to_date=date(2026, 12, 18),
+        retry_only=True,
+    )
+    assert called == [("soccerway", True), ("btfscores", True), ("fotmob", True)]
+    assert res["status"] == "PARTIAL"
+    assert res["provider"] == "all"
+    assert res["verified_recovered"] == 3
+    assert "transient soccerway timeout" in res["errors"]["soccerway"]
+    assert res["providers"]["btfscores"]["status"] == "SUCCEEDED"
+    assert res["providers"]["fotmob"]["status"] == "SUCCEEDED"
+
+
+def test_retry_recoverable_mappings_cli_defaults_to_all(monkeypatch: Any) -> None:
+    from football.product import cli
+
+    captured: dict[str, Any] = {}
+
+    class _FakeConn:
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    def fake_repair(_conn: Any, _root: Path, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"status": "SUCCEEDED", "provider": kwargs["provider"]}
+
+    monkeypatch.setattr(psycopg, "connect", lambda _url: _FakeConn())
+    monkeypatch.setattr(
+        "football.product.provider_coverage_recovery.repair_provider_coverage_gaps",
+        fake_repair,
+    )
+    assert (
+        cli.main(
+            [
+                "--database-url",
+                "postgresql://localhost/test",
+                "retry-recoverable-mappings",
+                "--date",
+                "2026-12-18",
+            ]
+        )
+        == 0
+    )
+    assert captured["provider"] == "all"
+    assert captured["retry_only"] is True

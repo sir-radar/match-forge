@@ -290,6 +290,94 @@ def _run_soccerway_alternate_discovery(
     }
 
 
+def _eligible_observation_providers(connection: Connection[Any]) -> list[str]:
+    rows = connection.execute(
+        """SELECT p.code
+             FROM football.providers p
+             LEFT JOIN football.product_provider_refresh_state r
+               ON r.provider_code = p.code
+              AND r.resource_name = 'convergence-run:' || p.code
+            WHERE EXISTS (
+                SELECT 1 FROM football.product_provider_fixture_observations o
+                WHERE o.provider_code = p.code
+            )
+            ORDER BY (p.code = 'soccerway') DESC, r.last_attempt_at ASC NULLS FIRST, p.code"""
+    ).fetchall()
+    connection.commit()
+    return [str(row[0]) for row in rows]
+
+
+def _repair_all_providers(
+    connection: Connection[Any],
+    data_root: Path,
+    *,
+    from_date: date | None,
+    to_date: date | None,
+    limit: int,
+    budget_seconds: int,
+    retry_only: bool,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    providers = _eligible_observation_providers(connection)
+    if not providers:
+        return {
+            "status": "SUCCEEDED",
+            "provider": "all",
+            "retry_only": retry_only,
+            "providers": {},
+            "errors": {},
+            "verified_recovered": 0,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+
+    deadline = started + max(10, budget_seconds)
+    results: dict[str, dict[str, Any]] = {}
+    errors: dict[str, str] = {}
+    total_recovered = 0
+    for idx, code in enumerate(providers):
+        remaining = max(10.0, deadline - time.monotonic())
+        rem_count = len(providers) - idx
+        if code == "soccerway" and rem_count > 1:
+            slice_budget = max(10, int(max(remaining * 0.4, remaining / rem_count)))
+        else:
+            slice_budget = max(10, int(remaining / rem_count))
+        try:
+            entry = repair_provider_coverage_gaps(
+                connection,
+                data_root,
+                provider=code,
+                from_date=from_date,
+                to_date=to_date,
+                limit=limit,
+                budget_seconds=slice_budget,
+                retry_only=retry_only,
+            )
+        except Exception as error:  # noqa: BLE001 - isolate provider failure
+            info = getattr(connection, "info", None)
+            if info is not None and info.transaction_status != TransactionStatus.IDLE:
+                connection.rollback()
+            errors[code] = str(error)[:300]
+            continue
+        results[code] = entry
+        total_recovered += int(entry.get("verified_recovered") or 0)
+
+    if errors and results:
+        status = "PARTIAL"
+    elif errors:
+        status = "FAILED"
+    else:
+        status = "SUCCEEDED"
+    return {
+        "status": status,
+        "provider": "all",
+        "retry_only": retry_only,
+        "providers": results,
+        "errors": errors,
+        "verified_recovered": total_recovered,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+    }
+
+
 def repair_provider_coverage_gaps(
     connection: Connection[Any],
     data_root: Path,
@@ -302,6 +390,16 @@ def repair_provider_coverage_gaps(
     retry_only: bool = False,
 ) -> dict[str, Any]:
     """Run coverage audit, retained replay, optional bidirectional discovery, and verification."""
+    if provider == "all":
+        return _repair_all_providers(
+            connection,
+            data_root,
+            from_date=from_date,
+            to_date=to_date,
+            limit=limit,
+            budget_seconds=budget_seconds,
+            retry_only=retry_only,
+        )
     try:
         require_provider_permission(connection, provider, "CANONICAL")
         if not retry_only:

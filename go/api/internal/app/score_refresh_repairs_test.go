@@ -158,3 +158,37 @@ func TestDispatchScoreRefreshPlanSkipsRecentlyCompletedRepair(t *testing.T) {
 		t.Fatalf("unexpected dispatch %v", dispatches[0])
 	}
 }
+
+func TestBuildRepairSyncRequestUsesAllProvidersByDefault(t *testing.T) {
+	parent := SyncRequest{
+		Type:                 SyncResultRecovery,
+		ScoreRefreshMatchday: "2026-12-18",
+		ScoreRefreshTimezone: "Africa/Lagos",
+	}
+	for _, worker := range []string{"RETRY_RECOVERABLE_MAPPINGS", "COVERAGE_GAP_REPAIR"} {
+		req, ok := buildRepairSyncRequest(parent, map[string]interface{}{"worker": worker})
+		if !ok {
+			t.Fatalf("expected request for worker %s", worker)
+		}
+		if req.HistoryProvider != "all" {
+			t.Fatalf("worker %s: expected HistoryProvider=all, got %q", worker, req.HistoryProvider)
+		}
+		args, err := syncCommandArgs(req)
+		if err != nil {
+			t.Fatalf("worker %s: syncCommandArgs failed: %v", worker, err)
+		}
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "--provider all") {
+			t.Fatalf("worker %s: expected --provider all in args %q", worker, joined)
+		}
+	}
+
+	// Explicit provider on the action is preserved.
+	req, ok := buildRepairSyncRequest(parent, map[string]interface{}{
+		"worker":   "RETRY_RECOVERABLE_MAPPINGS",
+		"provider": "btfscores",
+	})
+	if !ok || req.HistoryProvider != "btfscores" {
+		t.Fatalf("expected explicit provider btfscores preserved, got %+v (ok=%v)", req, ok)
+	}
+}

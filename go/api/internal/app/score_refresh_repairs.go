@@ -190,15 +190,17 @@ func buildRepairSyncRequest(parent SyncRequest, action map[string]interface{}) (
 		}, true
 	case "COVERAGE_GAP_REPAIR":
 		return SyncRequest{
-			Type:      SyncCoverageGapRepair,
-			Initiator: scoreRefreshRepairInitiator,
-			Date:      matchday,
+			Type:            SyncCoverageGapRepair,
+			Initiator:       scoreRefreshRepairInitiator,
+			Date:            matchday,
+			HistoryProvider: valueOrDefault(stringValue(action["provider"]), "all"),
 		}, true
 	case "RETRY_RECOVERABLE_MAPPINGS":
 		return SyncRequest{
-			Type:      SyncRetryRecoverableMappings,
-			Initiator: scoreRefreshRepairInitiator,
-			Date:      matchday,
+			Type:            SyncRetryRecoverableMappings,
+			Initiator:       scoreRefreshRepairInitiator,
+			Date:            matchday,
+			HistoryProvider: valueOrDefault(stringValue(action["provider"]), "all"),
 		}, true
 	case "VERIFY_RESULT_CONFLICT":
 		fixtureID, _ := action["fixture_id"].(string)
