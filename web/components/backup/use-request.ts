@@ -7,13 +7,15 @@ import { BackupRequestError } from "@/lib/backup";
 function unexpectedRequestMessage(name: string): string {
   const actions: Record<string, string> = {
     check: "check backup readiness",
+    preflight: "check the destination, recovery files and available space",
+    "destination-check": "test the external-drive connection",
     start: "queue the backup",
     retry: "retry the backup",
     pause: "pause the backup",
     resume: "resume the backup",
     cancel: "cancel the backup",
     protect: "update backup protection",
-    preview: "preview backup settings",
+    preview: "preview backup retention changes",
     log: "load the backup log",
   };
   const action = actions[name] ?? `complete the ${name.replaceAll("-", " ")} backup request`;
