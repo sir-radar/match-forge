@@ -333,6 +333,7 @@ type Fixture struct {
 	GoalScorers            []LiveEvent                    `json:"goal_scorers"`
 	Rivalry                *FixtureRivalry                `json:"rivalry"`
 	HighProbabilityMarkets *FixtureHighProbabilitySummary `json:"high_probability_markets,omitempty"`
+	GoalScoringOutlook     *FixtureGoalScoringOutlook     `json:"goal_scoring_outlook,omitempty"`
 	// Version is the committed event version of this fixture; 0 before any event.
 	Version int64 `json:"version"`
 	// StaleAfter is the served observation's freshness deadline, when known.
