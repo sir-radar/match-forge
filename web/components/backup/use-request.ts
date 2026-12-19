@@ -4,6 +4,22 @@ import { useCallback, useRef, useState } from "react";
 import { BackupRequestError } from "@/lib/backup";
 
 /** Runs one request at a time, so a double click sends it once, and keeps its error. */
+function unexpectedRequestMessage(name: string): string {
+  const actions: Record<string, string> = {
+    check: "check backup readiness",
+    start: "queue the backup",
+    retry: "retry the backup",
+    pause: "pause the backup",
+    resume: "resume the backup",
+    cancel: "cancel the backup",
+    protect: "update backup protection",
+    preview: "preview backup settings",
+    log: "load the backup log",
+  };
+  const action = actions[name] ?? `complete the ${name.replaceAll("-", " ")} backup request`;
+  return `The request to ${action} returned an unexpected response. Check Backup & Recovery before retrying.`;
+}
+
 export function useRequest() {
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -16,7 +32,7 @@ export function useRequest() {
     try {
       return await request();
     } catch (cause) {
-      setError(cause instanceof BackupRequestError ? cause.message : "The API returned an unexpected answer. Reload the page.");
+      setError(cause instanceof BackupRequestError ? cause.message : unexpectedRequestMessage(name));
       return undefined;
     } finally {
       busy.current = false;
