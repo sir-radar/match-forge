@@ -47,7 +47,7 @@ from scripts.backup_recovery import (
 )
 from scripts.capture_architecture_v2_baseline import ROOT
 from scripts.recovery_files import RecoveryReferenceError
-from scripts.recovery_scope import GOVERNED_SCOPE, load_plan, validate_governed
+from scripts.recovery_scope import EMPTY_SHA256, GOVERNED_SCOPE, load_plan, validate_governed
 
 SCOPED = (RECOVERABLE_ONLY, GOVERNED_SCOPE)
 
@@ -95,16 +95,15 @@ def preview(
     estimate: dict[str, Any] = recovery_estimate(
         data_root(), recovery_plan, use_reviewed_estimate=use_reviewed_estimate, governed=governed
     )
-    preflight_unavail = estimate.pop("preflight_unavailable", 0)
+    estimate.pop("preflight_unavailable", None)
     preflight_unavail_sha = estimate.pop("preflight_unavailable_sha256", None)
     preflight_excl_sha = estimate.pop("preflight_excluded_sha256", None)
     if (
         recovery_plan is not None
         and use_reviewed_estimate
         and (
-            preflight_unavail > 0
-            or preflight_unavail_sha != recovery_plan["unavailable_sha256"]
-            or preflight_excl_sha != recovery_plan.get("excluded_sha256")
+            preflight_unavail_sha != recovery_plan["unavailable_sha256"]
+            or preflight_excl_sha != recovery_plan.get("excluded_sha256", EMPTY_SHA256)
         )
     ):
         raise BackupError(

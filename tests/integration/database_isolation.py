@@ -16,6 +16,8 @@ This module closes that gap with checks that do not depend on database names:
   schema. A database that registers itself in ``football.storage_protections`` as the
   ``AUTHORITATIVE_OPERATING_DATABASE`` is always rejected, marker or not, as is any
   identity listed in ``MATCHFORGE_PROTECTED_DATABASE_IDENTITIES``.
+* One other cluster is allowed: the throwaway container a backup's restore drill starts
+  (``scripts/backup_recovery.py``), proved by Docker to own the connected loopback port.
 * Anything that cannot be verified is rejected.
 """
 
@@ -24,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -124,6 +127,34 @@ def read_identity(connection: psycopg.Connection[Any]) -> DatabaseIdentity:
     )
 
 
+_RESTORE_CONTAINER = re.compile(r"matchforge-backup-restore-[0-9a-f]{32}")
+
+
+def is_restore_container(host: str, port: int) -> bool:
+    """Whether Docker publishes this loopback port from a restore drill's container.
+
+    The name carries a random UUID and the container is deleted with its data when the
+    drill ends, so it never holds a database anyone keeps. If Docker cannot say, refuse.
+    """
+    if host != "127.0.0.1":
+        return False
+    try:
+        listed = subprocess.run(
+            ["docker", "ps", "--filter", f"publish={port}", "--format", "{{.Names}}\t{{.Ports}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        ).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if len(listed) != 1:
+        return False
+    name, _, ports = listed[0].partition("\t")
+    published = f"127.0.0.1:{port}->5432/tcp" in ports.split(", ")
+    return bool(_RESTORE_CONTAINER.fullmatch(name)) and published
+
+
 @dataclass(frozen=True)
 class IsolationPolicy:
     token: str
@@ -164,7 +195,9 @@ class IsolationPolicy:
             PREPARED_ENV: self.prepared,
         }
 
-    def rejection(self, identity: DatabaseIdentity) -> str | None:
+    def rejection(
+        self, identity: DatabaseIdentity, restore_container: Callable[[], bool] = lambda: False
+    ) -> str | None:
         """Return why a connection must be refused, or ``None`` when it is allowed."""
         label = f"database {identity.name!r} ({identity.key})"
         if identity.self_authoritative and not self._is_prepared(identity):
@@ -174,6 +207,8 @@ class IsolationPolicy:
         if identity.comment == marker_for(self.token):
             return None
         if identity.system_identifier != self.cluster:
+            if restore_container():
+                return None
             return f"{label} is on a cluster this test run did not verify"
         if identity.oid not in self.preexisting_oids or not identity.has_football_schema:
             foreign = (identity.comment or "").startswith("matchforge-")
@@ -199,7 +234,9 @@ class IsolationPolicy:
 
     def check(self, connection: psycopg.Connection[Any]) -> DatabaseIdentity:
         identity = read_identity(connection)
-        reason = self.rejection(identity)
+        reason = self.rejection(
+            identity, lambda: is_restore_container(connection.info.host, connection.info.port)
+        )
         if reason is not None:
             raise DatabaseIsolationError(f"integration test isolation: {reason}")
         if (

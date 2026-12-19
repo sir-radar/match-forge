@@ -119,6 +119,7 @@ def test_complete_snapshot_file_restore_isolated_from_original(
         restic = Restic(tmp_path / "MatchForgeBackup", credential_environment(enrollment))
         restic.run("init", "--repository-version", "2")
         enrolled = BackupConfig(tmp_path, "fixture-volume", restic.identity(), str(password), "")
+        monkeypatch.setattr(os.path, "ismount", lambda path: Path(path) == tmp_path)
         monkeypatch.setattr(
             backup_destination,
             "inspect_volume",
@@ -385,6 +386,7 @@ def test_declared_missing_sources_restore_without_claiming_full_recovery(
                 "device_id": tmp_path.stat().st_dev,
             }
 
+        monkeypatch.setattr(os.path, "ismount", lambda path: Path(path) == tmp_path)
         monkeypatch.setattr(backup_destination, "inspect_volume", volume)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
         backed_up = verified_backup(config, tmp_path, plan)
@@ -543,6 +545,7 @@ def test_governed_scope_restores_every_original_and_only_skips_approved_exclusio
                 "device_id": tmp_path.stat().st_dev,
             }
 
+        monkeypatch.setattr(os.path, "ismount", lambda path: Path(path) == tmp_path)
         monkeypatch.setattr(backup_destination, "inspect_volume", volume)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
         backed_up = verified_backup(config, tmp_path, plan, governed=True)

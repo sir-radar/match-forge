@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.integration import database_isolation
 from tests.integration.database_isolation import (
     CLUSTER_ENV,
     PREEXISTING_ENV,
@@ -13,6 +15,7 @@ from tests.integration.database_isolation import (
     DatabaseIdentity,
     DatabaseIsolationError,
     IsolationPolicy,
+    is_restore_container,
     marker_for,
     worker_database_url,
 )
@@ -71,6 +74,33 @@ def test_rejections(database: DatabaseIdentity, reason: str) -> None:
 )
 def test_allowed(database: DatabaseIdentity) -> None:
     assert POLICY.rejection(database) is None
+
+
+def test_only_a_restore_drill_container_may_be_another_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = identity(system_identifier="other", oid=12)
+    assert POLICY.rejection(other, lambda: True) is None
+    for refused in (identity(), identity(oid=777), identity(self_authoritative=True)):
+        assert POLICY.rejection(refused, lambda: True)
+
+    listed = ""
+    monkeypatch.setattr(
+        database_isolation.subprocess,
+        "run",
+        lambda *args, **_: subprocess.CompletedProcess(args, 0, listed, ""),
+    )
+    drill = "matchforge-backup-restore-" + "a" * 32
+    for listed, allowed in (
+        (f"{drill}\t127.0.0.1:55001->5432/tcp\n", True),
+        (f"{drill}\t0.0.0.0:55001->5432/tcp\n", False),
+        ("football-forecasting-postgres-1\t127.0.0.1:55001->5432/tcp\n", False),
+        (f"{drill}-x\t127.0.0.1:55001->5432/tcp\n", False),
+        ("", False),
+    ):
+        assert is_restore_container("127.0.0.1", 55001) is allowed, listed
+    listed = f"{drill}\t127.0.0.1:55001->5432/tcp\n"
+    assert not is_restore_container("db.example.test", 55001)
 
 
 def test_environment_round_trip_and_fail_closed() -> None:

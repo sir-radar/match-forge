@@ -26,7 +26,8 @@ from scripts.capture_architecture_v2_baseline import ROOT
 from tests.integration.object_store import BUCKET, ObjectStoreServer, object_store
 from tests.integration.test_team_identity_correction import isolated_database
 
-PAYLOAD_BYTES = 48 * 1024 * 1024
+# Restic sends five 16 MiB packs at once, so more than that is left when the first ones land.
+PAYLOAD_BYTES = 112 * 1024 * 1024
 SLOW = 8 * 1024 * 1024
 PREFIX = "restic"
 
@@ -136,6 +137,8 @@ class Lab:
             job,
             lambda s: s["stage"] == "UPLOADING" and sum(self.packs().values()) > before + 15e6,
         )
+        # A busy host must not finish the rest before the worker sees the request.
+        self.server.relay.bytes_per_second = SLOW // 8
         self.request(job, "PAUSING")
         result = self.settle(worker)
         self.server.relay.bytes_per_second = 0

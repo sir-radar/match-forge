@@ -37,9 +37,16 @@ if [ "$MATCHFORGE_COMPOSE_PROJECT" = "$MATCHFORGE_DEV_COMPOSE_PROJECT" ]; then
 			echo "compose: '${command:-}' would affect every worktree on the shared development servers; use make dev-services-status or make dev-services-restart" >&2
 			exit 1 ;;
 	esac
-	python3 "$root/scripts/dev_services.py" files
-	state=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
-	exec "$root/scripts/dev-compose.sh" "${state%/.git}/.local/dev-services" "$MATCHFORGE_DEV_COMPOSE_PROJECT" "$@"
+	if [ "$matchforge_kind" = explicit ]; then
+		# An application restored from a recovery archive has no Git folder to find the
+		# servers' state from, so its caller names that too.
+		state=${MATCHFORGE_DEV_SERVICES_STATE:?outside a Git checkout, name the shared development servers state folder}
+	else
+		python3 "$root/scripts/dev_services.py" files
+		state=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
+		state=${state%/.git}/.local/dev-services
+	fi
+	exec "$root/scripts/dev-compose.sh" "$state" "$MATCHFORGE_DEV_COMPOSE_PROJECT" "$@"
 fi
 
 # The operating database and Redis volumes are authoritative. Nothing run

@@ -632,10 +632,14 @@ class Restic:
             if path.is_file() and not path.is_symlink()
         )
 
-    def identity(self, *, read_only: bool = False) -> str:
+    def identity(self) -> str:
+        """The repository ID, read without a lock because it never changes.
+
+        A killed command leaves its lock behind. Every attempt reads the ID before it can
+        clear that lock, so taking one here would make the failure permanent.
+        """
         self.require_version()
-        flags = ("--no-lock",) if read_only else ()
-        value = json.loads(self.run(*flags, "cat", "config", timeout=self.identity_timeout))
+        value = json.loads(self.run("--no-lock", "cat", "config", timeout=self.identity_timeout))
         if value["version"] != 2:
             raise BackupError(
                 "REPOSITORY_VERSION", "An encrypted Restic version 2 repository is required."
@@ -682,10 +686,10 @@ def inspect_destination(config: BackupConfig) -> dict[str, Any]:
     return inspect_volume(config) if config.store is None else {}
 
 
-def destination(config: BackupConfig, *, read_only: bool = False) -> tuple[Restic, dict[str, Any]]:
+def destination(config: BackupConfig) -> tuple[Restic, dict[str, Any]]:
     if config.store is not None:
         remote = ObjectStoreRestic(config.store, credential_environment(config))
-        if remote.identity(read_only=read_only) != config.repository_id:
+        if remote.identity() != config.repository_id:
             raise BackupError(
                 "WRONG_REPOSITORY", "The encrypted repository identity differs from enrollment."
             )
@@ -699,7 +703,7 @@ def destination(config: BackupConfig, *, read_only: bool = False) -> tuple[Resti
             "existing drive files are preserved.",
         )
     restic = Restic(repository, credential_environment(config), volume["device_id"])
-    if restic.identity(read_only=read_only) != config.repository_id:
+    if restic.identity() != config.repository_id:
         raise BackupError(
             "WRONG_REPOSITORY", "The encrypted repository identity differs from enrollment."
         )

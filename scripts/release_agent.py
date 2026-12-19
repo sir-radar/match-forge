@@ -1579,7 +1579,7 @@ class ResticBackups:
             os.environ.update(self.environment)
             try:
                 enrolled = BackupConfig.load()
-                restic, _ = destination(enrolled, read_only=False)
+                restic, _ = destination(enrolled)
             except BackupError as error:
                 raise Block(f"{name}: {error.code} — {error}") from error
             finally:

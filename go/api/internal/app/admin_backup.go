@@ -228,6 +228,12 @@ func validGlobalRestore(payload []byte) bool {
 		GlobalsApplied    bool   `json:"globals_applied"`
 		OwnershipRestored bool   `json:"original_ownership_restored"`
 	}
-	return json.Unmarshal(payload, &proof) == nil && proof.Status == "PASS" && proof.Network == "none" &&
+	// Docker Desktop cannot share a socket folder, so on macOS the restore container has no
+	// "none" network: its port is published on loopback only.
+	if json.Unmarshal(payload, &proof) != nil {
+		return false
+	}
+	isolated := proof.Network == "none" || proof.Network == "127.0.0.1"
+	return proof.Status == "PASS" && isolated &&
 		proof.GlobalsApplied && proof.OwnershipRestored
 }

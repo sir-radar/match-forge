@@ -1996,7 +1996,7 @@ def _build_product_sync_for_recovery(
     *,
     api_football_client: Any | None,
     football_data_client: Any | None,
-    data_root: Path | None,
+    data_root: Path,
 ) -> Any:
     from football.product.api_football import ApiFootballClient
     from football.product.sync import ProductSync
@@ -2006,12 +2006,11 @@ def _build_product_sync_for_recovery(
         if api_football_client is not None
         else ApiFootballClient("unused-when-fallback-only")
     )
-    root = data_root or Path("data")
     return ProductSync(
         connection,
         af_client,
-        root,
-        root / "model.json",
+        data_root,
+        data_root / "model.json",
         football_data_client,
     )
 
@@ -2022,7 +2021,7 @@ def _recover_via_api_football(
     comp_id: UUID,
     season_label: str,
     *,
-    data_root: Path | None,
+    data_root: Path,
 ) -> tuple[str, str | None]:
     raw_league_id = _lookup_provider_competition_id(connection, comp_id, "api_football")
     if raw_league_id is None or not raw_league_id.isdecimal():
@@ -2059,7 +2058,7 @@ def _recover_via_football_data_org(
     comp_id: UUID,
     season_label: str,
     *,
-    data_root: Path | None,
+    data_root: Path,
 ) -> tuple[str, str | None]:
     fd_code = _lookup_provider_competition_id(connection, comp_id, "football_data_org")
     if fd_code is None:
@@ -2099,7 +2098,7 @@ def _attempt_provider_recovery(
     comp_name: str,
     season_label: str,
     *,
-    data_root: Path | None,
+    data_root: Path,
 ) -> tuple[str, str | None]:
     try:
         if provider_code == "soccerway":
@@ -2147,7 +2146,7 @@ def _recover_one_competition(
     clients: Mapping[str, Any],
     summary: dict[str, Any],
     *,
-    data_root: Path | None,
+    data_root: Path,
 ) -> None:
     comp_id = UUID(str(item["competition_id"]))
     comp_name = str(item["name"])
@@ -2215,10 +2214,10 @@ def _recover_one_competition(
 def recover_standings(
     connection: Connection[Any],
     *,
+    data_root: Path,
     soccerway_client: SoccerwayClient | None = None,
     api_football_client: Any | None = None,
     football_data_client: Any | None = None,
-    data_root: Path | None = None,
     limit: int | None = 25,
     competition: str | None = None,
     delay_seconds: float = 0.0,

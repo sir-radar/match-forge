@@ -377,7 +377,7 @@ def reuse_decision(
 
 def destination_state(config: BackupConfig, summary: dict[str, Any] | None) -> str:
     try:
-        restic, _ = destination(config, read_only=True)
+        restic, _ = destination(config)
         if restic.run("--no-lock", "list", "locks", timeout=15).strip():
             return "REPOSITORY_BUSY"
         if summary is not None and not snapshot_current(restic, summary):
