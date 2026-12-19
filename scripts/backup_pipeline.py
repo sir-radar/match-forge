@@ -310,10 +310,11 @@ class Pipeline:
                     restoration.pop("registered_artifact_readers", None)
                     remove_staged(isolated)
                 self.job.save(restored=restoration)
-            if clustered and isinstance(restoration["global_role_restore"], str):
-                restoration["global_role_restore"] = verify_cluster_restore(
-                    self.read_back, captured, self.job
-                )
+            if clustered:
+                if isinstance(restoration["global_role_restore"], str):
+                    restoration["global_role_restore"] = verify_cluster_restore(
+                        self.read_back, captured, self.job
+                    )
                 # A governed scope is restored as strictly as full recovery, but it still has
                 # approved exclusions, so it never reports full recovery.
                 restoration["full_recovery"] = self.scope == FULL_RECOVERY
