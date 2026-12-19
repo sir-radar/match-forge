@@ -146,10 +146,11 @@ const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
 const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
 const REQUEST_LABELS = { PAUSE_REQUESTED: "pausing", RESUME_REQUESTED: "resuming" } as const;
 
+// The site is always dark, so a dark: variant would follow the system setting instead.
 const LIFECYCLE_COLOURS: Record<OperationLifecycle, string> = {
-  PERMANENT: "border-red-600/50 bg-red-600/15 text-red-700 dark:text-red-300",
-  TEMPORARY: "border-emerald-600/50 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300",
-  UNCLASSIFIED: "border-amber-600/50 bg-amber-600/15 text-amber-700 dark:text-amber-300",
+  PERMANENT: "border-red-600/50 bg-red-600/15 text-red-300",
+  TEMPORARY: "border-emerald-600/50 bg-emerald-600/15 text-emerald-300",
+  UNCLASSIFIED: "border-amber-600/50 bg-amber-600/15 text-amber-300",
 };
 
 export function LifecycleBadge({ lifecycle = "UNCLASSIFIED" }: { lifecycle?: OperationLifecycle }) {

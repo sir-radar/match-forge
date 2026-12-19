@@ -143,7 +143,7 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
   await expect(detail.getByText(/Healthy at/)).toBeVisible();
   await expect(detail.getByText(/0 of 1 completed/)).toBeVisible();
   const queue = page.getByRole("region", { name: "Post-deployment operations" });
-  const operationSummary = queue.getByText("Historical V4 backfill · Waiting for owner approval");
+  const operationSummary = queue.locator("summary", { hasText: "Historical V4 backfill · Waiting for owner approval" });
   await operationSummary.focus();
   await operationSummary.press("Enter");
   await expect(queue.getByText("Required before mutation")).toBeVisible();
