@@ -61,6 +61,9 @@ from scripts.recovery_scope import (
 DUMP_COMPRESS_MODES = ("0", "lz4", "zstd:1", "zstd:3", "gzip:1")
 DEFAULT_DUMP_COMPRESS = "zstd:1"
 DEFAULT_CAPTURE_STATEMENT_TIMEOUT_MS = 1_800_000
+# Usually about a second, but a busy host can need far longer, and giving up here discards
+# a backup that is already captured and uploaded.
+CONTAINER_START_SECONDS = 300
 _COMPRESS_FACTORS: dict[str, tuple[float, float, float]] = {
     "0": (0.85, 1.00, 1.20),
     "lz4": (0.20, 0.28, 0.40),
@@ -951,9 +954,7 @@ def _try_unified_docker_restore(
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 check=True,
-                # Usually about a second, but a busy host can need far longer, and giving
-                # up here discards a backup that is already captured and uploaded.
-                timeout=300,
+                timeout=CONTAINER_START_SECONDS,
             )
             wait_for_restore_cluster(command, admin)
             subprocess.run(
@@ -1093,7 +1094,7 @@ def verify_cluster_restore(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             check=True,
-            timeout=30,
+            timeout=CONTAINER_START_SECONDS,
         )
         wait_for_restore_cluster(command, admin)
         subprocess.run(
