@@ -537,7 +537,7 @@ type ReleaseAgentStatus struct {
 
 type releaseState struct {
 	Operations          map[string]ReleaseOperationDefinition `json:"operations"`
-	OperationProgress   map[string]ReleaseOperationProgress   `json:"operation_progress"`
+	OperationProgress   map[string]releaseOperationRecord     `json:"operation_progress"`
 	OperationActivation map[string]json.RawMessage            `json:"operation_activation"`
 
 	UpdatedAt  string             `json:"updated_at"`

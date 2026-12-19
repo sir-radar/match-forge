@@ -67,9 +67,10 @@ export type OperationScheduling = {
 export type OperationStallAssessment = {
   state: string; reason?: string; evidence?: Record<string, unknown>;
 };
+export type OperationLifecycle = "PERMANENT" | "TEMPORARY" | "UNCLASSIFIED";
 export type ReleaseOperation = {
   id: string; handler: string; classification: "AUTOMATIC" | "APPROVAL_REQUIRED" | "MANUAL";
-  lifecycle?: "PERMANENT" | "TEMPORARY"; completion_condition?: string; resources?: OperationResources;
+  lifecycle?: OperationLifecycle; completion_condition?: string; resources?: OperationResources;
   progress?: OperationUniversalProgress; scheduling?: OperationScheduling; stall_assessment?: OperationStallAssessment;
   purpose: string; environment: string; database: string; source_pr: number; merge_sha: string;
   verification_requirement?: string; recovery_instructions?: string; superseded_by?: string;
@@ -117,6 +118,15 @@ export type DuplicateSweepSummary = {
 /** The worker's last recorded problem: a plain summary, the raw reason and the failed stage. */
 type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
 export const operationLabel = (status: ReleaseOperation["status"]) => OPERATION_LABELS[status];
+
+/** A permanent operation between cycles: its last cycle finished and the worker set the next one. */
+export const isHealthyIdle = (operation: ReleaseOperation) =>
+  operation.lifecycle === "PERMANENT" && operation.status === "WAITING_FOR_PREREQUISITES" && !operation.failure &&
+  Boolean(operation.progress?.last_completed_cycle_at && operation.progress.next_scheduled_at);
+
+/** The execution state in words. It never restates the lifecycle, which has its own badge. */
+export const operationStateLabel = (operation: ReleaseOperation) =>
+  isHealthyIdle(operation) ? "Healthy, next cycle scheduled" : operationLabel(operation.status);
 const statusText = (status: string | undefined) =>
   status !== undefined && Object.hasOwn(OPERATION_LABELS, status) ? OPERATION_LABELS[status as ReleaseOperation["status"]] : "Pending";
 const count = (value: number) => value.toLocaleString("en-GB");
@@ -177,6 +187,9 @@ export function operationProgress(operation: ReleaseOperation, date: (value: str
 export function operationNextStep(operation: ReleaseOperation, date: (value: string | undefined) => string): string | null {
   if (operation.pause_request === "PAUSE_REQUESTED") return "Pause requested; the operation worker applies it after its current step.";
   if (operation.pause_request === "RESUME_REQUESTED") return "Resume requested; the operation worker continues it on its next cycle.";
+  if (isHealthyIdle(operation)) {
+    return `Last cycle completed ${date(operation.progress?.last_completed_cycle_at)}; next cycle ${date(operation.progress?.next_scheduled_at)}.`;
+  }
   switch (operation.status) {
     case "PAUSED": return "Other operations run first. Resume it to continue from the saved checkpoint.";
     case "FAILED": return operation.retry_token ? "Review the problem, then select Retry." : "Review the problem; a retry becomes available on the next worker cycle.";

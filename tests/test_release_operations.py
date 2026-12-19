@@ -133,7 +133,8 @@ def test_service_and_operation_completion_persist_independently(tmp_path: Path) 
     another = "2026-11-19T01:06:40Z"
     backfill = {"service_deployed_at": at, "operation_ids": ["first"]}
     newer = {"service_deployed_at": another, "operation_ids": []}
-    state = {"releases": [backfill, newer], "operations": {"first": ledger_operation()}}
+    definition = ledger_operation()
+    state = {"releases": [backfill, newer], "operations": {"first": dict(definition)}}
     operations.update_milestones(state, tmp_path)
     assert backfill["rollout_state"] == "SERVICE_DEPLOYED"
     assert newer["rollout_state"] == "ROLLOUT_COMPLETE"
@@ -146,6 +147,18 @@ def test_service_and_operation_completion_persist_independently(tmp_path: Path) 
     operations.update_milestones(state, tmp_path)
     assert backfill["operations_completed_at"] == another
     assert backfill["rollout_state"] == "ROLLOUT_COMPLETE"
+    # A finished operation is classified too; its definition, which approvals are
+    # bound to by checksum, is not touched.
+    operations.update_milestones(state, tmp_path)
+    assert state["operation_progress"]["first"]["lifecycle"] == "TEMPORARY"
+    assert state["operations"]["first"] == definition
+
+
+def test_an_operation_without_a_registered_handler_is_never_guessed_temporary() -> None:
+    unknown = ledger_operation(handler="retired-handler@9")
+    assert operations.effective_operation_contract(unknown)["lifecycle"] == "UNCLASSIFIED"
+    declared = unknown | {"lifecycle": "PERMANENT"}
+    assert operations.effective_operation_contract(declared)["lifecycle"] == "PERMANENT"
 
 
 def test_checkpoint_acknowledgement_replays_audit_without_duplicate_counts(tmp_path: Path) -> None:
@@ -1270,6 +1283,9 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert not worker.reconcile_team_identities(operation, progress, state["running"])  # plan
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
+    # Nothing left to merge closes this permanent operation's cycle, not the operation.
+    assert progress["progress"]["last_completed_cycle_at"]
+    assert progress["progress"]["next_scheduled_at"] == progress["next_attempt_at"]
 
 
 def _sweep_worker(
@@ -1360,6 +1376,9 @@ def test_the_history_sweep_runs_as_its_own_operation_whatever_r08_does(
     assert summary["permission_refusals"] == {"fotmob": 1}
     assert summary["failure_classes"] == {"PERMISSION_REFUSED": 1}
     assert summary["completed_at"] == module.iso(NOW)
+    due = module.iso(NOW + module.DUPLICATE_RESWEEP_AFTER)
+    assert progress["progress"]["cycle_number"] == 2
+    assert progress["progress"]["next_scheduled_at"] == due
 
     # R08 hands the days its merges settle to the sweep, which reassesses only those.
     resolved.clear()
@@ -1379,9 +1398,11 @@ def test_the_history_sweep_runs_as_its_own_operation_whatever_r08_does(
     assert summary["pairs"]["resolved"] == 2 and summary["days"]["done"] == 4
     assert summary["pairs"]["recurring"] == 2
     assert progress["duplicate_sweep"]["failed_days"]["2020-01-01"]["attempts"] == 2
+    assert progress["progress"]["cycle_number"] == 3
     resolved.clear()
     assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
     assert resolved == []
+    assert progress["progress"]["cycle_number"] == 3  # an idle check is not a cycle
 
 
 @pytest.mark.parametrize(("served", "kept"), [(2, True), (1, False)])
@@ -1968,7 +1989,8 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
             if command in PLANNING:
                 return None
             assert "FROM football.fixture_identity_resolutions" in command
-            assert params == ([duplicate], external_fixtures.RESOLUTION_VERSION, NOW)
+            versions = list(external_fixtures._DUPLICATE_RESOLUTION_VERSIONS)
+            assert params == ([duplicate], versions, NOW)
             assert calls["apply"] > 0
             return self
 

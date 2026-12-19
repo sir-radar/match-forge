@@ -19,13 +19,18 @@ const (
 	ReleaseOpPending             ReleaseOpStatus = "PENDING"
 	ReleaseOpWaitingForResources ReleaseOpStatus = "WAITING_FOR_RESOURCES"
 	ReleaseOpRunning             ReleaseOpStatus = "RUNNING"
-	ReleaseOpPaused         ReleaseOpStatus = "PAUSED"
-	ReleaseOpBlocked        ReleaseOpStatus = "BLOCKED"
-	ReleaseOpFailed         ReleaseOpStatus = "FAILED"
-	ReleaseOpCompleted      ReleaseOpStatus = "COMPLETED"
-	ReleaseOpCancelled      ReleaseOpStatus = "CANCELLED"
-	ReleaseOpSuperseded     ReleaseOpStatus = "SUPERSEDED"
-	ReleaseOpAwaitingWorker ReleaseOpStatus = "AWAITING_WORKER"
+	ReleaseOpPaused              ReleaseOpStatus = "PAUSED"
+	ReleaseOpBlocked             ReleaseOpStatus = "BLOCKED"
+	ReleaseOpFailed              ReleaseOpStatus = "FAILED"
+	ReleaseOpCompleted           ReleaseOpStatus = "COMPLETED"
+	ReleaseOpCancelled           ReleaseOpStatus = "CANCELLED"
+	ReleaseOpSuperseded          ReleaseOpStatus = "SUPERSEDED"
+	ReleaseOpAwaitingWorker      ReleaseOpStatus = "AWAITING_WORKER"
+)
+
+const (
+	releaseOpPermanent    = "PERMANENT"
+	releaseOpUnclassified = "UNCLASSIFIED"
 )
 
 func (status ReleaseOpStatus) IsSettled() bool {
@@ -68,29 +73,29 @@ type ReleaseOperationProgressEvent struct {
 }
 
 type ReleaseOperationUniversalProgress struct {
-	CurrentStage           string                                 `json:"current_stage,omitempty"`
-	CurrentActivity        string                                 `json:"current_activity,omitempty"`
-	CompletedUnits         int                                    `json:"completed_units"`
-	TotalUnits             *int                                   `json:"total_units,omitempty"`
-	RemainingUnits         *int                                   `json:"remaining_units,omitempty"`
-	ProgressPercent        *float64                               `json:"progress_percent,omitempty"`
-	IndeterminateReason    string                                 `json:"indeterminate_reason,omitempty"`
-	ScopeExpanded          bool                                   `json:"scope_expanded,omitempty"`
-	SuccessfulUnits        int                                    `json:"successful_units"`
-	FailedUnits            int                                    `json:"failed_units"`
-	SkippedUnits           int                                    `json:"skipped_units"`
-	SkippedReasons         map[string]int                         `json:"skipped_reasons,omitempty"`
-	StartedAt              string                                 `json:"started_at,omitempty"`
-	LastProgressAt         string                                 `json:"last_progress_at,omitempty"`
-	EstimatedCompletion    string                                 `json:"estimated_completion,omitempty"`
-	NextStage              string                                 `json:"next_stage,omitempty"`
-	LastError              string                                 `json:"last_error,omitempty"`
-	Blocker                string                                 `json:"blocker,omitempty"`
-	CycleNumber            *int                                   `json:"cycle_number,omitempty"`
-	LastCompletedCycleAt   string                                 `json:"last_completed_cycle_at,omitempty"`
-	NextScheduledAt        string                                 `json:"next_scheduled_at,omitempty"`
-	StageDetails           map[string]ReleaseOperationStageDetail `json:"stage_details,omitempty"`
-	RecentEvents           []ReleaseOperationProgressEvent        `json:"recent_events,omitempty"`
+	CurrentStage         string                                 `json:"current_stage,omitempty"`
+	CurrentActivity      string                                 `json:"current_activity,omitempty"`
+	CompletedUnits       int                                    `json:"completed_units"`
+	TotalUnits           *int                                   `json:"total_units,omitempty"`
+	RemainingUnits       *int                                   `json:"remaining_units,omitempty"`
+	ProgressPercent      *float64                               `json:"progress_percent,omitempty"`
+	IndeterminateReason  string                                 `json:"indeterminate_reason,omitempty"`
+	ScopeExpanded        bool                                   `json:"scope_expanded,omitempty"`
+	SuccessfulUnits      int                                    `json:"successful_units"`
+	FailedUnits          int                                    `json:"failed_units"`
+	SkippedUnits         int                                    `json:"skipped_units"`
+	SkippedReasons       map[string]int                         `json:"skipped_reasons,omitempty"`
+	StartedAt            string                                 `json:"started_at,omitempty"`
+	LastProgressAt       string                                 `json:"last_progress_at,omitempty"`
+	EstimatedCompletion  string                                 `json:"estimated_completion,omitempty"`
+	NextStage            string                                 `json:"next_stage,omitempty"`
+	LastError            string                                 `json:"last_error,omitempty"`
+	Blocker              string                                 `json:"blocker,omitempty"`
+	CycleNumber          *int                                   `json:"cycle_number,omitempty"`
+	LastCompletedCycleAt string                                 `json:"last_completed_cycle_at,omitempty"`
+	NextScheduledAt      string                                 `json:"next_scheduled_at,omitempty"`
+	StageDetails         map[string]ReleaseOperationStageDetail `json:"stage_details,omitempty"`
+	RecentEvents         []ReleaseOperationProgressEvent        `json:"recent_events,omitempty"`
 }
 
 type ReleaseOperationScheduling struct {
@@ -287,9 +292,7 @@ type ReleaseOperationProgress struct {
 	ObservationError string `json:"observation_error,omitempty"`
 	// DuplicateSweep carries the duplicate history sweep's latest report (#1197).
 	DuplicateSweep *ReleaseDuplicateSweep `json:"duplicate_sweep,omitempty"`
-	// Universal progress, lifecycle, resource scheduling, and stall assessment.
-	Lifecycle       string                             `json:"lifecycle,omitempty"`
-	Resources       *ReleaseOperationResources         `json:"resources,omitempty"`
+	// Universal progress, resource scheduling, and stall assessment.
 	Progress        *ReleaseOperationUniversalProgress `json:"progress,omitempty"`
 	Scheduling      *ReleaseOperationScheduling        `json:"scheduling,omitempty"`
 	StallAssessment *ReleaseOperationStallAssessment   `json:"stall_assessment,omitempty"`
@@ -310,12 +313,33 @@ type ReleaseOperation struct {
 	PauseRequest string `json:"pause_request,omitempty"`
 }
 
+// releaseOperationRecord is the worker's saved progress with its copy of the lifecycle and
+// resources. ReleaseOperation never embeds it: encoding/json drops a name that two embedded
+// structs share, which hid both fields from the response.
+type releaseOperationRecord struct {
+	ReleaseOperationProgress
+	Lifecycle string                     `json:"lifecycle,omitempty"`
+	Resources *ReleaseOperationResources `json:"resources,omitempty"`
+}
+
 func (state *releaseState) operation(id string) ReleaseOperation {
-	progress, ok := state.OperationProgress[id]
+	record, ok := state.OperationProgress[id]
 	if !ok {
-		progress.Status = string(ReleaseOpPending)
+		record.Status = string(ReleaseOpPending)
 	}
-	return ReleaseOperation{ReleaseOperationDefinition: state.Operations[id], ReleaseOperationProgress: progress}
+	op := ReleaseOperation{ReleaseOperationDefinition: state.Operations[id]}
+	op.observe(record)
+	return op
+}
+
+// observe takes the worker's progress. The declared lifecycle and resources win over the
+// recorded ones, and a lifecycle nobody recorded is UNCLASSIFIED, never guessed.
+func (operation *ReleaseOperation) observe(record releaseOperationRecord) {
+	operation.ReleaseOperationProgress = record.ReleaseOperationProgress
+	if operation.Lifecycle == "" || operation.Lifecycle == releaseOpUnclassified {
+		operation.Lifecycle = cmp.Or(record.Lifecycle, releaseOpUnclassified)
+	}
+	operation.Resources = cmp.Or(operation.Resources, record.Resources)
 }
 
 func (state *releaseState) projectOperations() []ReleaseOperation {
@@ -323,7 +347,8 @@ func (state *releaseState) projectOperations() []ReleaseOperation {
 
 	for id := range state.Operations {
 		op := state.operation(id)
-		if ReleaseOpStatus(op.Status) != ReleaseOpCompleted {
+		// A permanent operation stays listed: a finished cycle never retires it.
+		if ReleaseOpStatus(op.Status) != ReleaseOpCompleted || op.Lifecycle == releaseOpPermanent {
 			active = append(active, op)
 		}
 	}

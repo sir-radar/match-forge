@@ -145,6 +145,7 @@ const overview = {
 function send(response, status, body) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(typeof body === "string" ? body : JSON.stringify(body));
+  return true; // A route function reports null only when the request is not its own.
 }
 const fail = (response, status, code, error, extra = {}) => send(response, status, { error, code, retryable: [503, 504, 500].includes(status), ...extra });
 

@@ -89,16 +89,10 @@ func (view *ReleaseView) overlayOperation(root string, operation *ReleaseOperati
 		return
 	}
 	defer projectOperationPause(root, operation)
-	var live ReleaseOperationProgress
+	var live releaseOperationRecord
 	path := filepath.Join(root, operationStatusDir, operation.ID+".json")
 	if readOperationFile(path, &live) && live.Status != "" {
-		if live.Lifecycle == "" {
-			live.Lifecycle = operation.ReleaseOperationDefinition.Lifecycle
-		}
-		if live.Resources == nil {
-			live.Resources = operation.ReleaseOperationDefinition.Resources
-		}
-		operation.ReleaseOperationProgress = live
+		operation.observe(live)
 		return
 	}
 	if ReleaseOpStatus(operation.Status) == ReleaseOpPending && view.activated[operation.ID] && !working {
