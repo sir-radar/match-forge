@@ -20,6 +20,7 @@ from scripts.recovery_dispositions import disposition_records, recorded_disposit
 from scripts.recovery_files import (
     FileReference,
     protected_recovery_file,
+    registered_file_size,
     registered_files,
     regular_file,
     repository_source_root,
@@ -91,7 +92,10 @@ def inspect_references(
 
 
 def _stat_one(
-    ref: FileReference, roots: Mapping[str, Path], locations: Mapping[str, str]
+    ref: FileReference,
+    roots: Mapping[str, Path],
+    locations: Mapping[str, str],
+    directories: dict[tuple[Path, str], str],
 ) -> tuple[int | None, dict[str, Any] | None]:
     candidates = [ref]
     if ref.sha256 is not None and ref.sha256 in locations:
@@ -99,17 +103,52 @@ def _stat_one(
     failure: Exception = ValueError("no original location")
     for candidate in candidates:
         try:
-            path = regular_file(
+            size = registered_file_size(
                 roots["repository"] if candidate.source_path is not None else roots[candidate.root],
                 candidate.source_path if candidate.source_path is not None else candidate.path,
+                directories,
             )
-            size = path.stat().st_size
             if candidate.size is not None and size != candidate.size:
                 raise ValueError("registered size mismatch")
             return size, None
         except (OSError, ValueError) as error:
             failure = error
     return None, {**asdict(ref), "error": type(failure).__name__, "reason": str(failure)}
+
+
+STAT_BATCH = 2000
+
+
+def _stat_batch(
+    refs: list[FileReference], roots: Mapping[str, Path], locations: Mapping[str, str]
+) -> tuple[int, int, list[dict[str, Any]]]:
+    directories: dict[tuple[Path, str], str] = {}
+    available = logical_bytes = 0
+    missing: list[dict[str, Any]] = []
+    for ref in refs:
+        size, gap = _stat_one(ref, roots, locations, directories)
+        if size is not None:
+            available += 1
+            logical_bytes += size
+        elif gap is not None:
+            missing.append(gap)
+    return available, logical_bytes, missing
+
+
+def _stat_references(
+    refs: list[FileReference], roots: Mapping[str, Path], locations: Mapping[str, str]
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """Count and size the files present. Threads overlap the disk waits; each takes a batch,
+    because a task per file costs more than the check itself."""
+    batches = (refs[start : start + STAT_BATCH] for start in range(0, len(refs), STAT_BATCH))
+    available = logical_bytes = 0
+    missing: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        for count, size, gaps in pool.map(lambda b: _stat_batch(b, roots, locations), batches):
+            available += count
+            logical_bytes += size
+            missing.extend(gaps)
+    return available, logical_bytes, missing
 
 
 def quick_preflight_check(
@@ -126,17 +165,7 @@ def quick_preflight_check(
     )
     roots = {"data": data_root, "repository": repository_root}
     locations = plan.get("locations", {})
-    workers = min(8, os.cpu_count() or 4)
-    available_count = 0
-    logical_bytes = 0
-    missing: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for size, err in pool.map(lambda r: _stat_one(r, roots, locations), refs):
-            if size is not None:
-                available_count += 1
-                logical_bytes += size
-            elif err is not None:
-                missing.append(err)
+    available_count, logical_bytes, missing = _stat_references(refs, roots, locations)
     recorded = recorded_dispositions(connection)
     unavail, excl = exclude_disposed([*missing, *unresolved], recorded)
     return {
