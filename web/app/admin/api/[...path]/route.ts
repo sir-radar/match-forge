@@ -167,13 +167,17 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   try {
     return await forward(await adminRequest(`/v1/admin/${path}${request.nextUrl.search}`, {
       signal: request.signal,
-      ...(path === "backup" || path.startsWith("backup/") ? { timeoutMs: null } : {}),
     }));
   } catch (error) {
     return unreachable(error, path, "GET");
   }
 }
 
+const UNBOUNDED_BACKUP_REQUESTS = new Set([
+  "backup",
+  "backup/preview",
+  "backup/destination/check",
+]);
 const OWNER_SESSION_PATHS = new Set([
   ...DUPLICATE_WRITES,
   "releases/operations/resume-review",
@@ -214,7 +218,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     return await forward(await adminRequest(route.target, {
       method: "POST", body, authorization, ownerSession, signal: request.signal,
-      ...(path === "backup" || path.startsWith("backup/") ? { timeoutMs: null } : {}),
+      ...(UNBOUNDED_BACKUP_REQUESTS.has(path) ? { timeoutMs: null } : {}),
     }));
   } catch (error) {
     return unreachable(error, path, "POST");
