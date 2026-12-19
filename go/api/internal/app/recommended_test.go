@@ -396,8 +396,9 @@ func TestRecommendedHTTPHandlerDegradedAndIsolation(t *testing.T) {
 	if payload.OddsProvider.Status != odds.StatusExpired {
 		t.Fatalf("expected EXPIRED provider status, got %s", payload.OddsProvider.Status)
 	}
-	if len(payload.Fixtures) != 0 || len(payload.ProbabilityOnlyFixtures) != 1 {
-		t.Fatalf("expected 0 verified and 1 probability-only fixture, got %d / %d", len(payload.Fixtures), len(payload.ProbabilityOnlyFixtures))
+	if len(payload.Fixtures) != 0 || len(payload.ProbabilityOnlyFixtures) != 0 || payload.Summary.ProbabilityOnlyFixtures != 1 {
+		t.Fatalf("expected no games shown and 1 counted without odds, got %d / %d / %d",
+			len(payload.Fixtures), len(payload.ProbabilityOnlyFixtures), payload.Summary.ProbabilityOnlyFixtures)
 	}
 
 	// Strict isolation check: EvaluateHighProbabilityMarkets produces identical results regardless of SportyBetDirect state.
@@ -841,8 +842,69 @@ func TestMinRecommendedOddsFilteringAndBoundaries(t *testing.T) {
 	if len(published.Fixtures) != 1 || len(published.FeaturePicks) != 1 {
 		t.Fatalf("expected 1 fixture and 1 feature pick at 1.20 odds with 1.08 floor")
 	}
-	reFiltered := applyMinRecommendedOddsFilter(published, 1.25)
+	reFiltered := keepQualifiedRecommendations(published, 1.25, now, 6*time.Hour)
 	if reFiltered.MinRecommendedOdds != 1.25 || len(reFiltered.Fixtures) != 0 || len(reFiltered.FeaturePicks) != 0 {
 		t.Fatalf("expected 0 fixtures/feature picks after raising floor to 1.25, got %+v", reFiltered)
+	}
+}
+
+func TestKeepQualifiedRecommendationsShowsOnlyQualifiedOdds(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	upcoming := Fixture{Status: "SCHEDULED", KickoffAt: now.Add(3 * time.Hour)}
+	kickedOff := Fixture{Status: "SCHEDULED", KickoffAt: now.Add(-5 * time.Minute)}
+	finished := Fixture{Status: "FINISHED", KickoffAt: now.Add(-30 * time.Hour)}
+	postponed := Fixture{Status: "POSTPONED", KickoffAt: now.Add(-30 * time.Hour)}
+	fresh, old := now.Add(-time.Hour), now.Add(-7*time.Hour)
+
+	for _, tc := range []struct {
+		name  string
+		fix   Fixture
+		price float64
+		state string
+		seen  time.Time
+		want  int
+	}{
+		{"current price", upcoming, 1.5, OddsStateDynamic, fresh, 1},
+		{"no price", upcoming, 0, OddsStateDynamic, fresh, 0},
+		{"invalid price", upcoming, 1, OddsStateDynamic, fresh, 0},
+		{"below floor", upcoming, 1.05, OddsStateDynamic, fresh, 0},
+		{"price too old", upcoming, 1.5, OddsStateDynamic, old, 0},
+		{"no longer offered", upcoming, 1.5, OddsStateTemporarilyUnavailable, fresh, 0},
+		{"odds record missing", upcoming, 0, OddsStateUnavailable, fresh, 0},
+		{"markets closed at kickoff", kickedOff, 1.5, OddsStateTemporarilyUnavailable, fresh, 1},
+		{"postponed needs a current price", postponed, 1.5, OddsStateDynamic, old, 0},
+		{"locked", finished, 1.5, OddsStateLocked, old, 1},
+		{"locked without a price", finished, 0, OddsStateLocked, old, 0},
+	} {
+		sel := RecommendedSelection{DecimalOdds: tc.price, OddsLifecycleState: tc.state, OddsUpdatedAt: tc.seen}
+		got := keepQualifiedRecommendations(RecommendedDayResponse{
+			Summary:                 RecommendedSummary{RecommendedFixtures: 9, TotalRecommendations: 9},
+			Fixtures:                []RecommendedFixtureCard{{Fixture: tc.fix, Selections: []RecommendedSelection{sel}}},
+			FeaturePicks:            []RecommendedFeaturePick{{Fixture: tc.fix, Selection: sel}},
+			ProbabilityOnlyFixtures: []ProbabilityOnlyFixture{{Fixture: upcoming}},
+		}, 1.08, now, 6*time.Hour)
+		if len(got.Fixtures) != tc.want || len(got.FeaturePicks) != tc.want ||
+			got.Summary.RecommendedFixtures != tc.want || got.Summary.TotalRecommendations != tc.want ||
+			len(got.ProbabilityOnlyFixtures) != 0 {
+			t.Errorf("%s: want %d everywhere and no unpriced games, got %+v", tc.name, tc.want, got)
+		}
+	}
+}
+
+func TestUnchangedPriceStaysFreshWhileStillOffered(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	lastMoved := now.Add(-20 * time.Hour)
+	event := odds.EventOdds{LastRead: now.Add(-time.Minute), Markets: []odds.MarketOdds{{
+		Key: "h2h", LastUpdate: lastMoved, Outcomes: []odds.OutcomeOdds{{Side: "home", Price: 1.5}},
+	}}}
+	price := indexEventMarketPrices(event, now, 6*time.Hour)["RESULT_1X2|HOME"]
+	if price.Stale || !price.UpdatedAt.Equal(lastMoved) || !price.ConfirmedAt.Equal(event.LastRead) {
+		t.Fatalf("a price read a minute ago must be fresh, got %+v", price)
+	}
+	event.LastRead = now.Add(-7 * time.Hour)
+	if !indexEventMarketPrices(event, now, 6*time.Hour)["RESULT_1X2|HOME"].Stale {
+		t.Fatal("a price last read 7 hours ago must be stale")
 	}
 }

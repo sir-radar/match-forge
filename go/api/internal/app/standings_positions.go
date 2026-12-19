@@ -634,15 +634,11 @@ func loadObservedStandingsSnapshots(
 	compIDs []string,
 	minWindowStart, maxKickoff time.Time,
 ) (map[string][]*standingSnapshot, error) {
+	// A team appears in many snapshots, so its merge is resolved once per team, not once per row.
 	rows, err := querier.Query(ctx, `
-		SELECT s.snapshot_id::text,
-		       s.competition_id::text,
-		       s.season_label,
-		       s.stage,
-		       s.group_name,
-		       s.captured_at,
-		       football.product_team_merge_at(e.team_id, statement_timestamp())::text,
-		       e.position
+		WITH observed AS MATERIALIZED (
+		SELECT s.snapshot_id, s.competition_id, s.season_label, s.stage, s.group_name,
+		       s.captured_at, e.team_id, e.position
 		FROM football.product_standings_snapshots s
 		JOIN football.product_standings_snapshot_entries e
 		  ON e.snapshot_id = s.snapshot_id
@@ -654,6 +650,14 @@ func loadObservedStandingsSnapshots(
 		  AND s.captured_at >= $4
 		  AND s.captured_at < $5
 		  AND e.position > 0
+		), teams AS MATERIALIZED (
+		SELECT team_id, football.product_team_merge_at(team_id, statement_timestamp()) AS current_team_id
+		FROM (SELECT DISTINCT team_id FROM observed) distinct_teams
+		)
+		SELECT o.snapshot_id::text, o.competition_id::text, o.season_label, o.stage, o.group_name,
+		       o.captured_at, t.current_team_id::text, o.position
+		FROM observed o
+		JOIN teams t USING (team_id)
 	`, compIDs, standingSourceKindObserved, calculatedStandingsProvider, minWindowStart, maxKickoff)
 	if err != nil {
 		return nil, err

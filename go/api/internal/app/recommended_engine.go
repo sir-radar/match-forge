@@ -23,6 +23,7 @@ type RecommendedOddsProviderStatus struct {
 	Bookmaker     string     `json:"bookmaker"`
 	BookmakerName string     `json:"bookmaker_name"`
 	Status        string     `json:"status"`
+	Code          string     `json:"code,omitempty"`
 	Message       string     `json:"message,omitempty"`
 	Cached        bool       `json:"cached"`
 	FetchedAt     *time.Time `json:"fetched_at,omitempty"`
@@ -42,29 +43,29 @@ type RecommendedSummary struct {
 // RecommendedSelection is one verified SportyBet NG high-odds pick from an existing
 // High Probability Markets candidate.
 type RecommendedSelection struct {
-	MarketID              string           `json:"market_id"`
-	MarketName            string           `json:"market_name"`
-	Category              string           `json:"category"`
-	SelectionKey          string           `json:"selection_key"`
-	SelectionLabel        string           `json:"selection_label"`
-	Probability           float64          `json:"probability"`
-	ProbabilityPct        float64          `json:"probability_pct"`
-	ThresholdPct          float64          `json:"threshold_pct"`
-	ThresholdSource       string           `json:"threshold_source"`
-	ModelID               string           `json:"model_id"`
-	ModelVersion          string           `json:"model_version"`
-	ForecastID            string           `json:"forecast_id"`
-	ModelAgreementCount   int              `json:"model_agreement_count"`
-	DecimalOdds           float64          `json:"decimal_odds"`
-	Bookmaker             string           `json:"bookmaker"`
-	BookmakerKey          string           `json:"bookmaker_key"`
-	OddsUpdatedAt         time.Time        `json:"odds_updated_at"`
-	ImpliedProbabilityPct float64          `json:"implied_probability_pct"`
-	EstimatedEVPct        float64          `json:"estimated_ev_pct"`
-	RankPosition          int              `json:"rank_position"`
-	EligibleMarketCount   int              `json:"eligible_market_count"`
-	OddsMatchedCount      int              `json:"odds_matched_count"`
-	Reasons               []string         `json:"reasons"`
+	MarketID                string           `json:"market_id"`
+	MarketName              string           `json:"market_name"`
+	Category                string           `json:"category"`
+	SelectionKey            string           `json:"selection_key"`
+	SelectionLabel          string           `json:"selection_label"`
+	Probability             float64          `json:"probability"`
+	ProbabilityPct          float64          `json:"probability_pct"`
+	ThresholdPct            float64          `json:"threshold_pct"`
+	ThresholdSource         string           `json:"threshold_source"`
+	ModelID                 string           `json:"model_id"`
+	ModelVersion            string           `json:"model_version"`
+	ForecastID              string           `json:"forecast_id"`
+	ModelAgreementCount     int              `json:"model_agreement_count"`
+	DecimalOdds             float64          `json:"decimal_odds"`
+	Bookmaker               string           `json:"bookmaker"`
+	BookmakerKey            string           `json:"bookmaker_key"`
+	OddsUpdatedAt           time.Time        `json:"odds_updated_at"`
+	ImpliedProbabilityPct   float64          `json:"implied_probability_pct"`
+	EstimatedEVPct          float64          `json:"estimated_ev_pct"`
+	RankPosition            int              `json:"rank_position"`
+	EligibleMarketCount     int              `json:"eligible_market_count"`
+	OddsMatchedCount        int              `json:"odds_matched_count"`
+	Reasons                 []string         `json:"reasons"`
 	ComparisonNote          string           `json:"comparison_note,omitempty"`
 	Outcome                 *string          `json:"outcome,omitempty"`
 	Alignment               *AlignmentScores `json:"alignment,omitempty"`
@@ -135,7 +136,8 @@ type RecommendedDayResponse struct {
 
 type matchedOutcomePrice struct {
 	DecimalOdds     float64
-	UpdatedAt       time.Time
+	UpdatedAt       time.Time // when the bookmaker last moved the price
+	ConfirmedAt     time.Time // when we last saw the bookmaker offer it
 	Stale           bool
 	BookmakerKey    string
 	BookmakerName   string
@@ -345,16 +347,17 @@ func buildProviderStatus(snapshot odds.DayOddsSnapshot, providerErr error) Recom
 		ts := snapshot.FetchedAt.UTC()
 		status.FetchedAt = &ts
 	}
-	if providerErr == nil {
+	if providerErr == nil && snapshot.RefreshError == nil {
 		return status
 	}
-	if pe, ok := providerErr.(*odds.ProviderError); ok {
-		status.Status = pe.Status
-		status.Message = pe.Message
-	} else {
-		status.Status = odds.StatusUnavailable
-		status.Message = fmt.Sprintf("%s odds are temporarily unavailable.", providerBookmakerLabel(status))
+	failure := snapshot.RefreshError
+	if providerErr != nil {
+		failure = odds.AsProviderError(providerName, providerErr)
+		status.Status = failure.Status
 	}
+	// A failed refresh covered by a still-fresh snapshot keeps Status OK and only carries the code.
+	status.Code = failure.Code
+	status.Message = failure.Message
 	return status
 }
 
@@ -375,7 +378,7 @@ func providerUnavailableFixtureReason(st RecommendedOddsProviderStatus) string {
 	case odds.StatusRateLimited:
 		return fmt.Sprintf("%s rate limit reached; %s odds could not be verified.", st.Provider, label)
 	default:
-		return fmt.Sprintf("%s odds are temporarily unavailable.", label)
+		return fmt.Sprintf("%s odds could not be refreshed (%s).", label, fallbackNonEmpty(st.Code, "unknown"))
 	}
 }
 
@@ -568,7 +571,12 @@ func indexEventsMarketPrices(events []*odds.EventOdds, now time.Time, maxStalene
 			if updatedAt.IsZero() {
 				updatedAt = ev.LastUpdate
 			}
-			stale := updatedAt.IsZero() || now.UTC().Sub(updatedAt.UTC()) > maxStaleness
+			// A price the bookmaker still offers unchanged is current, however long ago it last moved.
+			confirmedAt := updatedAt
+			if ev.LastRead.After(confirmedAt) {
+				confirmedAt = ev.LastRead
+			}
+			stale := confirmedAt.IsZero() || now.UTC().Sub(confirmedAt.UTC()) > maxStaleness
 			for _, oc := range mk.Outcomes {
 				marketID, selKey, ok := odds.NormalizeMarketSelection(mk.Key, oc)
 				if !ok {
@@ -580,6 +588,7 @@ func indexEventsMarketPrices(events []*odds.EventOdds, now time.Time, maxStalene
 					out[composite] = matchedOutcomePrice{
 						DecimalOdds:     oc.Price,
 						UpdatedAt:       updatedAt.UTC(),
+						ConfirmedAt:     confirmedAt.UTC(),
 						Stale:           stale,
 						BookmakerKey:    bkKey,
 						BookmakerName:   bkName,
@@ -649,7 +658,7 @@ func matchQualifyingCandidates(
 			decimalOdds:    price.DecimalOdds,
 			bookmakerKey:   bkKey,
 			bookmakerName:  bkName,
-			oddsUpdatedAt:  price.UpdatedAt,
+			oddsUpdatedAt:  price.ConfirmedAt,
 			impliedProbPct: impliedPct,
 			estimatedEVPct: evPct,
 			corrGroup:      correlationGroup(k.marketID, k.selectionKey),
@@ -1387,40 +1396,77 @@ func effectiveMinRecommendedOddsValue(configured float64) float64 {
 	return configured
 }
 
-func applyMinRecommendedOddsFilter(resp RecommendedDayResponse, minOdds float64) RecommendedDayResponse {
+// keepQualifiedRecommendations is the one rule deciding what a Recommended response may show:
+// every selection needs a valid price at or above the floor that is either locked, or still
+// offered and confirmed within maxStaleness. Fixtures left without a selection are dropped and
+// the counts follow what remains.
+func keepQualifiedRecommendations(
+	resp RecommendedDayResponse,
+	minOdds float64,
+	now time.Time,
+	maxStaleness time.Duration,
+) RecommendedDayResponse {
+	if maxStaleness <= 0 {
+		maxStaleness = 6 * time.Hour
+	}
 	floor := effectiveMinRecommendedOddsValue(minOdds)
 	resp.MinRecommendedOdds = floor
 
-	filteredFixtures := make([]RecommendedFixtureCard, 0, len(resp.Fixtures))
+	fixtures := make([]RecommendedFixtureCard, 0, len(resp.Fixtures))
 	totalRecs := 0
 	for _, card := range resp.Fixtures {
 		kept := make([]RecommendedSelection, 0, len(card.Selections))
 		for _, sel := range card.Selections {
-			if sel.DecimalOdds > 0 && sel.DecimalOdds+thresholdEpsilon < floor {
-				continue
+			if hasQualifiedOdds(sel, card.Fixture, floor, now, maxStaleness) {
+				kept = append(kept, sel)
 			}
-			kept = append(kept, sel)
 		}
 		if len(kept) == 0 {
 			continue
 		}
 		card.Selections = kept
 		totalRecs += len(kept)
-		filteredFixtures = append(filteredFixtures, card)
+		fixtures = append(fixtures, card)
 	}
-	resp.Fixtures = filteredFixtures
-	resp.Summary.RecommendedFixtures = len(filteredFixtures)
+	resp.Fixtures = fixtures
+	resp.Summary.RecommendedFixtures = len(fixtures)
 	resp.Summary.TotalRecommendations = totalRecs
 
-	filteredPicks := make([]RecommendedFeaturePick, 0, len(resp.FeaturePicks))
-	for _, fp := range resp.FeaturePicks {
-		if fp.Selection.DecimalOdds > 0 && fp.Selection.DecimalOdds+thresholdEpsilon < floor {
-			continue
+	picks := make([]RecommendedFeaturePick, 0, len(resp.FeaturePicks))
+	for _, pick := range resp.FeaturePicks {
+		if hasQualifiedOdds(pick.Selection, pick.Fixture, floor, now, maxStaleness) {
+			picks = append(picks, pick)
 		}
-		filteredPicks = append(filteredPicks, fp)
 	}
-	resp.FeaturePicks = filteredPicks
+	resp.FeaturePicks = picks
+
+	// Games without qualified odds are counted in the summary but never sent for display.
+	resp.ProbabilityOnlyFixtures = []ProbabilityOnlyFixture{}
 	return resp
+}
+
+func hasQualifiedOdds(sel RecommendedSelection, fix Fixture, floor float64, now time.Time, maxStaleness time.Duration) bool {
+	if !odds.IsValidDecimalOdds(sel.DecimalOdds) || sel.DecimalOdds+thresholdEpsilon < floor {
+		return false
+	}
+	if sel.OddsLifecycleState == OddsStateLocked || !awaitingKickoff(fix, now) {
+		return true
+	}
+	return sel.OddsLifecycleState != OddsStateTemporarilyUnavailable &&
+		now.UTC().Sub(sel.OddsUpdatedAt.UTC()) <= maxStaleness
+}
+
+// awaitingKickoff reports whether the bookmaker should still be offering pre-match prices. Once a
+// match starts its markets close, so the last pre-match price stands until it is locked.
+func awaitingKickoff(fix Fixture, now time.Time) bool {
+	switch strings.ToUpper(strings.TrimSpace(fix.Status)) {
+	case "POSTPONED":
+		return true
+	case "SCHEDULED", "":
+		return isDateOnlyKickoffTime(fix.KickoffAt) || now.UTC().Before(fix.KickoffAt.UTC())
+	default:
+		return false
+	}
 }
 
 func sortFeaturePoolCandidates(items []featurePoolCandidate) {

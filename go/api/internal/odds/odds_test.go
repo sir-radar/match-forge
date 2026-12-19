@@ -2,6 +2,8 @@ package odds
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,10 +54,14 @@ func TestNormalizeMarketSelectionCanonicalAndExcluded(t *testing.T) {
 type fakeProvider struct {
 	calls  atomic.Int32
 	health ProviderHealth
+	fetch  func(context.Context) (DayOddsSnapshot, error)
 }
 
-func (f *fakeProvider) FetchSoccerDayOdds(_ context.Context, _, _ time.Time, _ bool) (DayOddsSnapshot, error) {
+func (f *fakeProvider) FetchSoccerDayOdds(ctx context.Context, _, _ time.Time, _ bool) (DayOddsSnapshot, error) {
 	f.calls.Add(1)
+	if f.fetch != nil {
+		return f.fetch(ctx)
+	}
 	return DayOddsSnapshot{
 		Provider:  "fake",
 		Bookmaker: BookmakerSportyBetNG,
@@ -68,7 +74,7 @@ func (f *fakeProvider) Health() ProviderHealth { return f.health }
 
 func TestCachedProviderTTLCooldownAndHealth(t *testing.T) {
 	up := &fakeProvider{health: ProviderHealth{Provider: "fake", Healthy: true, Status: StatusOK}}
-	cp := NewCachedProvider(up, nil, "", 5*time.Minute, nil)
+	cp := NewCachedProvider(up, nil, "", 5*time.Minute, time.Hour, nil)
 	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	cp.now = func() time.Time { return now }
 
@@ -82,5 +88,96 @@ func TestCachedProviderTTLCooldownAndHealth(t *testing.T) {
 	}
 	if !cp.Health().Healthy {
 		t.Fatalf("expected Health() passthrough to report healthy")
+	}
+}
+
+func TestCachedProviderSurvivesOutageAndRecovers(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	var outage error
+	var events []EventOdds
+	partial := false
+	up := &fakeProvider{}
+	up.fetch = func(context.Context) (DayOddsSnapshot, error) {
+		return DayOddsSnapshot{FetchedAt: now, Events: events, Partial: partial}, outage
+	}
+	cp := NewCachedProvider(up, nil, "", 10*time.Minute, 6*time.Hour, nil)
+	cp.now = func() time.Time { return now }
+	get := func() (DayOddsSnapshot, error) {
+		return cp.FetchSoccerDayOdds(context.Background(), now.Truncate(24*time.Hour), now.Truncate(24*time.Hour).Add(24*time.Hour), true)
+	}
+
+	// With nothing cached a timeout is reported as a timeout, and is not retried while cooling down.
+	outage = context.DeadlineExceeded
+	for range 3 {
+		var failure *ProviderError
+		if _, err := get(); !errors.As(err, &failure) || failure.Code != CodeTimeout {
+			t.Fatalf("expected a timeout error, got %v", err)
+		}
+	}
+	if up.calls.Load() != 1 {
+		t.Fatalf("a failing provider must not be retried during the cooldown, got %d calls", up.calls.Load())
+	}
+
+	// It recovers by itself once the cooldown ends.
+	now, outage = now.Add(time.Minute), nil
+	events = []EventOdds{{EventID: "a", LastRead: now}, {EventID: "b", LastRead: now}}
+	if snap, err := get(); err != nil || len(snap.Events) != 2 {
+		t.Fatalf("expected recovery, got %+v %v", snap, err)
+	}
+
+	// A later outage serves the earlier snapshot and says why.
+	now, outage = now.Add(20*time.Minute), errors.New("connection refused")
+	if snap, err := get(); err != nil || len(snap.Events) != 2 || snap.RefreshError == nil || snap.RefreshError.Code != CodeNetwork {
+		t.Fatalf("expected the retained snapshot with the failure, got %+v %v", snap, err)
+	}
+
+	// A partial fetch keeps the missing event with its own older read time.
+	firstRead := events[1].LastRead
+	now, outage, partial = now.Add(time.Minute), nil, true
+	events = []EventOdds{{EventID: "a", LastRead: now}}
+	if snap, err := get(); err != nil || len(snap.Events) != 2 || !snap.Events[1].LastRead.Equal(firstRead) {
+		t.Fatalf("expected the gap to be filled, got %+v %v", snap, err)
+	}
+
+	// Nothing older than the staleness limit is ever served.
+	now, outage = now.Add(7*time.Hour), errors.New("connection refused")
+	if snap, err := get(); err == nil {
+		t.Fatalf("expected an error once the snapshot is too old, got %+v", snap)
+	}
+}
+
+func TestCachedProviderSharesOneFetchAndOutlivesItsCaller(t *testing.T) {
+	release := make(chan struct{})
+	up := &fakeProvider{}
+	up.fetch = func(ctx context.Context) (DayOddsSnapshot, error) {
+		select {
+		case <-release:
+			return DayOddsSnapshot{FetchedAt: time.Now().UTC()}, nil
+		case <-ctx.Done():
+			return DayOddsSnapshot{}, ctx.Err()
+		}
+	}
+	cp := NewCachedProvider(up, nil, "", time.Minute, time.Hour, nil)
+	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+
+	impatient, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := cp.FetchSoccerDayOdds(impatient, day, day.Add(24*time.Hour), false); err == nil {
+		t.Fatal("expected the impatient caller to give up")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := cp.FetchSoccerDayOdds(context.Background(), day, day.Add(24*time.Hour), false); err != nil {
+				t.Errorf("waiting caller failed: %v", err)
+			}
+		}()
+	}
+	close(release)
+	wg.Wait()
+	if up.calls.Load() != 1 {
+		t.Fatalf("expected one upstream fetch, got %d", up.calls.Load())
 	}
 }

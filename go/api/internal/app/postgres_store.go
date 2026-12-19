@@ -144,21 +144,26 @@ func (store *PostgresProductStore) Fixtures(ctx context.Context, filters Fixture
 	return groups, err
 }
 
-// FixtureDayRevision returns a lightweight revision token combining the committed
-// event checkpoint for scopes, the active fixture serving route, and the market
-// threshold policy version so cached fixture-day responses invalidate immediately
-// on any relevant change.
-func (store *PostgresProductStore) FixtureDayRevision(ctx context.Context, scopes []string) (string, error) {
+// fixtureDayRevision identifies what a cached fixture day was built from. Rules (serving route and
+// threshold policy) are part of the cache key: a page is never served under old rules. Data (event
+// checkpoint, standings, team merges) decides when the cached day is refreshed.
+type fixtureDayRevision struct {
+	Rules string
+	Data  string
+}
+
+// FixtureDayRevision reads the lightweight revision of a fixture day without building it.
+func (store *PostgresProductStore) FixtureDayRevision(ctx context.Context, scopes []string) (fixtureDayRevision, error) {
 	checkpoint := ""
 	if len(scopes) > 0 {
 		var err error
 		if checkpoint, err = readEventCheckpoint(ctx, store.pool, scopes); err != nil {
-			return "", err
+			return fixtureDayRevision{}, err
 		}
 	}
 	relation, err := fixtureServingRelation(ctx, store.pool)
 	if err != nil {
-		return "", err
+		return fixtureDayRevision{}, err
 	}
 	policyVersion := 1
 	auditEventID := ""
@@ -174,9 +179,12 @@ func (store *PostgresProductStore) FixtureDayRevision(ctx context.Context, scope
 			COALESCE((SELECT MAX(decided_at)::text FROM football.product_team_merge_decisions), '')
 	`).Scan(&policyVersion, &auditEventID, &standingsAt, &standingsUpdatedAt, &mergeAt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+		return fixtureDayRevision{}, err
 	}
-	return checkpoint + "|" + relation + "|" + strconv.Itoa(policyVersion) + "|" + auditEventID + "|" + standingsAt + "|" + standingsUpdatedAt + "|" + mergeAt, nil
+	return fixtureDayRevision{
+		Rules: relation + "|" + strconv.Itoa(policyVersion) + "|" + auditEventID,
+		Data:  checkpoint + "|" + standingsAt + "|" + standingsUpdatedAt + "|" + mergeAt,
+	}, nil
 }
 
 // FixtureSnapshot reads fixtures and the committed event checkpoint for scopes

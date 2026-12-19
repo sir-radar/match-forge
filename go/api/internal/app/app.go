@@ -81,7 +81,7 @@ func NewWithSyncRunner(
 		product: product, syncRunner: syncRunner,
 		cache:           cache,
 		sportyBetClient: sbClient,
-		oddsProvider:    odds.NewCachedProvider(sbClient, cache.client, config.RedisKeyPrefix, config.SportyBetDirectCacheTTL, logger),
+		oddsProvider:    odds.NewCachedProvider(sbClient, cache.client, config.RedisKeyPrefix, config.SportyBetDirectCacheTTL, config.SportyBetDirectMaxStaleness, logger),
 		oddsSyncProgress: SportyBetDirectSyncProgress{
 			Provider:  sportybetdirect.ProviderName,
 			Lifecycle: odds.SyncLifecycleIdle,
@@ -339,6 +339,7 @@ func (application *App) Run(ctx context.Context) error {
 		server.RegisterOnShutdown(application.events.close)
 	}
 	go application.keepAdminReadsWarm(ctx)
+	go application.keepFixtureDaysWarm(ctx)
 	stopRecovery := application.startResolutionRecovery(ctx)
 	defer stopRecovery()
 	stopBacklog := application.startBacklogRemediation(ctx)

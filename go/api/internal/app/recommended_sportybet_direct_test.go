@@ -289,7 +289,7 @@ func TestCollectSportyBetDirectIdempotentPersistenceAndHistoricalProvenance(t *t
 			historicalFeeds.FixtureID + "|oddfeeds|oddfeeds_55_1xbet|TEAM_GOALS|HOME_UNDER_3_5|" + historicalFeeds.CaptureBucketUTC.UTC().Format(time.RFC3339): {},
 		},
 		dayInput: RecommendedDayInput{
-			Date: "2026-12-18", Timezone: "UTC",
+			// The store returns no date here: the collection covers several match days.
 			Fixtures: []RecommendedFixtureInput{{
 				Fixture: Fixture{
 					ID: "fx-live-1", KickoffAt: kickoff, Status: "SCHEDULED",
@@ -350,6 +350,9 @@ func TestCollectSportyBetDirectIdempotentPersistenceAndHistoricalProvenance(t *t
 	}
 	if len(store.recordedQuotes) != 4 {
 		t.Fatalf("expected 2 historical + 2 new sportybet_direct quotes, got %d", len(store.recordedQuotes))
+	}
+	if day := store.recordedQuotes[2].MatchdayDate; day != "2026-12-18" {
+		t.Fatalf("quote match day = %q, want the fixture's Lagos date", day)
 	}
 	if store.recordedQuotes[0].Provider != "oddsrelay" || store.recordedQuotes[1].Provider != "oddfeeds" {
 		t.Fatalf("historical provenance was modified: %+v", store.recordedQuotes[:2])

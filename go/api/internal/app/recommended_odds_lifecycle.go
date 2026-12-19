@@ -11,6 +11,9 @@ import (
 	"football-forecasting/go/api/internal/sportybetdirect"
 )
 
+// pageOddsWait bounds how long a page view waits for bookmaker prices that are not cached yet.
+const pageOddsWait = 4 * time.Second
+
 // DetermineOddsLockReason decides whether a recommendation's pre-match odds must be
 // permanently locked based on canonical fixture status, kickoff evidence, or permanent
 // market closure. Scheduled kickoff time alone does not lock postponed fixtures.
@@ -120,140 +123,42 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 		return bundle, status, nil
 	}
 
-	// Phase 3: Refresh odds for open pre-match items only.
-	activeName, activeProvider := application.activeOddsProvider()
-	var (
-		oddsSnap    odds.DayOddsSnapshot
-		providerErr error
-	)
-	if activeProvider != nil {
-		oddsSnap, providerErr = activeProvider.FetchSoccerDayOdds(ctx, windowStartUTC.UTC(), windowEndUTC.UTC(), forceRefresh)
-	} else {
-		providerErr = &odds.ProviderError{
-			Status:  odds.StatusUnconfigured,
-			Code:    "provider_unconfigured",
-			Message: activeName + " provider is not configured",
-		}
+	// Phase 3: Refresh odds for open pre-match items only. A page view waits briefly for a first
+	// fetch; the fetch itself continues and the next view or background pass picks it up.
+	oddsCtx := ctx
+	if !forceRefresh {
+		waitCtx, cancel := context.WithTimeout(ctx, pageOddsWait)
+		defer cancel()
+		oddsCtx = waitCtx
 	}
+	oddsSnap, providerErr := application.fetchWindowOdds(oddsCtx, windowStartUTC, windowEndUTC, nowUTC, forceRefresh)
 	providerStatus := buildProviderStatus(oddsSnap, providerErr)
 
-	var eventIndex *oddsEventIndex
-	if providerErr == nil && len(oddsSnap.Events) > 0 {
-		eventIndex = newOddsEventIndex(oddsSnap.Events)
-	}
-
-	quotesToRecord := make([]RecommendationOddsQuote, 0, len(openItems))
-	bucketUTC := nowUTC.Truncate(oddsCaptureBucketInterval)
-
+	open := make([]ActiveDynamicRecommendationItem, 0, len(openItems))
 	for _, item := range openItems {
-		oddsState := bundle.OddsByItem[item.ItemID]
-		if oddsState.OddsLifecycleState == OddsStateLocked || oddsState.OddsLifecycleState == OddsStateUnavailable {
-			continue
-		}
-		op := opStates[item.FixtureID]
-		effectiveKickoff := effectiveFixtureKickoff(item, op)
-
-		if providerErr != nil {
-			note := providerUnavailableFixtureReason(providerStatus)
-			if ok, _ := store.MarkRecommendationOddsTemporarilyUnavailable(ctx, item.ItemID, note, nowUTC); ok {
-				mutated = true
-			}
-			continue
-		}
-
-		fixtureInput := RecommendedFixtureInput{
-			Competition: item.CompetitionSnapshot,
-			Fixture: Fixture{
-				ID:        item.FixtureID,
-				KickoffAt: effectiveKickoff,
-				Status:    fallbackNonEmpty(op.Status, item.FixtureSnapshot.Status),
-				Home:      item.FixtureSnapshot.Home,
-				Away:      item.FixtureSnapshot.Away,
-			},
-			HomeAliases: op.HomeAliases,
-			AwayAliases: op.AwayAliases,
-		}
-		if len(fixtureInput.HomeAliases) == 0 {
-			fixtureInput.HomeAliases = []string{item.HomeTeamName}
-		}
-		if len(fixtureInput.AwayAliases) == 0 {
-			fixtureInput.AwayAliases = []string{item.AwayTeamName}
-		}
-
-		matchedEvents, ambiguous := matchProviderEvents(fixtureInput, eventIndex)
-		if ambiguous || len(matchedEvents) == 0 {
-			note := "Temporarily unavailable from odds provider; retaining last known valid price."
-			if ambiguous {
-				note = "Ambiguous provider event match; retaining last known valid price."
-			}
-			if ok, _ := store.MarkRecommendationOddsTemporarilyUnavailable(ctx, item.ItemID, note, nowUTC); ok {
-				mutated = true
-			}
-			continue
-		}
-
-		priceIndex := indexEventsMarketPrices(matchedEvents, nowUTC, maxStaleness)
-		composite := strings.ToUpper(strings.TrimSpace(item.MarketID)) + "|" + strings.ToUpper(strings.TrimSpace(item.SelectionKey))
-		price, found := priceIndex[composite]
-		if !found || price.Stale || !odds.IsValidDecimalOdds(price.DecimalOdds) || price.UpdatedAt.IsZero() {
-			note := "Selected market temporarily unavailable; retaining last known valid price."
-			if found && price.Stale {
-				note = "Provider odds stale; retaining last known valid price."
-			}
-			if ok, _ := store.MarkRecommendationOddsTemporarilyUnavailable(ctx, item.ItemID, note, nowUTC); ok {
-				mutated = true
-			}
-			continue
-		}
-
-		// Reject post-kickoff / in-play quotes if kickoff has passed.
-		if !effectiveKickoff.IsZero() && !isDateOnlyKickoffTime(effectiveKickoff) && price.UpdatedAt.UTC().After(effectiveKickoff.UTC()) {
-			continue
-		}
-
-		// Re-check lock state atomically in DB via conditional UPDATE.
-		impliedPct := math.Round((100.0/price.DecimalOdds)*100.0) / 100.0
-		evPct := math.Round(((item.ModelProbability*price.DecimalOdds)-1.0)*10000.0) / 100.0
-		updated, updErr := store.UpdateDynamicRecommendationOdds(ctx, OddsUpdateInput{
-			ItemID:                       item.ItemID,
-			FixtureID:                    item.FixtureID,
-			MarketID:                     item.MarketID,
-			SelectionKey:                 item.SelectionKey,
-			DecimalOdds:                  price.DecimalOdds,
-			Provider:                     providerStatus.Provider,
-			BookmakerKey:                 fallbackNonEmpty(price.BookmakerKey, providerStatus.Bookmaker),
-			BookmakerName:                fallbackNonEmpty(price.BookmakerName, providerStatus.BookmakerName),
-			QuoteObservedAt:              price.UpdatedAt.UTC(),
-			UpdatedAt:                    nowUTC,
-			CurrentImpliedProbabilityPct: impliedPct,
-			CurrentEstimatedEVPct:        evPct,
-		})
-		if updErr != nil {
-			return bundle, providerStatus, updErr
-		}
-		if updated {
-			mutated = true
-			oddsVal := price.DecimalOdds
-			obs := price.UpdatedAt.UTC()
-			quotesToRecord = append(quotesToRecord, RecommendationOddsQuote{
-				FixtureID:        item.FixtureID,
-				MatchdayDate:     item.RecommendationDate,
-				Provider:         providerStatus.Provider,
-				BookmakerKey:     fallbackNonEmpty(price.BookmakerKey, providerStatus.Bookmaker),
-				BookmakerName:    fallbackNonEmpty(price.BookmakerName, providerStatus.BookmakerName),
-				MarketID:         item.MarketID,
-				SelectionKey:     item.SelectionKey,
-				QuoteStatus:      quoteStatusAvailable,
-				DecimalOdds:      &oddsVal,
-				QuoteObservedAt:  &obs,
-				CapturedAt:       nowUTC,
-				CaptureBucketUTC: bucketUTC,
-			})
-		}
+		open = append(open, ActiveDynamicRecommendationItem{Item: item, OddsState: bundle.OddsByItem[item.ItemID]})
 	}
-
-	if len(quotesToRecord) > 0 {
-		application.enqueueOddsQuotes(quotesToRecord)
+	var quotes []RecommendationOddsQuote
+	if providerErr != nil {
+		expired, err := expireStaleItemOdds(ctx, store, open, providerStatus, nowUTC, maxStaleness)
+		if err != nil {
+			return bundle, providerStatus, err
+		}
+		mutated = mutated || expired > 0
+		if expired == 0 {
+			// Every open pick still has a price confirmed within the staleness limit.
+			providerStatus.Status = odds.StatusOK
+		}
+	} else {
+		changed, recorded, err := refreshItemOdds(ctx, store, open, opStates, oddsSnap, nowUTC, maxStaleness)
+		if err != nil {
+			return bundle, providerStatus, err
+		}
+		mutated = mutated || changed > 0
+		quotes = recorded
+	}
+	if len(quotes) > 0 {
+		application.enqueueOddsQuotes(quotes)
 	}
 
 	if mutated {
@@ -271,6 +176,207 @@ func (application *App) RefreshSnapshotOddsAndLocks(
 		}
 	}
 	return bundle, providerStatus, nil
+}
+
+// fetchWindowOdds reads the bookmaker snapshot for one match-day window. A window that has ended
+// has no pre-match prices left, so it never costs an upstream request.
+func (application *App) fetchWindowOdds(
+	ctx context.Context,
+	startUTC, endUTC, nowUTC time.Time,
+	forceRefresh bool,
+) (odds.DayOddsSnapshot, error) {
+	activeName, provider := application.activeOddsProvider()
+	if provider == nil {
+		return odds.DayOddsSnapshot{}, &odds.ProviderError{
+			Status:  odds.StatusUnconfigured,
+			Code:    "provider_unconfigured",
+			Message: activeName + " provider is not configured",
+		}
+	}
+	if !endUTC.After(nowUTC) {
+		return odds.DayOddsSnapshot{Provider: activeName, Partial: true}, nil
+	}
+	return provider.FetchSoccerDayOdds(ctx, startUTC.UTC(), endUTC.UTC(), forceRefresh)
+}
+
+// expireStaleItemOdds handles a failed provider request. The failure says nothing about any one
+// price, so only items whose last confirmed price is already too old become unavailable.
+func expireStaleItemOdds(
+	ctx context.Context,
+	store dailyRecommendationSnapshotStore,
+	open []ActiveDynamicRecommendationItem,
+	status RecommendedOddsProviderStatus,
+	nowUTC time.Time,
+	maxStaleness time.Duration,
+) (int, error) {
+	expired := 0
+	for _, entry := range open {
+		observed := entry.OddsState.CurrentOddsObservedAt
+		if observed != nil && nowUTC.Sub(observed.UTC()) <= maxStaleness {
+			continue
+		}
+		if _, err := markItemUnavailable(ctx, store, entry, providerUnavailableFixtureReason(status), nowUTC); err != nil {
+			return expired, err
+		}
+		expired++
+	}
+	return expired, nil
+}
+
+func markItemUnavailable(
+	ctx context.Context,
+	store dailyRecommendationSnapshotStore,
+	entry ActiveDynamicRecommendationItem,
+	note string,
+	nowUTC time.Time,
+) (bool, error) {
+	if entry.OddsState.OddsLifecycleState == OddsStateTemporarilyUnavailable && stringPtrValue(entry.OddsState.AvailabilityNote) == note {
+		return false, nil
+	}
+	return store.MarkRecommendationOddsTemporarilyUnavailable(ctx, entry.Item.ItemID, note, nowUTC)
+}
+
+// refreshItemOdds applies one bookmaker snapshot to the open items. It is shared by page views and
+// the background pass, writes only what changed, and reports the number of changed items.
+func refreshItemOdds(
+	ctx context.Context,
+	store dailyRecommendationSnapshotStore,
+	open []ActiveDynamicRecommendationItem,
+	opStates map[string]LiveFixtureOperationalState,
+	snap odds.DayOddsSnapshot,
+	nowUTC time.Time,
+	maxStaleness time.Duration,
+) (int, []RecommendationOddsQuote, error) {
+	var eventIndex *oddsEventIndex
+	if len(snap.Events) > 0 {
+		eventIndex = newOddsEventIndex(snap.Events)
+	}
+	changed := 0
+	quotes := make([]RecommendationOddsQuote, 0, len(open))
+	for _, entry := range open {
+		price, note := resolveItemPrice(entry.Item, opStates[entry.Item.FixtureID], eventIndex, snap.Partial, nowUTC, maxStaleness)
+		if note != "" {
+			marked, err := markItemUnavailable(ctx, store, entry, note, nowUTC)
+			if err != nil {
+				return changed, quotes, err
+			}
+			if marked {
+				changed++
+			}
+			continue
+		}
+		observed := entry.OddsState.CurrentOddsObservedAt
+		if price == nil || (observed != nil && !price.ConfirmedAt.After(observed.UTC())) {
+			continue
+		}
+		updated, err := store.UpdateDynamicRecommendationOdds(ctx, buildOddsUpdate(entry.Item, *price, snap.Provider, nowUTC))
+		if err != nil {
+			return changed, quotes, err
+		}
+		if updated {
+			changed++
+			quotes = append(quotes, buildRefreshedQuote(entry.Item, *price, snap.Provider, nowUTC))
+		}
+	}
+	return changed, quotes, nil
+}
+
+// resolveItemPrice finds the current price of one recommended selection. It returns a price, or a
+// note when the bookmaker answered but does not offer the selection, or neither when the snapshot
+// cannot tell: pages were missing, or the match has started and its markets have closed.
+func resolveItemPrice(
+	item DailyRecommendationItem,
+	op LiveFixtureOperationalState,
+	eventIndex *oddsEventIndex,
+	partial bool,
+	nowUTC time.Time,
+	maxStaleness time.Duration,
+) (*matchedOutcomePrice, string) {
+	input := itemFixtureInput(item, op)
+	kickoff := input.Fixture.KickoffAt
+	preMatch := awaitingKickoff(input.Fixture, nowUTC)
+
+	matched, ambiguous := matchProviderEvents(input, eventIndex)
+	if ambiguous {
+		return nil, "Ambiguous provider event match; retaining last known valid price."
+	}
+	if len(matched) == 0 {
+		if partial || !preMatch {
+			return nil, ""
+		}
+		return nil, "Temporarily unavailable from odds provider; retaining last known valid price."
+	}
+	composite := strings.ToUpper(strings.TrimSpace(item.MarketID)) + "|" + strings.ToUpper(strings.TrimSpace(item.SelectionKey))
+	price, found := indexEventsMarketPrices(matched, nowUTC, maxStaleness)[composite]
+	switch {
+	case found && !kickoff.IsZero() && !isDateOnlyKickoffTime(kickoff) && price.ConfirmedAt.After(kickoff):
+		return nil, "" // Never take an in-play quote as a pre-match price.
+	case found && price.Stale:
+		return nil, "Provider odds stale; retaining last known valid price."
+	case found && odds.IsValidDecimalOdds(price.DecimalOdds):
+		return &price, ""
+	case !preMatch:
+		return nil, ""
+	default:
+		return nil, "Selected market temporarily unavailable; retaining last known valid price."
+	}
+}
+
+func itemFixtureInput(item DailyRecommendationItem, op LiveFixtureOperationalState) RecommendedFixtureInput {
+	input := RecommendedFixtureInput{
+		Competition: item.CompetitionSnapshot,
+		Fixture: Fixture{
+			ID:        item.FixtureID,
+			KickoffAt: effectiveFixtureKickoff(item, op),
+			Status:    fallbackNonEmpty(op.Status, item.FixtureSnapshot.Status),
+			Home:      item.FixtureSnapshot.Home,
+			Away:      item.FixtureSnapshot.Away,
+		},
+		HomeAliases: op.HomeAliases,
+		AwayAliases: op.AwayAliases,
+	}
+	if len(input.HomeAliases) == 0 {
+		input.HomeAliases = []string{item.HomeTeamName}
+	}
+	if len(input.AwayAliases) == 0 {
+		input.AwayAliases = []string{item.AwayTeamName}
+	}
+	return input
+}
+
+func buildOddsUpdate(item DailyRecommendationItem, price matchedOutcomePrice, provider string, nowUTC time.Time) OddsUpdateInput {
+	return OddsUpdateInput{
+		ItemID:                       item.ItemID,
+		FixtureID:                    item.FixtureID,
+		MarketID:                     item.MarketID,
+		SelectionKey:                 item.SelectionKey,
+		DecimalOdds:                  price.DecimalOdds,
+		Provider:                     fallbackNonEmpty(provider, sportybetdirect.ProviderName),
+		BookmakerKey:                 fallbackNonEmpty(price.BookmakerKey, odds.BookmakerSportyBetNG),
+		BookmakerName:                fallbackNonEmpty(price.BookmakerName, odds.BookmakerTitleSportyBetNG),
+		QuoteObservedAt:              price.ConfirmedAt,
+		UpdatedAt:                    nowUTC,
+		CurrentImpliedProbabilityPct: math.Round((100.0/price.DecimalOdds)*100.0) / 100.0,
+		CurrentEstimatedEVPct:        math.Round(((item.ModelProbability*price.DecimalOdds)-1.0)*10000.0) / 100.0,
+	}
+}
+
+func buildRefreshedQuote(item DailyRecommendationItem, price matchedOutcomePrice, provider string, nowUTC time.Time) RecommendationOddsQuote {
+	decimalOdds, observed := price.DecimalOdds, price.ConfirmedAt
+	return RecommendationOddsQuote{
+		FixtureID:        item.FixtureID,
+		MatchdayDate:     item.RecommendationDate,
+		Provider:         fallbackNonEmpty(provider, sportybetdirect.ProviderName),
+		BookmakerKey:     fallbackNonEmpty(price.BookmakerKey, odds.BookmakerSportyBetNG),
+		BookmakerName:    fallbackNonEmpty(price.BookmakerName, odds.BookmakerTitleSportyBetNG),
+		MarketID:         item.MarketID,
+		SelectionKey:     item.SelectionKey,
+		QuoteStatus:      quoteStatusAvailable,
+		DecimalOdds:      &decimalOdds,
+		QuoteObservedAt:  &observed,
+		CapturedAt:       nowUTC,
+		CaptureBucketUTC: nowUTC.Truncate(oddsCaptureBucketInterval),
+	}
 }
 
 func buildOddsLockInput(
@@ -355,85 +461,51 @@ func (application *App) RefreshActiveRecommendationOdds(ctx context.Context, now
 		return lockedCount, 0, nil
 	}
 
-	_, activeProvider := application.activeOddsProvider()
-	if activeProvider == nil {
-		return lockedCount, 0, nil
-	}
-	minStart := open[0].Item.OriginalKickoffAt
-	maxEnd := open[0].Item.OriginalKickoffAt
-	for _, entry := range open[1:] {
-		if entry.Item.OriginalKickoffAt.Before(minStart) {
-			minStart = entry.Item.OriginalKickoffAt
-		}
-		if entry.Item.OriginalKickoffAt.After(maxEnd) {
-			maxEnd = entry.Item.OriginalKickoffAt
-		}
-	}
-	snap, providerErr := activeProvider.FetchSoccerDayOdds(
-		ctx,
-		minStart.Add(-2*time.Hour).UTC(),
-		maxEnd.Add(2*time.Hour).UTC(),
-		false,
-	)
-	if providerErr != nil {
-		return lockedCount, 0, nil
-	}
-	eventIndex := newOddsEventIndex(snap.Events)
 	maxStaleness := application.config.SportyBetDirectMaxStaleness
 	if maxStaleness <= 0 {
 		maxStaleness = 6 * time.Hour
 	}
-
+	// Each match day uses the same window, and so the same cached snapshot, as its page.
 	updatedCount := 0
-	for _, entry := range open {
-		op := opStates[entry.Item.FixtureID]
-		effectiveKickoff := effectiveFixtureKickoff(entry.Item, op)
-		fixInput := RecommendedFixtureInput{
-			Competition: entry.Item.CompetitionSnapshot,
-			Fixture: Fixture{
-				ID:        entry.Item.FixtureID,
-				KickoffAt: effectiveKickoff,
-				Status:    fallbackNonEmpty(op.Status, entry.Item.FixtureSnapshot.Status),
-				Home:      entry.Item.FixtureSnapshot.Home,
-				Away:      entry.Item.FixtureSnapshot.Away,
-			},
-			HomeAliases: op.HomeAliases,
-			AwayAliases: op.AwayAliases,
+	for _, day := range groupItemsByMatchday(open) {
+		snap, providerErr := application.fetchWindowOdds(ctx, day.filters.Start, day.filters.End, nowUTC, false)
+		if providerErr != nil {
+			continue // Logged by the cache; the other days still refresh.
 		}
-		matchedEvents, ambiguous := matchProviderEvents(fixInput, eventIndex)
-		if ambiguous || len(matchedEvents) == 0 {
-			continue
-		}
-		priceIndex := indexEventsMarketPrices(matchedEvents, nowUTC, maxStaleness)
-		composite := strings.ToUpper(strings.TrimSpace(entry.Item.MarketID)) + "|" + strings.ToUpper(strings.TrimSpace(entry.Item.SelectionKey))
-		price, found := priceIndex[composite]
-		if !found || price.Stale || !odds.IsValidDecimalOdds(price.DecimalOdds) || price.UpdatedAt.IsZero() {
-			continue
-		}
-		if !effectiveKickoff.IsZero() && !isDateOnlyKickoffTime(effectiveKickoff) && price.UpdatedAt.UTC().After(effectiveKickoff.UTC()) {
-			continue
-		}
-		impliedPct := math.Round((100.0/price.DecimalOdds)*100.0) / 100.0
-		evPct := math.Round(((entry.Item.ModelProbability*price.DecimalOdds)-1.0)*10000.0) / 100.0
-		updated, updErr := store.UpdateDynamicRecommendationOdds(ctx, OddsUpdateInput{
-			ItemID:                       entry.Item.ItemID,
-			FixtureID:                    entry.Item.FixtureID,
-			MarketID:                     entry.Item.MarketID,
-			SelectionKey:                 entry.Item.SelectionKey,
-			DecimalOdds:                  price.DecimalOdds,
-			Provider:                     fallbackNonEmpty(snap.Provider, sportybetdirect.ProviderName),
-			BookmakerKey:                 fallbackNonEmpty(price.BookmakerKey, odds.BookmakerSportyBetNG),
-			BookmakerName:                fallbackNonEmpty(price.BookmakerName, odds.BookmakerTitleSportyBetNG),
-			QuoteObservedAt:              price.UpdatedAt.UTC(),
-			UpdatedAt:                    nowUTC,
-			CurrentImpliedProbabilityPct: impliedPct,
-			CurrentEstimatedEVPct:        evPct,
-		})
-		if updErr == nil && updated {
-			updatedCount++
+		changed, _, refreshErr := refreshItemOdds(ctx, store, day.items, opStates, snap, nowUTC, maxStaleness)
+		updatedCount += changed
+		if refreshErr != nil {
+			return lockedCount, updatedCount, refreshErr
 		}
 	}
 	return lockedCount, updatedCount, nil
+}
+
+type matchdayItems struct {
+	filters FixtureFilters
+	items   []ActiveDynamicRecommendationItem
+}
+
+func groupItemsByMatchday(items []ActiveDynamicRecommendationItem) []*matchdayItems {
+	byDay := make(map[string]*matchdayItems)
+	var days []*matchdayItems
+	for _, entry := range items {
+		key := entry.Item.RecommendationDate + "|" + entry.Item.Timezone
+		day, ok := byDay[key]
+		if !ok {
+			date, dateErr := time.Parse("2006-01-02", entry.Item.RecommendationDate)
+			location, zoneErr := parseRequestLocation(entry.Item.Timezone)
+			if dateErr != nil || zoneErr != nil {
+				continue
+			}
+			day = &matchdayItems{}
+			day.filters.setMatchday(date, location)
+			byDay[key] = day
+			days = append(days, day)
+		}
+		day.items = append(day.items, entry)
+	}
+	return days
 }
 
 func (application *App) runRecommendedOddsLifecycleSchedule(ctx context.Context) {

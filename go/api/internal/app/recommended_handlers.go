@@ -140,7 +140,7 @@ func (application *App) recommendedDay(response http.ResponseWriter, request *ht
 	application.enqueueOddsQuotes(BuildRecommendationOddsQuotes(
 		dayInput, snapshot, providerErr, nowUTC, application.config.SportyBetDirectMaxStaleness,
 	))
-	application.respondProduct(response, payload, nil)
+	application.respondQualified(response, request.Context(), payload, nowUTC)
 }
 
 func (application *App) serveReadOnlyRecommendedDay(
@@ -208,8 +208,7 @@ func (application *App) serveReadOnlyRecommendedDay(
 	case SnapshotStatusPublished:
 		if snap.IsEmpty {
 			payload := BuildRecommendedDayResponseFromSnapshot(bundle, nil, application.configuredProviderStatus(), nowUTC)
-			payload = applyMinRecommendedOddsFilter(payload, application.effectiveMinRecommendedOdds(ctx))
-			application.respondProduct(response, payload, nil)
+			application.respondQualified(response, ctx, payload, nowUTC)
 			return
 		}
 		application.respondFromPublishedSnapshot(
@@ -343,7 +342,7 @@ func (application *App) evaluateRecommendedDay(response http.ResponseWriter, req
 		payload.SnapshotStatus = SnapshotStatusFailed
 		payload.FailureReason = providerErr.Error()
 		payload.EvaluationStartedAt = &nowUTC
-		application.respondProduct(response, payload, nil)
+		application.respondQualified(response, ctx, payload, nowUTC)
 		return
 	}
 
@@ -373,8 +372,23 @@ func (application *App) evaluateRecommendedDay(response http.ResponseWriter, req
 
 	opStates, _ := snapshotStore.LoadFixtureOperationalStates(ctx, uniqueFixtureIDsFromBundle(publishedBundle))
 	finalResp := BuildRecommendedDayResponseFromSnapshot(publishedBundle, opStates, payload.OddsProvider, publishedAt)
-	finalResp = applyMinRecommendedOddsFilter(finalResp, application.effectiveMinRecommendedOdds(ctx))
-	application.respondProduct(response, finalResp, nil)
+	application.respondQualified(response, ctx, finalResp, publishedAt)
+}
+
+// respondQualified is the only way a day with recommendations leaves the API.
+func (application *App) respondQualified(
+	response http.ResponseWriter,
+	ctx context.Context,
+	payload RecommendedDayResponse,
+	now time.Time,
+) {
+	payload = keepQualifiedRecommendations(
+		payload,
+		application.effectiveMinRecommendedOdds(ctx),
+		now,
+		application.config.SportyBetDirectMaxStaleness,
+	)
+	application.respondProduct(response, payload, nil)
 }
 
 func (application *App) claimOrWaitForPublishedSnapshot(
@@ -438,8 +452,7 @@ func (application *App) respondFromPublishedSnapshot(
 		bundle = updatedBundle
 	}
 	payload := BuildRecommendedDayResponseFromSnapshot(bundle, opStates, providerStatus, nowUTC)
-	payload = applyMinRecommendedOddsFilter(payload, application.effectiveMinRecommendedOdds(ctx))
-	application.respondProduct(response, payload, nil)
+	application.respondQualified(response, ctx, payload, nowUTC)
 }
 
 func (application *App) fetchRecommendedInputs(

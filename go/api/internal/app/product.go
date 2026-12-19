@@ -101,17 +101,17 @@ type fixtureSnapshotStore interface {
 }
 
 type fixtureDayRevisionStore interface {
-	FixtureDayRevision(context.Context, []string) (string, error)
+	FixtureDayRevision(context.Context, []string) (fixtureDayRevision, error)
 }
 
+// A cached day behind the latest data is served at once while it refreshes: its body carries the
+// event checkpoint it was built at, and the page replays every later change from there.
 var fixtureDayCachePolicy = cachePolicy{
-	Name:           "fixture-day",
-	Version:        1,
-	MinAge:         0,
-	MaxAge:         5 * time.Minute,
-	MaxBytes:       8 << 20,
-	Timeout:        20 * time.Second,
-	StrictRevision: true,
+	Name:     "fixture-day",
+	Version:  2,
+	MaxAge:   10 * time.Minute,
+	MaxBytes: 8 << 20,
+	Timeout:  45 * time.Second,
 }
 
 type ExternalPredictionFilters struct {
@@ -1070,49 +1070,63 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 		return
 	}
 	scopes := []string{"fixtures:" + value}
-	if len(filters.FixtureIDs) == 0 && application.cache != nil {
-		if revStore, hasRev := application.product.(fixtureDayRevisionStore); hasRev {
-			if revision, revErr := revStore.FixtureDayRevision(request.Context(), scopes); revErr == nil {
-				parts := []string{
-					value,
-					location.String(),
-					filters.CompetitionID,
-					filters.Country,
-					filters.Continent,
-					filters.ForecastAvailability,
-					filters.Rivalry,
-				}
-				var groupCount, fixtureCount int
-				cached, cacheErr := application.cache.Read(request.Context(), fixtureDayCachePolicy, revision, parts, func(ctx context.Context) (json.RawMessage, error) {
-					items, checkpoint, snapErr := store.FixtureSnapshot(ctx, filters, scopes)
-					if snapErr != nil {
-						return nil, snapErr
-					}
-					groupCount = len(items)
-					fixtureCount = countGroupFixtures(items)
-					return json.Marshal(map[string]any{"date": value, "groups": items, "checkpoint": checkpoint})
-				})
-				if cacheErr == nil {
-					status := "miss"
-					if cached.Cached {
-						status = "hit"
-					}
-					response.Header().Set("X-Cache", strings.ToUpper(status))
-					application.logFixtureDayRequest(requestID, value, location.String(), status, groupCount, fixtureCount, len(cached.Value), time.Since(started), nil)
-					response.Header().Set("Content-Type", "application/json; charset=utf-8")
-					response.WriteHeader(http.StatusOK)
-					_, _ = response.Write(cached.Value)
-					return
-				}
+	if len(filters.FixtureIDs) == 0 {
+		fresh := request.URL.Query().Get("fresh") == "true"
+		if cached, supported, cacheErr := application.cachedFixtureDay(request.Context(), value, filters, fresh); supported {
+			if cacheErr != nil {
 				application.logFixtureDayRequest(requestID, value, location.String(), "miss", 0, 0, 0, time.Since(started), cacheErr)
 				application.respondProduct(response, nil, cacheErr)
 				return
 			}
+			status := "miss"
+			if cached.Refreshing {
+				status = "stale"
+			} else if cached.Cached {
+				status = "hit"
+			}
+			response.Header().Set("X-Cache", strings.ToUpper(status))
+			application.logFixtureDayRequest(requestID, value, location.String(), status, 0, 0, len(cached.Value), time.Since(started), nil)
+			response.Header().Set("Content-Type", "application/json; charset=utf-8")
+			response.WriteHeader(http.StatusOK)
+			_, _ = response.Write(cached.Value)
+			return
 		}
 	}
 	items, checkpoint, err := store.FixtureSnapshot(request.Context(), filters, scopes)
 	application.logFixtureDayRequest(requestID, value, location.String(), "bypass", len(items), countGroupFixtures(items), 0, time.Since(started), err)
 	application.respondProduct(response, map[string]any{"date": value, "groups": items, "checkpoint": checkpoint}, err)
+}
+
+// cachedFixtureDay reads one Africa/Lagos fixture day through the cache. fresh asks for the latest
+// committed data, for a page whose event stream can no longer fill the gap. It reports false when
+// this API has no cache or the store has no revision to key it by.
+func (application *App) cachedFixtureDay(
+	ctx context.Context, date string, filters FixtureFilters, fresh bool,
+) (cacheResult, bool, error) {
+	store, hasSnapshot := application.product.(fixtureSnapshotStore)
+	revisions, hasRevision := application.product.(fixtureDayRevisionStore)
+	if !hasSnapshot || !hasRevision || application.cache == nil {
+		return cacheResult{}, false, nil
+	}
+	scopes := []string{"fixtures:" + date}
+	revision, err := revisions.FixtureDayRevision(ctx, scopes)
+	if err != nil {
+		return cacheResult{}, false, nil
+	}
+	policy := fixtureDayCachePolicy
+	policy.StrictRevision = fresh
+	parts := []string{
+		date, revision.Rules, filters.CompetitionID, filters.Country, filters.Continent,
+		filters.ForecastAvailability, filters.Rivalry,
+	}
+	result, err := application.cache.Read(ctx, policy, revision.Data, parts, func(ctx context.Context) (json.RawMessage, error) {
+		items, checkpoint, err := store.FixtureSnapshot(ctx, filters, scopes)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"date": date, "groups": items, "checkpoint": checkpoint})
+	})
+	return result, true, err
 }
 
 func countGroupFixtures(groups []FixtureGroup) int {

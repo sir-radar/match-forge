@@ -299,6 +299,44 @@ func TestClientErrorModesAndRateLimitRetry(t *testing.T) {
 			t.Fatalf("expected context deadline exceeded, got %v", err)
 		}
 	})
+
+	t.Run("one slow response is retried", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				<-r.Context().Done()
+				return
+			}
+			_, _ = w.Write([]byte(`{"bizCode":10000,"message":"0#0","data":{"eventId":"sr:match:1"}}`))
+		}))
+		defer srv.Close()
+		c := newTestClient(t, srv.URL)
+		c.HTTPClient = &http.Client{Timeout: 100 * time.Millisecond}
+		ev, metrics, err := c.FetchEventDetail(context.Background(), "sr:match:1", false)
+		if err != nil || ev.EventID != "sr:match:1" || metrics.Attempts != 2 {
+			t.Fatalf("expected the retry to succeed, got ev=%+v metrics=%+v err=%v", ev, metrics, err)
+		}
+	})
+
+	t.Run("a failed later page keeps the pages already read", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("pageNum") != "1" {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_, _ = w.Write([]byte(`{"bizCode":10000,"message":"0#0","data":{"totalNum":200,"tournaments":[{"id":"t","name":"T","events":[{"eventId":"sr:match:1","homeTeamName":"A","awayTeamName":"B"}]}]}}`))
+		}))
+		defer srv.Close()
+		c := newTestClient(t, srv.URL)
+		c.MaxRetries = 0
+		snap, err := c.FetchSoccerDayOdds(context.Background(), time.Time{}, time.Time{}, false)
+		if err != nil || !snap.Partial || len(snap.Events) != 1 {
+			t.Fatalf("expected a partial snapshot, got %+v %v", snap, err)
+		}
+		if h := c.Health(); h.FailedRequests != 1 || h.SuccessfulRequests != 1 {
+			t.Fatalf("expected the HTTP failure in health, got %+v", h)
+		}
+	})
 }
 
 func TestFetchUpcomingDeduplicatesAcrossPages(t *testing.T) {

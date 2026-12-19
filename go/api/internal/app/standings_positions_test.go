@@ -816,7 +816,7 @@ func TestClassifyFixtureStandingScopeSingleGroupFallback(t *testing.T) {
 	})
 }
 
-func TestFixtureDayRevisionIncludesProductStandingsUpdatedAt(t *testing.T) {
+func TestServingDatabaseFixtureDayRevisionIncludesProductStandingsUpdatedAt(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
 	store := NewPostgresProductStore(pool)
