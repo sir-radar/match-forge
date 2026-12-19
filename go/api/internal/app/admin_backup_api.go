@@ -148,8 +148,7 @@ func (application *App) startBackup(service backupService, response http.Respons
 
 func (application *App) createConfirmedBackup(request *http.Request, service backupService, input backupRequest) error {
 	// The administrator has confirmed: leaving or refreshing the page must not undo that.
-	ctx, stop := context.WithTimeout(context.WithoutCancel(request.Context()), time.Minute)
-	defer stop()
+	ctx := context.WithoutCancel(request.Context())
 	preflight, err := application.preflightBackup(ctx, service)
 	if err != nil {
 		return err

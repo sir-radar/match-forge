@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -25,13 +26,71 @@ func TestServingDefaults(t *testing.T) {
 	}
 }
 
+func TestLongRunningBackupPreflightOutlivesRequestDeadlines(t *testing.T) {
+	application := limitsApp(Config{HandlerTimeout: 20 * time.Millisecond, WriteTimeout: 20 * time.Millisecond})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	application.handler = application.requestDeadline(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_, _ = response.Write([]byte("preflight ready"))
+	}))
+	address := serveLimits(t, application)
+	type result struct {
+		body string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		response, err := http.Post("http://"+address+"/v1/admin/backup/preview", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(response.Body)
+		done <- result{body: string(body), err: readErr}
+	}()
+	<-entered
+	select {
+	case early := <-done:
+		t.Fatalf("backup preflight was cut off before it completed: %+v", early)
+	case <-time.After(80 * time.Millisecond):
+	}
+	close(release)
+	completed := <-done
+	if completed.err != nil || completed.body != "preflight ready" {
+		t.Fatalf("backup preflight response = %+v", completed)
+	}
+}
+
+func TestRequestTimeoutBodyNamesTheOperation(t *testing.T) {
+	for _, test := range []struct {
+		method string
+		path   string
+		want   string
+	}{
+		{http.MethodGet, "/v1/admin/backup/jobs", "load backup jobs"},
+		{http.MethodPost, "/v1/admin/external-predictions/settlement", "complete the external predictions settlement request"},
+	} {
+		request := httptest.NewRequest(test.method, test.path, nil)
+		var body map[string]string
+		if err := json.Unmarshal([]byte(requestTimeoutBody(request)), &body); err != nil {
+			t.Fatalf("invalid timeout body: %v", err)
+		}
+		if !strings.Contains(body["error"], test.want) || body["code"] != "timeout" {
+			t.Fatalf("timeout body for %s %s = %v", test.method, test.path, body)
+		}
+	}
+}
+
 func TestHandlerExecutionCancellation(t *testing.T) {
 	application := limitsApp(Config{HandlerTimeout: 20 * time.Millisecond})
 	cancelled := make(chan struct{})
 	handler := application.requestDeadline(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done(); close(cancelled) }))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusGatewayTimeout || response.Header().Get("Content-Type") != "application/json" || !strings.Contains(response.Body.String(), "request timed out") {
+	if response.Code != http.StatusGatewayTimeout || response.Header().Get("Content-Type") != "application/json" || !strings.Contains(response.Body.String(), "did not respond while trying to load") {
 		t.Fatalf("timeout: %d %s %s", response.Code, response.Header(), response.Body)
 	}
 	select {

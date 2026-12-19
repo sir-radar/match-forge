@@ -342,7 +342,7 @@ def clean_up(job_id: str) -> dict[str, Any]:
 def check_destination(config: BackupConfig) -> dict[str, Any]:
     """Prove the destination can be read and written: listing takes and releases a lock."""
     restic, volume = destination(config)
-    snapshots = json.loads(restic.run("snapshots", "--json", "--latest", "1", timeout=120))
+    snapshots = json.loads(restic.run("snapshots", "--json", "--latest", "1"))
     return {
         "state": "READY",
         "message": "The destination accepted a read, a write and a delete.",
