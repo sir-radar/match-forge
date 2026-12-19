@@ -390,9 +390,10 @@ class ProductForecastMixin(ProductSyncBase):
                 WHERE kickoff_at < %s
                   AND fixture_id <> ALL(%s::uuid[])
                   AND known_at <= %s
+                  AND football.history_regulation_score(fixture_id, competition_id, %s)
                 ORDER BY kickoff_at, fixture_id
                 """,
-                (now, teams, latest_kickoff, [fixture for fixture, _, _, _ in targets], now),
+                (now, teams, latest_kickoff, [fixture for fixture, _, _, _ in targets], now, now),
             )
             rows = cursor.fetchall()
         by_team: dict[UUID, list[tuple[FinishedMatch, str]]] = {}
@@ -440,6 +441,7 @@ class ProductForecastMixin(ProductSyncBase):
                     )
                 )
                 AND known_at <= %s
+                AND football.history_regulation_score(fixture_id, competition_id, %s)
                 ORDER BY kickoff_at, fixture_id
                 """,
                 (
@@ -447,6 +449,7 @@ class ProductForecastMixin(ProductSyncBase):
                     [home_team_id, away_team_id],
                     cutoff,
                     cutoff,
+                    knowledge_cutoff or cutoff,
                     knowledge_cutoff or cutoff,
                 ),
             )
