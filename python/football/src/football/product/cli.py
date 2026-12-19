@@ -913,7 +913,10 @@ def build_parser() -> argparse.ArgumentParser:
     coverage_audit.add_argument("--no-persist", action="store_true")
     for name in ("repair-coverage-gaps", "retry-recoverable-mappings"):
         repair_cmd = commands.add_parser(name)
-        repair_cmd.add_argument("--provider", default="soccerway")
+        repair_cmd.add_argument(
+            "--provider",
+            default="all" if name == "retry-recoverable-mappings" else "soccerway",
+        )
         repair_cmd.add_argument("--date", type=date.fromisoformat)
         repair_cmd.add_argument("--from-date", type=date.fromisoformat)
         repair_cmd.add_argument("--to-date", type=date.fromisoformat)
