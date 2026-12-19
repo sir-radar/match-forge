@@ -5,13 +5,14 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 function makeRequest(
   path: string,
-  init: { method?: string; headers?: Record<string, string>; body?: string; cookies?: Record<string, string> } = {},
+  init: { method?: string; headers?: Record<string, string>; body?: string; cookies?: Record<string, string>; signal?: AbortSignal } = {},
 ) {
   const url = `http://127.0.0.1:3000/admin/api/${path}`;
   const req = new NextRequest(url, {
     method: init.method ?? "GET",
     headers: init.headers,
     body: init.body,
+    signal: init.signal,
   });
   if (init.cookies) {
     for (const [k, v] of Object.entries(init.cookies)) {
@@ -121,6 +122,65 @@ describe("admin api bridge route", () => {
     );
     const applyHeaders = fetchMock.mock.calls[1][1]?.headers as Record<string, string>;
     expect(applyHeaders.Authorization).toBe("Bearer secret");
+  });
+
+  it("does not forward browser cancellation to variable-duration backup operations", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ state: "READY" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    for (const path of ["backup/preview", "backup/destination/check", "backup"]) {
+      const controller = new AbortController();
+      controller.abort();
+      const segments = path.split("/");
+      const response = await POST(
+        makeRequest(path, {
+          method: "POST",
+          headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+          body: "{}",
+          signal: controller.signal,
+        }),
+        params(segments),
+      );
+      expect(response.status).toBe(200);
+      const init = fetchMock.mock.calls.at(-1)?.[1];
+      expect(init?.signal).toBeUndefined();
+    }
+  });
+
+  it("keeps caller cancellation for ordinary Admin mutations", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    const response = await POST(
+      makeRequest("resolution/preview", {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+        body: "{}",
+        signal: controller.signal,
+      }),
+      params(["resolution", "preview"]),
+    );
+    expect(response.status).toBe(200);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+  });
+
+  it("explains an upstream socket reset without claiming the drive is disconnected", async () => {
+    const error = new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => { throw error; }));
+    const response = await POST(
+      makeRequest("backup/preview", {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+        body: "{}",
+      }),
+      params(["backup", "preview"]),
+    );
+    expect(response.status).toBe(502);
+    const body = (await response.json()) as { error?: string; code?: string };
+    expect(body.code).toBe("network");
+    expect(body.error).toContain("connection closed");
+    expect(body.error).toContain("Go API logs");
+    expect(body.error).not.toContain("external drive is disconnected");
   });
 
   it("admits external prediction day dismissal and restore routes", async () => {
