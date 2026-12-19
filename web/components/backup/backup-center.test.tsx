@@ -128,6 +128,19 @@ it("explains a failure and offers a retry", async () => {
   expect(calls[0]?.path).toBe(`/admin/api/backup/jobs/${failed.id}/retry`);
 });
 
+it("lets an external-drive connection test finish and names the failed action", async () => {
+  show(idle);
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const requests: { path: string; signal: AbortSignal | null | undefined }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    requests.push({ path: url.split("?")[0]!, signal: init?.signal });
+    throw new TypeError("Failed to fetch");
+  }));
+  await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  expect(await screen.findByText(/test the external-drive connection/i)).toBeVisible();
+  expect(requests.find((request) => request.path === "/admin/api/backup/destination/check")?.signal).toBeUndefined();
+});
+
 it("saves only the fields of the chosen schedule", async () => {
   answers["/admin/api/backup/schedule"] = () => Response.json(idle);
   show(idle);
