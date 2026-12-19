@@ -1274,6 +1274,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 	if visibility != "SERVED" {
 		fixture.Visibility = visibility
 	}
+	fixture.GoalScoringOutlook = deriveFixtureGoalScoringOutlook(fixture)
 	if overdue {
 		signals.recovery = &recovery
 	}

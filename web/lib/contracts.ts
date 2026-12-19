@@ -71,6 +71,7 @@ export type Fixture = {
   goal_scorers: LiveEvent[];
   rivalry: FixtureRivalry | null;
   high_probability_markets?: FixtureHighProbabilitySummary | null;
+  goal_scoring_outlook?: FixtureGoalScoringOutlook | null;
   /** Committed event version; 0 from builds or fixtures without one. */
   version: number;
   /** Freshness deadline of the served live observation; null is unknown. */
@@ -128,6 +129,21 @@ export type FixtureHighProbabilitySummary = {
   qualifying_count: number;
   policy_version: number;
   outcome?: FixtureHighProbabilityOutcomeSummary | null;
+};
+
+export type GoalScoringOutlookDirection = "OVER_2_5" | "UNDER_2_5" | "NEUTRAL";
+
+export type FixtureGoalScoringOutlook = {
+  direction: GoalScoringOutlookDirection;
+  threshold_goals: number;
+  confidence_threshold: number;
+  over_2_5_probability?: number | null;
+  under_2_5_probability?: number | null;
+  over_3_5_probability?: number | null;
+  under_3_5_probability?: number | null;
+  expected_total_goals?: number | null;
+  forecast_id?: string;
+  unavailable_reason?: string;
 };
 
 type BookmakerOddsInfo = {
@@ -2478,6 +2494,7 @@ function parseFixture(value: unknown): Fixture {
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
     rivalry: parseFixtureRivalry(item.rivalry),
     ...(item.high_probability_markets === undefined ? {} : { high_probability_markets: parseHighProbabilitySummary(item.high_probability_markets) }),
+    ...(item.goal_scoring_outlook === undefined ? {} : { goal_scoring_outlook: parseGoalScoringOutlook(item.goal_scoring_outlook) }),
     version: item.version === undefined ? 0 : integer(item.version, "version", 0),
     stale_after: item.stale_after === undefined ? null : nullableTimestamp(item.stale_after, "stale_after"),
     ...(isFixtureVisibility(item.visibility) ? { visibility: item.visibility } : {}),
@@ -3027,6 +3044,30 @@ function parseHighProbabilityOutcomeSummary(value: unknown, field: string): Fixt
     won_count: integer(item.won_count, `${field}.won_count`, 0),
     eligible_count: integer(item.eligible_count, `${field}.eligible_count`, 0),
     void_count: integer(item.void_count, `${field}.void_count`, 0),
+  };
+}
+
+const goalScoringOutlookDirections = ["OVER_2_5", "UNDER_2_5", "NEUTRAL"] as const;
+
+function parseGoalScoringOutlook(value: unknown): FixtureGoalScoringOutlook | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, "goal_scoring_outlook");
+  const over25 = item.over_2_5_probability === undefined ? undefined : nullableNumber(item.over_2_5_probability, "goal_scoring_outlook.over_2_5_probability");
+  const under25 = item.under_2_5_probability === undefined ? undefined : nullableNumber(item.under_2_5_probability, "goal_scoring_outlook.under_2_5_probability");
+  const over35 = item.over_3_5_probability === undefined ? undefined : nullableNumber(item.over_3_5_probability, "goal_scoring_outlook.over_3_5_probability");
+  const under35 = item.under_3_5_probability === undefined ? undefined : nullableNumber(item.under_3_5_probability, "goal_scoring_outlook.under_3_5_probability");
+  const expectedTotal = item.expected_total_goals === undefined ? undefined : nullableNumber(item.expected_total_goals, "goal_scoring_outlook.expected_total_goals");
+  return {
+    direction: oneOf(item.direction, "goal_scoring_outlook.direction", goalScoringOutlookDirections),
+    threshold_goals: numeric(item.threshold_goals, "goal_scoring_outlook.threshold_goals"),
+    confidence_threshold: numeric(item.confidence_threshold, "goal_scoring_outlook.confidence_threshold"),
+    ...(over25 === undefined ? {} : { over_2_5_probability: over25 }),
+    ...(under25 === undefined ? {} : { under_2_5_probability: under25 }),
+    ...(over35 === undefined ? {} : { over_3_5_probability: over35 }),
+    ...(under35 === undefined ? {} : { under_3_5_probability: under35 }),
+    ...(expectedTotal === undefined ? {} : { expected_total_goals: expectedTotal }),
+    ...(item.forecast_id === undefined ? {} : { forecast_id: text(item.forecast_id, "goal_scoring_outlook.forecast_id") }),
+    ...(item.unavailable_reason === undefined ? {} : { unavailable_reason: text(item.unavailable_reason, "goal_scoring_outlook.unavailable_reason") }),
   };
 }
 
