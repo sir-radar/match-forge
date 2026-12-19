@@ -265,7 +265,6 @@ async function call<T>(path: string, parse: (value: unknown) => T, body?: object
   return adminJsonRequest(`backup${path}`, {
     init: {
       method: body ? "POST" : "GET",
-      signal: AbortSignal.timeout(32_000),
       ...(body ? { body: JSON.stringify(body) } : {}),
     },
     parse,
