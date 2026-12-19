@@ -213,7 +213,6 @@ def _external_drive_info(ident: str, enrolled_uuid: str) -> dict[str, Any] | Non
             ["diskutil", "info", "-plist", ident],
             capture_output=True,
             check=True,
-            timeout=10,
         ).stdout
         info = plistlib.loads(raw)
         mount = info.get("MountPoint")
@@ -246,7 +245,6 @@ def discover_external_drives(enrolled_uuid: str = "") -> list[dict[str, Any]]:
             ["diskutil", "list", "-plist", "external"],
             capture_output=True,
             check=True,
-            timeout=10,
         )
         parsed = plistlib.loads(listing.stdout)
     except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
@@ -535,7 +533,7 @@ class Restic:
         finally:
             os.close(descriptor)
 
-    def run(self, *arguments: str, timeout: int = 14400) -> str:
+    def run(self, *arguments: str, timeout: int | None = 14400) -> str:
         try:
             with self.invocation(arguments) as (command, options):
                 result: subprocess.CompletedProcess[str] = subprocess.run(
@@ -625,7 +623,7 @@ class Restic:
         if not version.stdout.startswith("restic 0.19.1 "):
             raise BackupError("TOOL_VERSION", "Use tested Restic version 0.19.1.")
 
-    identity_timeout = 15
+    identity_timeout: int | None = None
 
     def stored_bytes(self) -> int:
         return sum(
