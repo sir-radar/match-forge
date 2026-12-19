@@ -210,7 +210,8 @@ def test_discover_external_drives_and_revalidate_destination(
         }
     )
 
-    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert "timeout" not in kwargs
         if cmd[:3] == ["diskutil", "list", "-plist"]:
             return subprocess.CompletedProcess(cmd, 0, list_plist, b"")
         return subprocess.CompletedProcess(cmd, 0, info_plist, b"")
