@@ -34,7 +34,8 @@ export async function adminRequest(path: string, init: { method?: "GET" | "POST"
   });
 }
 
-// timeoutMs shortens the wait for a section whose island can load it itself.
+// timeoutMs shortens a normal request; null disables that deadline but still
+// observes the caller's signal (for variable-duration work such as backup checks).
 export async function adminGet<T>(path: string, parse: (value: unknown) => T, timeoutMs?: number): Promise<AdminResult<T>> {
   try {
     const response = await adminRequest(path, { timeoutMs });
