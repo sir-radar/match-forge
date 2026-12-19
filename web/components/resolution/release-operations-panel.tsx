@@ -3,7 +3,7 @@ import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { LifecycleBadge } from "@/components/release-admin";
-import { operationLabel, operationNextStep, operationProgress, operationWorkerLabel, parseReleaseView } from "@/lib/releases";
+import { operationNextStep, operationProgress, operationStateLabel, operationWorkerLabel, parseReleaseView } from "@/lib/releases";
 
 const CLOSED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED", "COMPLETED", "NOT_REQUIRED"]);
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -49,7 +49,7 @@ export async function ReleaseOperationsPanel() {
                 <LifecycleBadge lifecycle={operation.lifecycle} />
                 <span>{operation.purpose}</span>
               </p>
-              <p className="text-sm">{operationLabel(operation.status)}</p>
+              <p className="text-sm">{operationStateLabel(operation)}</p>
             </div>
             {operation.progress?.current_activity && <p className="text-sm">{operation.progress.current_activity}</p>}
             {operation.reason && <p className="mf-muted text-sm">{operation.reason}</p>}

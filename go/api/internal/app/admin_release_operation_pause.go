@@ -84,10 +84,10 @@ func projectOperationPause(root string, operation *ReleaseOperation) {
 // worker's newest checkpoint when one is readable.
 func liveOperation(root string, state *releaseState, id string) ReleaseOperation {
 	operation := state.operation(id)
-	var live ReleaseOperationProgress
+	var live releaseOperationRecord
 	if ReleaseOpStatus(operation.Status) != ReleaseOpCompleted &&
 		readOperationFile(filepath.Join(root, operationStatusDir, id+".json"), &live) && live.Status != "" {
-		operation.ReleaseOperationProgress = live
+		operation.observe(live)
 	}
 	return operation
 }

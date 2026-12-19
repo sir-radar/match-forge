@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,8 +25,8 @@ func operationReleaseFixture(t *testing.T) (string, []byte) {
 			ServiceDeployedAt: "2026-11-19T01:04:40Z", RolloutState: "SERVICE_DEPLOYED",
 		}},
 		Operations: map[string]ReleaseOperationDefinition{key: {ID: key, SourcePR: 369}},
-		OperationProgress: map[string]ReleaseOperationProgress{
-			key: {Status: "FAILED", RetryToken: retryFixtureToken},
+		OperationProgress: map[string]releaseOperationRecord{
+			key: {ReleaseOperationProgress: ReleaseOperationProgress{Status: "FAILED", RetryToken: retryFixtureToken}},
 		},
 	}
 	data, err := json.Marshal(state)
@@ -107,6 +108,43 @@ func TestReleaseProjectionReportsFlatOperationMeasurements(t *testing.T) {
 		if !strings.Contains(string(encoded), want) {
 			t.Errorf("projection lacks %s: %s", want, encoded)
 		}
+	}
+}
+
+// The lifecycle reaches the API from the declaration, else from the worker's record, and
+// is never guessed. A finished permanent operation stays listed; a temporary one retires.
+func TestReleaseOperationProjectsLifecycle(t *testing.T) {
+	const raw = `{"running":{"sha":"a","verified":true},"releases":[],"operations":{
+	"declared":{"id":"declared","lifecycle":"TEMPORARY","resources":{"read":["teams"],"write":["fixtures"]}},
+	"standing":{"id":"standing"},"sweeping":{"id":"sweeping"},"unknown":{"id":"unknown"},"finished":{"id":"finished"}},
+	"operation_progress":{"declared":{"status":"RUNNING"},
+	"standing":{"status":"COMPLETED","lifecycle":"PERMANENT"},
+	"sweeping":{"status":"PENDING","lifecycle":"PERMANENT"},"unknown":{"status":"BLOCKED"},
+	"finished":{"status":"COMPLETED","lifecycle":"TEMPORARY"}}}`
+	root := t.TempDir()
+	writeOperationFile(t, filepath.Join(root, operationStatusDir, "sweeping.json"),
+		`{"status":"WAITING_FOR_PREREQUISITES"}`)
+	view := projectReleases([]byte(raw), "a", time.Now())
+	got := map[string]string{}
+	for _, operation := range view.ActiveOperations {
+		view.overlayOperation(root, &operation, false)
+		encoded, err := json.Marshal(operation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent struct{ Lifecycle, Status string }
+		if err := json.Unmarshal(encoded, &sent); err != nil {
+			t.Fatal(err)
+		}
+		got[operation.ID] = sent.Lifecycle + " " + sent.Status
+		if operation.ID == "declared" && !strings.Contains(string(encoded), `"resources":{"read":["teams"],"write":["fixtures"]}`) {
+			t.Errorf("projection lacks the declared resources: %s", encoded)
+		}
+	}
+	want := map[string]string{"declared": "TEMPORARY RUNNING", "unknown": "UNCLASSIFIED BLOCKED",
+		"standing": "PERMANENT COMPLETED", "sweeping": "PERMANENT WAITING_FOR_PREREQUISITES"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("lifecycles = %v, want %v", got, want)
 	}
 }
 

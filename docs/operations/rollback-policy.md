@@ -916,6 +916,19 @@ and the recorded error, and the next step. A later successful step clears the
 problem. Database failures record only the error class and SQLSTATE, never the
 database message, because those can quote row data.
 
+Each operation carries a lifecycle, shown as a badge apart from its execution
+state. It comes from the declaration, else from the registered handler, and runs,
+retries and restarts never change it:
+
+- `PERMANENT` (red) is a standing operation. It stays listed between cycles, where
+  it reads *Healthy, next cycle scheduled* with its last and next cycle times.
+- `TEMPORARY` (green) is bounded work. It leaves the active list once its completion
+  is verified and stays in release history.
+- `UNCLASSIFIED` (amber) means neither source records one. Classify the handler; the
+  lifecycle is never guessed. A new declaration without one is rejected.
+
+**All**, **Permanent** and **Temporary** filter the list.
+
 #### Pause and resume an operation
 
 Select **Pause** on an outstanding operation to let other operations run first.

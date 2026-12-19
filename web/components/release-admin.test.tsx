@@ -858,6 +858,36 @@ describe("Running version unblock icon button", () => {
             skipped_units: 0,
           },
         },
+        {
+          id: "perm-idle",
+          handler: "team-identity-reconciliation@1",
+          classification: "AUTOMATIC",
+          lifecycle: "PERMANENT",
+          purpose: "Reconcile team identities",
+          environment: "operating",
+          database: "football",
+          source_pr: 1110,
+          merge_sha: next,
+          depends_on: [],
+          status: "WAITING_FOR_PREREQUISITES",
+          progress: {
+            completed_units: 5, successful_units: 5, failed_units: 0, skipped_units: 0,
+            last_completed_cycle_at: "2026-12-19T01:00:00Z", next_scheduled_at: "2026-12-19T07:00:00Z",
+          },
+        },
+        {
+          id: "legacy-unknown",
+          handler: "retired-handler@9",
+          classification: "AUTOMATIC",
+          lifecycle: "UNCLASSIFIED",
+          purpose: "Retired handler",
+          environment: "operating",
+          database: "football",
+          source_pr: 900,
+          merge_sha: next,
+          depends_on: [],
+          status: "BLOCKED",
+        },
       ],
     });
 
@@ -872,5 +902,16 @@ describe("Running version unblock icon button", () => {
 
     expect(screen.getByRole("progressbar", { name: "perm-sweep progress" })).toHaveAttribute("aria-valuenow", "50");
     expect(screen.getByText(/Waiting for perm-sweep \(fixtures\)/)).toBeVisible();
+    expect(screen.getAllByText("UNCLASSIFIED")[0].className).toContain("amber");
+    // A permanent operation between cycles reads as healthy, not as blocked or unfinished.
+    expect(screen.getByText("Reconcile team identities · Healthy, next cycle scheduled")).toBeVisible();
+
+    const list = screen.getByRole("region", { name: "Post-deployment operations" });
+    fireEvent.click(within(list).getByRole("button", { name: "Permanent (2)" }));
+    expect(within(list).queryByText(/Recover standings ·/)).toBeNull();
+    expect(within(list).getByText(/Sweep duplicate matchdays ·/)).toBeVisible();
+    fireEvent.click(within(list).getByRole("button", { name: "Temporary (1)" }));
+    expect(within(list).getByText(/Recover standings ·/)).toBeVisible();
+    expect(within(list).queryByText(/Sweep duplicate matchdays ·/)).toBeNull();
   });
 });

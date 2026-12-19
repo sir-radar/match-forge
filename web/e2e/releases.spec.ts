@@ -142,7 +142,7 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
   const detail = page.getByRole("region", { name: /Latest release/ });
   await expect(detail.getByText(/Healthy at/)).toBeVisible();
   await expect(detail.getByText(/0 of 1 completed/)).toBeVisible();
-  const queue = page.getByRole("region", { name: "Outstanding post-deployment operations" });
+  const queue = page.getByRole("region", { name: "Post-deployment operations" });
   const operationSummary = queue.getByText("Historical V4 backfill · Waiting for owner approval");
   await operationSummary.focus();
   await operationSummary.press("Enter");
@@ -206,7 +206,7 @@ test("reviews and approves a stale resume by keyboard", async ({ page, request }
     await route.fulfill({ status: 202, json: { review_id: reviewID } });
   });
   await page.goto("/admin/releases");
-  const queue = page.getByRole("region", { name: "Outstanding post-deployment operations" });
+  const queue = page.getByRole("region", { name: "Post-deployment operations" });
   const review = queue.getByText("Review required", { exact: true });
   await review.focus();
   await review.press("Enter");

@@ -7,7 +7,7 @@ import { Icon } from "@/components/icon";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, backupScopeLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, rehearsalStatusLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPhysical, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, backupScopeLabel, effectLabel, gateLabel, operationNextStep, operationProgress, operationStateLabel, operationWorkerLabel, rehearsalStatusLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type OperationLifecycle, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPhysical, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
 const count = (value: number) => value.toLocaleString("en-GB");
@@ -70,16 +70,26 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
   </div>;
 }
 
+const LIFECYCLE_FILTERS = ["ALL", "PERMANENT", "TEMPORARY"] as const;
+
 function ActiveOperations({ operations, worker }: { operations?: ReleaseOperation[]; worker?: ReleaseView["operation_worker"] }) {
+  const [filter, setFilter] = useState<(typeof LIFECYCLE_FILTERS)[number]>("ALL");
   if (!operations?.length) return null;
+  const listed = (name: typeof filter) => name === "ALL" ? operations : operations.filter(({ lifecycle }) => lifecycle === name);
   return <section className={panel} aria-labelledby="active-release-operations">
-    <h2 id="active-release-operations">Outstanding post-deployment operations</h2>
+    <h2 id="active-release-operations">Post-deployment operations</h2>
+    <p className="text-sm text-mf-muted">Permanent operations stay listed between cycles. Temporary operations leave this list once their work is verified, and stay in release history.</p>
+    <div role="group" aria-label="Filter operations by lifecycle" className="my-2 flex flex-wrap gap-2">
+      {LIFECYCLE_FILTERS.map((name) => <button key={name} type="button" className="mf-button" aria-pressed={filter === name} onClick={() => setFilter(name)}>
+        {name === "ALL" ? "All" : name === "PERMANENT" ? "Permanent" : "Temporary"} ({listed(name).length})
+      </button>)}
+    </div>
     <p role="status">{worker
       ? `Operation worker: ${worker.stale ? "no report since" : operationWorkerLabel(worker.worker) + ", checked"} ${date(worker.checked_at)}. ${worker.reason}` +
         (worker.last_exit_at ? ` Last run ended ${date(worker.last_exit_at)} with status ${worker.last_exit_status}.` : "") +
         (worker.next_start_at && worker.worker !== "RUNNING" ? ` Next run ${date(worker.next_start_at)}.` : "")
       : "Operation worker: no report yet."}</p>
-    <ul className="space-y-3">{operations.map((operation) =>
+    <ul className="space-y-3">{listed(filter).map((operation) =>
       <li key={operation.id}><OperationDetails operation={operation} controls /></li>)}</ul>
   </section>;
 }
@@ -136,14 +146,16 @@ const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
 const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
 const REQUEST_LABELS = { PAUSE_REQUESTED: "pausing", RESUME_REQUESTED: "resuming" } as const;
 
-export function LifecycleBadge({ lifecycle }: { lifecycle?: "PERMANENT" | "TEMPORARY" }) {
-  if (!lifecycle) return null;
-  const isPermanent = lifecycle === "PERMANENT";
+const LIFECYCLE_COLOURS: Record<OperationLifecycle, string> = {
+  PERMANENT: "border-red-600/50 bg-red-600/15 text-red-700 dark:text-red-300",
+  TEMPORARY: "border-emerald-600/50 bg-emerald-600/15 text-emerald-700 dark:text-emerald-300",
+  UNCLASSIFIED: "border-amber-600/50 bg-amber-600/15 text-amber-700 dark:text-amber-300",
+};
+
+export function LifecycleBadge({ lifecycle = "UNCLASSIFIED" }: { lifecycle?: OperationLifecycle }) {
   return <span
     data-lifecycle={lifecycle}
-    className={isPermanent
-      ? "inline-block rounded border border-red-600/50 bg-red-600/15 px-1.5 py-0.5 text-xs font-semibold text-red-700 dark:text-red-300"
-      : "inline-block rounded border border-emerald-600/50 bg-emerald-600/15 px-1.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"}
+    className={`inline-block rounded border px-1.5 py-0.5 text-xs font-semibold ${LIFECYCLE_COLOURS[lifecycle]}`}
   >
     {lifecycle}
   </span>;
@@ -202,12 +214,13 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
     <summary className="cursor-pointer font-semibold">
       <span className="inline-flex flex-wrap items-center gap-2">
         <LifecycleBadge lifecycle={operation.lifecycle} />
-        <span>{operation.purpose} · {operationLabel(operation.status)}{operation.pause_request && ` (${REQUEST_LABELS[operation.pause_request]})`}</span>
+        <span>{operation.purpose} · {operationStateLabel(operation)}{operation.pause_request && ` (${REQUEST_LABELS[operation.pause_request]})`}</span>
       </span>
     </summary>
     <dl className="mt-2 break-words">
       <dt>Operation</dt><dd><code>{operation.id}</code> ({operation.handler})</dd>
-      {operation.lifecycle && <><dt>Lifecycle</dt><dd><LifecycleBadge lifecycle={operation.lifecycle} /></dd></>}
+      <dt>Lifecycle</dt><dd><LifecycleBadge lifecycle={operation.lifecycle} /></dd>
+      <dt>Execution state</dt><dd>{operationStateLabel(operation)}</dd>
       {operation.completion_condition && <><dt>Completion condition</dt><dd>{operation.completion_condition}</dd></>}
       {resources && <><dt>Resource claims</dt><dd>
         read: {resources.read.length ? resources.read.join(", ") : "none"} · write: {resources.write.length ? resources.write.join(", ") : "none"}

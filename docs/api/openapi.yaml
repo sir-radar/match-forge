@@ -1012,7 +1012,7 @@ paths:
                   active_operations:
                     type: array
                     items: { $ref: '#/components/schemas/ReleaseOperation' }
-                    description: Unfinished operations, including those outside the current history page.
+                    description: Unfinished operations and every permanent one, including those outside the current history page.
                   latest_merged:
                     oneOf:
                       - $ref: '#/components/schemas/ReleaseOperationMilestones'
@@ -2110,11 +2110,20 @@ components:
           items: { $ref: '#/components/schemas/ReleaseOperation' }
     ReleaseOperation:
       type: object
-      required: [id, handler, classification, purpose, environment, database, source_pr, merge_sha, depends_on, status]
+      required: [id, handler, classification, lifecycle, purpose, environment, database, source_pr, merge_sha, depends_on, status]
       properties:
         id: { type: string }
         handler: { type: string }
         classification: { enum: [AUTOMATIC, APPROVAL_REQUIRED, MANUAL] }
+        lifecycle:
+          enum: [PERMANENT, TEMPORARY, UNCLASSIFIED]
+          description: Whether the operation recurs or retires once verified. Independent of status. UNCLASSIFIED means neither its declaration nor its handler records one.
+        resources:
+          type: object
+          description: The shared resources the operation claims while it runs.
+          properties:
+            read: { type: array, items: { type: string } }
+            write: { type: array, items: { type: string } }
         purpose: { type: string }
         environment: { type: string }
         database: { type: string }

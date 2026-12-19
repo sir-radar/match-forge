@@ -1812,7 +1812,9 @@ class Worker:
         progress.update(status="RUNNING", reason=None, executing_sha=running["sha"])
         progress.pop("error", None)
         progress.pop("failure", None)
-        ProgressTracker.ensure_initialized(operation, progress, self.now())
+        cycle = ProgressTracker.ensure_initialized(operation, progress, self.now())
+        # Set again when this cycle completes, so a schedule always means an idle cycle.
+        cycle["next_scheduled_at"] = None
         self.save(operation["id"], progress)
         handler = operations.execution_handler(operation)
         reviewed = {
@@ -3574,8 +3576,6 @@ class Worker:
         if finished:
             sweep["completed_at"] = iso(self.now())
         sweep["summary"] = self.sweep_report(sweep, unresolved, queue)
-        if finished:
-            write_private(directory / "duplicate-reassessment.json", sweep)
         tracker = self.tracker(operation, progress)
         days_summary = sweep["summary"].get("days") or {}
         days_done = int(days_summary.get("done", 0))
@@ -3593,11 +3593,15 @@ class Worker:
         )
         if not queue:
             due = parse_time(sweep["history_started_at"]) + DUPLICATE_RESWEEP_AFTER
-            tracker.record_cycle_complete(
-                self.now(),
-                next_scheduled_at=iso(due),
-                detail=f"{self.sweep_summary(sweep)} Next full sweep {iso(due)}.",
-            )
+            if finished:
+                write_private(directory / "duplicate-reassessment.json", sweep)
+                tracker.record_cycle_complete(
+                    self.now(),
+                    next_scheduled_at=iso(due),
+                    detail=f"{self.sweep_summary(sweep)} Next full sweep {iso(due)}.",
+                )
+            # An idle check between sweeps is not another completed cycle.
+            tracker.prog["next_scheduled_at"] = iso(due)
             progress.update(
                 status="WAITING_FOR_PREREQUISITES",
                 reason=f"{self.sweep_summary(sweep)} Next full sweep {iso(due)}.",
@@ -4108,11 +4112,17 @@ class Worker:
         progress.update(processed=progress.get("merged", 0), remaining=planned["eligible"])
         if not planned["eligible"]:
             progress.pop("team_cycle", None)
+            due = iso(self.now() + timedelta(hours=6))
+            reason = (
+                f"No eligible team pair; {planned['pairs']} held with their reasons "
+                "(team-identity-plan.json). Re-evaluates as evidence arrives."
+            )
             progress.update(
-                status="WAITING_FOR_PREREQUISITES",
-                reason=f"No eligible team pair; {planned['pairs']} held with their reasons "
-                "(team-identity-plan.json). Re-evaluates as evidence arrives.",
-                next_attempt_at=iso(self.now() + timedelta(hours=6)),
+                status="WAITING_FOR_PREREQUISITES", reason=reason, next_attempt_at=due
+            )
+            standing = {"id": key, "handler": operations.TEAM_IDENTITY_HANDLER}
+            self.tracker(standing, progress).record_cycle_complete(
+                self.now(), next_scheduled_at=due, detail=reason
             )
             self.save(key, progress)
             return False

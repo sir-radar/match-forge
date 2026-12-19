@@ -27,10 +27,11 @@ func pauseFixture(t *testing.T, status string) (*App, string) {
 	state := releaseState{
 		Running:           &ReleaseRunning{SHA: strings.Repeat("a", 40), Verified: true},
 		Operations:        map[string]ReleaseOperationDefinition{testReleaseOperation: {ID: testReleaseOperation, SourcePR: 369}},
-		OperationProgress: map[string]ReleaseOperationProgress{},
+		OperationProgress: map[string]releaseOperationRecord{},
 	}
 	if status != "" {
-		state.OperationProgress[testReleaseOperation] = ReleaseOperationProgress{Status: status}
+		state.OperationProgress[testReleaseOperation] = releaseOperationRecord{
+			ReleaseOperationProgress: ReleaseOperationProgress{Status: status}}
 	}
 	data, err := json.Marshal(state)
 	if err != nil {

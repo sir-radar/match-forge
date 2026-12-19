@@ -92,6 +92,8 @@ def execution_handler(operation: dict[str, Any]) -> str:
 
 
 LIFECYCLE_TYPES = frozenset({"PERMANENT", "TEMPORARY"})
+# Shown for an operation whose handler this release does not register; never guessed.
+UNCLASSIFIED = "UNCLASSIFIED"
 CONSERVATIVE_WRITE_RESOURCE = "database_conservative_all"
 OPERATION_RESOURCES = frozenset(
     {
@@ -1231,7 +1233,7 @@ def effective_operation_contract(operation: dict[str, Any]) -> dict[str, Any]:
     handler = HANDLERS.get(str(operation.get("handler") or ""))
     lifecycle = operation.get("lifecycle")
     if lifecycle not in LIFECYCLE_TYPES:
-        lifecycle = handler.lifecycle if handler is not None else "TEMPORARY"
+        lifecycle = handler.lifecycle if handler is not None else UNCLASSIFIED
     resources = operation.get("resources")
     if isinstance(resources, dict) and "read" in resources and "write" in resources:
         effective_resources = {
@@ -1727,11 +1729,16 @@ def update_milestones(state: dict[str, Any], directory: Path) -> None:
     releases = state["releases"]
     operations = state.get("operations", {})
     previous = state.get("operation_progress", {})
+    # The lifecycle is kept beside the progress, never added to the stored definition:
+    # approvals and resume reviews are bound to that definition's checksum.
     active = {
-        key: previous[key]
-        if previous.get(key, {}).get("status") == "COMPLETED"
-        else read_status(directory, key)
-        for key in operations
+        key: (
+            previous[key]
+            if previous.get(key, {}).get("status") == "COMPLETED"
+            else read_status(directory, key)
+        )
+        | {"lifecycle": effective_operation_contract(operation)["lifecycle"]}
+        for key, operation in operations.items()
     }
     for release in releases:
         if not release.get("service_deployed_at") or "operation_ids" not in release:

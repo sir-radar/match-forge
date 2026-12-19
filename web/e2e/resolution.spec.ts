@@ -57,7 +57,7 @@ test("hands off outstanding Release operations to their owner by keyboard", asyn
   await releases.focus();
   await releases.press("Enter");
   await expect(page).toHaveURL(/\/admin\/releases#active-release-operations$/);
-  await expect(page.getByRole("region", { name: "Outstanding post-deployment operations" })).toContainText("Verify fixture integrity");
+  await expect(page.getByRole("region", { name: "Post-deployment operations" })).toContainText("Verify fixture integrity");
 });
 
 test("filters, pagination and the open case live in the URL with back and forward", async ({ page }) => {
