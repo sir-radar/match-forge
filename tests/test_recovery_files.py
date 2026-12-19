@@ -1,4 +1,6 @@
 import hashlib
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -14,8 +16,11 @@ from scripts.recovery_files import (
     RecoveryReferenceError,
     capture_files,
     legacy_source_path,
+    registered_file_size,
+    regular_file,
     restore_files,
     source_manifest_reference,
+    unique_references,
     verify_files,
 )
 
@@ -48,7 +53,9 @@ def test_recovery_preserves_exact_files_and_mtime_without_original_directory(
         restore_files(archive, {"data": tmp_path / "other"})
 
 
-@pytest.mark.parametrize("path", ["../escape", "/absolute", "raw/../../escape"])
+@pytest.mark.parametrize(
+    "path", ["../escape", "/absolute", "raw/../../escape", "raw\\file", "raw/a\nb", "raw/a\x00b"]
+)
 def test_recovery_rejects_path_escape(tmp_path: Path, path: str) -> None:
     with pytest.raises(ValueError):
         reference(b"payload", path)
@@ -66,6 +73,45 @@ def test_missing_wrong_and_symlink_dependencies_never_complete(tmp_path: Path) -
     assert len(report["failures"]) == 3
     with pytest.raises(ValueError, match="incomplete"):
         restore_files(tmp_path / "archive", {"data": tmp_path / "restored"})
+
+
+def test_bulk_size_check_applies_the_same_rules_as_a_single_file_check(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    (root / "raw/folder").mkdir(parents=True)
+    (root / "raw/file").write_bytes(b"original")
+    (root / "top").write_bytes(b"top")
+    (root / "raw/link").symlink_to(root / "raw/file")
+    (root / "linked").symlink_to(root / "raw")
+    (tmp_path / "alias").symlink_to(root)
+
+    def outcome(check: Callable[[Path, str], int], base: Path, path: str) -> int | type[Exception]:
+        try:
+            return check(base, path)
+        except (OSError, ValueError) as error:
+            return type(error)
+
+    def alone(base: Path, path: str) -> int:
+        return regular_file(base, path).stat().st_size
+
+    directories: dict[tuple[Path, str], str] = {}
+    bulk = partial(registered_file_size, directories=directories)
+    paths = ("raw/file", "raw/link", "raw/folder", "raw/gone", "raw/file/child", "gone/file")
+    for base in (root, tmp_path / "alias"):
+        for path in (*paths, "linked/file", "top", *paths):
+            assert outcome(bulk, base, path) == outcome(alone, base, path), (base, path)
+    assert registered_file_size(root, "raw/file", directories) == len(b"original")
+    with pytest.raises(ValueError, match="symlink"):
+        registered_file_size(root, "linked/file", directories)
+
+
+def test_shared_path_keeps_every_owner_in_a_stable_order() -> None:
+    owners = [{"table": table, "keys": {"id": table}} for table in ("b", "a", "c")]
+    refs = [reference(b"one").registered_by((owner,)) for owner in owners]
+    expected = (owners[1], owners[0], owners[2])
+    for ordered in (refs, refs[::-1]):
+        (merged,) = unique_references(ordered)
+        assert merged.registrations == expected
+        assert merged == reference(b"one")
 
 
 def test_conflicting_registrations_and_nonempty_restore_are_rejected(tmp_path: Path) -> None:
