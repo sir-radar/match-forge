@@ -90,7 +90,7 @@ func TestHandlerExecutionCancellation(t *testing.T) {
 	handler := application.requestDeadline(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done(); close(cancelled) }))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusGatewayTimeout || response.Header().Get("Content-Type") != "application/json" || !strings.Contains(response.Body.String(), "request timed out") {
+	if response.Code != http.StatusGatewayTimeout || response.Header().Get("Content-Type") != "application/json" || !strings.Contains(response.Body.String(), "did not respond while trying to load") {
 		t.Fatalf("timeout: %d %s %s", response.Code, response.Header(), response.Body)
 	}
 	select {
