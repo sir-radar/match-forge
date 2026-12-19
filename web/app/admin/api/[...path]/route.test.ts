@@ -5,14 +5,13 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 function makeRequest(
   path: string,
-  init: { method?: string; headers?: Record<string, string>; body?: string; cookies?: Record<string, string>; signal?: AbortSignal } = {},
+  init: { method?: string; headers?: Record<string, string>; body?: string; cookies?: Record<string, string> } = {},
 ) {
   const url = `http://127.0.0.1:3000/admin/api/${path}`;
   const req = new NextRequest(url, {
     method: init.method ?? "GET",
     headers: init.headers,
     body: init.body,
-    signal: init.signal,
   });
   if (init.cookies) {
     for (const [k, v] of Object.entries(init.cookies)) {
@@ -130,17 +129,15 @@ describe("admin api bridge route", () => {
 
     for (const path of ["backup/preview", "backup/destination/check", "backup"]) {
       const controller = new AbortController();
+      const request = makeRequest(path, {
+        method: "POST",
+        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+        body: "{}",
+      });
+      Object.defineProperty(request, "signal", { value: controller.signal });
       controller.abort();
       const segments = path.split("/");
-      const response = await POST(
-        makeRequest(path, {
-          method: "POST",
-          headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
-          body: "{}",
-          signal: controller.signal,
-        }),
-        params(segments),
-      );
+      const response = await POST(request, params(segments));
       expect(response.status).toBe(200);
       const init = fetchMock.mock.calls.at(-1)?.[1];
       expect(init?.signal).toBeUndefined();
@@ -151,15 +148,13 @@ describe("admin api bridge route", () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const controller = new AbortController();
-    const response = await POST(
-      makeRequest("resolution/preview", {
-        method: "POST",
-        headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
-        body: "{}",
-        signal: controller.signal,
-      }),
-      params(["resolution", "preview"]),
-    );
+    const request = makeRequest("resolution/preview", {
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+      body: "{}",
+    });
+    Object.defineProperty(request, "signal", { value: controller.signal });
+    const response = await POST(request, params(["resolution", "preview"]));
     expect(response.status).toBe(200);
     expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
   });
