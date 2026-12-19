@@ -403,6 +403,57 @@ describe("PredictionsPage", () => {
     expect(String(retryArchiveCall?.[0])).not.toContain("cursor=");
   }, 20_000);
 
+  it("expands Multi-Source External Consensus by default and collapses/re-expands without extra requests", async () => {
+    const consensus = [{
+      id: "fixture-1:RESULT_1X2", fixture: "Arsenal vs Chelsea",
+      market: "RESULT_1X2", kickoff: prediction.kickoff_at, selection: "HOME_WIN",
+      count: 2, total: 3, agreement: "AGREES", conflicting_sources: 0,
+    }];
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("external-prediction-sources")) return new Response(JSON.stringify({ sources: [source] }), { status: 200 });
+      const page = predictionPage([prediction], url);
+      return new Response(JSON.stringify({ ...page, consensus }), { status: 200 });
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+
+    const heading = await screen.findByRole("heading", { name: "Multi-Source External Consensus" });
+    const section = heading.closest("section");
+    expect(section).not.toBeNull();
+    const scoped = within(section!);
+
+    const toggle = scoped.getByRole("button", { name: "Collapse Multi-Source External Consensus" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-controls", "consensus-content");
+    expect(scoped.getByRole("heading", { name: "Arsenal vs Chelsea" })).toBeInTheDocument();
+    expect(scoped.getByText("HOME_WIN")).toBeInTheDocument();
+    expect(scoped.getByText(/2 of 3 sources \(67%\)/)).toBeInTheDocument();
+    expect(scoped.getByText(/Agrees/)).toBeInTheDocument();
+
+    const callsBeforeToggle = vi.mocked(fetch).mock.calls.length;
+
+    fireEvent.click(toggle);
+    const expandToggle = scoped.getByRole("button", { name: "Expand Multi-Source External Consensus" });
+    expect(expandToggle).toHaveAttribute("aria-expanded", "false");
+    expect(expandToggle).not.toHaveAttribute("aria-controls");
+    expect(scoped.getByRole("heading", { name: "Multi-Source External Consensus" })).toBeInTheDocument();
+    expect(scoped.getByText("Cluster Evaluation")).toBeInTheDocument();
+    expect(scoped.getByText(/Threshold: 2\+ eligible sources/)).toBeInTheDocument();
+    expect(scoped.queryByRole("heading", { name: "Arsenal vs Chelsea" })).not.toBeInTheDocument();
+    expect(scoped.queryByText("HOME_WIN")).not.toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.length).toBe(callsBeforeToggle);
+
+    fireEvent.click(expandToggle);
+    const collapseToggle = scoped.getByRole("button", { name: "Collapse Multi-Source External Consensus" });
+    expect(collapseToggle).toHaveAttribute("aria-expanded", "true");
+    expect(collapseToggle).toHaveAttribute("aria-controls", "consensus-content");
+    expect(scoped.getByRole("heading", { name: "Arsenal vs Chelsea" })).toBeInTheDocument();
+    expect(scoped.getByText("HOME_WIN")).toBeInTheDocument();
+    expect(scoped.getByText(/2 of 3 sources \(67%\)/)).toBeInTheDocument();
+    expect(scoped.getByText(/Agrees/)).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.length).toBe(callsBeforeToggle);
+  });
+
   it("applies the Model Agreement probability filter across API queries and resets while keeping the selected date", async () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
     await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
