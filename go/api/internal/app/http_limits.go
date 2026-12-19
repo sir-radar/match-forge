@@ -38,9 +38,58 @@ func (config Config) servingDefaults() Config {
 	return config
 }
 
+func longRunningBackupRequest(request *http.Request) bool {
+	if request.Method != http.MethodPost {
+		return false
+	}
+	switch request.URL.Path {
+	case "/v1/admin/backup/preview", "/v1/admin/backup/destination/check", "/v1/admin/backup":
+		return true
+	default:
+		return false
+	}
+}
+
+type writeDeadlineRestorer struct {
+	http.ResponseWriter
+	timeout   time.Duration
+	restored  bool
+}
+
+func (writer *writeDeadlineRestorer) restoreDeadline() {
+	if writer.restored {
+		return
+	}
+	writer.restored = true
+	deadline := time.Time{}
+	if writer.timeout > 0 {
+		deadline = time.Now().Add(writer.timeout)
+	}
+	_ = http.NewResponseController(writer.ResponseWriter).SetWriteDeadline(deadline)
+}
+
+func (writer *writeDeadlineRestorer) WriteHeader(status int) {
+	writer.restoreDeadline()
+	writer.ResponseWriter.WriteHeader(status)
+}
+
+func (writer *writeDeadlineRestorer) Write(value []byte) (int, error) {
+	writer.restoreDeadline()
+	return writer.ResponseWriter.Write(value)
+}
+
+func (writer *writeDeadlineRestorer) Unwrap() http.ResponseWriter { return writer.ResponseWriter }
+
 func (application *App) requestDeadline(handler http.Handler) http.Handler {
 	timeout := http.TimeoutHandler(handler, application.config.HandlerTimeout, `{"error":"request timed out"}`)
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		// Destination discovery and repository verification are variable-duration
+		// local-storage operations. Keep the request alive until they finish.
+		if longRunningBackupRequest(request) {
+			_ = http.NewResponseController(response).SetWriteDeadline(time.Time{})
+			handler.ServeHTTP(&writeDeadlineRestorer{ResponseWriter: response, timeout: application.config.WriteTimeout}, request)
+			return
+		}
 		// Streaming has its own shorter deadline and must write before it ends.
 		if request.Method == http.MethodGet && (externalSourceStreamPath.MatchString(request.URL.Path) ||
 			eventStreamPath(request.URL.Path) || request.URL.Path == storageMeasurementStreamPath ||
