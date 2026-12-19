@@ -292,7 +292,9 @@ async function call<T>(path: string, parse: (value: unknown) => T, body?: object
       ...(body ? { body: JSON.stringify(body) } : {}),
     },
     parse,
-    fallbackError: (status) => `The backup request failed (HTTP ${status}).`,
+    fallbackError: (status) => queued
+      ? `The API returned HTTP ${status} while confirming that the backup was queued. Refresh Backup & Recovery before submitting again; the request may already have been queued.`
+      : `The request to ${operation} failed (HTTP ${status}). Check the current backup status before retrying.`,
     networkError: queued
       ? `The connection to Backup & Recovery was interrupted while trying to ${operation}. Refresh the backup status before submitting again; the request may already have been queued.`
       : `The connection to Backup & Recovery was interrupted while trying to ${operation}. Check the current backup status before retrying.`,
