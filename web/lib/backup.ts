@@ -262,7 +262,7 @@ export class BackupRequestError extends Error {
 }
 
 function backupOperation(path: string): string {
-  const endpoint = path.split("?")[0];
+  const endpoint = path.split("?")[0]!;
   const labels: Record<string, string> = {
     "backup": "queue the backup",
     "backup/preview": "check the destination, recovery files and available space",
