@@ -67,11 +67,15 @@ def test_a_killed_command_cannot_lock_out_the_attempt_that_clears_its_lock(tmp_p
         process = subprocess.Popen(
             command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options
         )
-    while process.poll() is None and not any((tmp_path / "locks").iterdir()):
+
+    def locked() -> bool:  # Restic writes a lock under a temporary name first.
+        return any("-tmp" not in lock.name for lock in (tmp_path / "locks").iterdir())
+
+    while process.poll() is None and not locked():
         time.sleep(0.005)
     process.kill()  # Restic waits after taking its exclusive lock, so it is still held.
     process.wait()
-    assert any((tmp_path / "locks").iterdir())
+    assert locked()
     with pytest.raises(BackupError, match="using the repository"):
         restic.run("snapshots")
 

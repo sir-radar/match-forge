@@ -951,7 +951,9 @@ def _try_unified_docker_restore(
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 check=True,
-                timeout=30,
+                # Usually about a second, but a busy host can need far longer, and giving
+                # up here discards a backup that is already captured and uploaded.
+                timeout=300,
             )
             wait_for_restore_cluster(command, admin)
             subprocess.run(
